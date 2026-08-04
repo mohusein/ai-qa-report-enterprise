@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import config
-
+from ingestion.Audio_Chunker import Audio_Chunker
 
 @dataclass
 class TranscriptSegment:
@@ -138,38 +138,180 @@ class DeepgramTranscriptionProvider:
     name = "deepgram"
     model = "nova-2"
 
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
-        from deepgram import DeepgramClient
 
-        client = DeepgramClient(api_key=config.load_key(config.DEEPGRAM_KEY_FILE))
-        with open(audio_path, "rb") as audio:
-            response = client.listen.v1.media.transcribe_file(
-                request=audio.read(), model=self.model, smart_format=True,
-                diarize=True, punctuate=True,
+    # breaks it up into three methods, init(), transcribe(), and transcribe_single_file()
+    # This is to implement the file chunker.
+    def transcribe(self, audio_path: str) -> TranscriptionResult:
+        if not config.OPENAI_API_KEY:
+            raise RuntimeError(
+                "OPENAI_API_KEY is required for OpenAI transcription."
             )
-        if hasattr(response, "to_dict"):
-            response = response.to_dict()
-        elif hasattr(response, "dict"):
-            response = response.dict()
-        alternative = response["results"]["channels"][0]["alternatives"][0]
-        words = alternative.get("words") or []
-        segments = [TranscriptSegment(
-            speaker=str(word.get("speaker", "UNKNOWN")),
-            text=str(word.get("punctuated_word") or word.get("word") or ""),
-            start=word.get("start"), end=word.get("end"),
-        ) for word in words]
-        duration = (response.get("metadata") or {}).get("duration")
+
+        path = Path(audio_path)
+
+        # Files at or below the API limit can be sent directly.
+        if path.stat().st_size <= 25 * 1024 * 1024:
+            return self._transcribe_single_file(path)
+
+        # Large files need to be split before transcription.
+        chunker = Audio_Chunker(chunk_minutes=5)
+
+        chunk_dir = path.parent / f"{path.stem}_chunks"
+
+        chunks = chunker.chunk_file(
+            path,
+            chunk_dir,
+        )
+
+        if not chunks:
+            raise RuntimeError(
+                f"No audio chunks were created for {path}"
+            )
+
+        results: list[TranscriptionResult] = []
+
+        for index, chunk in enumerate(chunks, start=1):
+            print(
+                f"Transcribing chunk {index}/{len(chunks)}: {chunk}",
+                flush=True,
+            )
+
+            results.append(
+                self._transcribe_single_file(chunk)
+            )
+
+        combined_text = "\n".join(
+            result.text.strip()
+            for result in results
+            if result.text.strip()
+        )
+
+        combined_segments: list[TranscriptSegment] = []
+
+        for result in results:
+            combined_segments.extend(result.segments)
+
+        durations = [
+            result.duration_seconds
+            for result in results
+            if result.duration_seconds is not None
+        ]
+
+        total_duration = sum(durations) if durations else None
+
+        return TranscriptionResult(
+            text=combined_text,
+            provider=self.name,
+            model=self.model,
+            segments=combined_segments,
+            language=results[0].language if results else None,
+            duration_seconds=total_duration,
+        )
+
+    def _transcribe_single_file(
+            self,
+            path: Path,
+    ) -> TranscriptionResult:
+
+        # must transcribe files 25 MB
+        if path.stat().st_size > 25 * 1024 * 1024:
+            raise ValueError(
+                f"Audio chunk is still larger than 25 MB: "
+                f"{path} "
+                f"({path.stat().st_size / (1024 * 1024):.1f} MB)"
+            )
+
+        from openai import OpenAI
+
+        client = OpenAI(
+            api_key=config.OPENAI_API_KEY,
+            base_url=config.OPENAI_BASE_URL,
+        )
+
+        request: dict[str, Any] = {
+            "model": self.model
+        }
+
+        if config.TRANSCRIPTION_LANGUAGE:
+            request["language"] = config.TRANSCRIPTION_LANGUAGE
+
+        if self.model == "whisper-1":
+            request.update({
+                "response_format": "verbose_json",
+                "timestamp_granularities": ["segment"],
+            })
+
+            if config.TRANSCRIPTION_PROMPT:
+                request["prompt"] = config.TRANSCRIPTION_PROMPT[:1000]
+
+        elif self.model == "gpt-4o-transcribe-diarize":
+            request.update({
+                "response_format": "diarized_json",
+                "chunking_strategy": "auto",
+            })
+
+        else:
+            request["response_format"] = "json"
+
+            if config.TRANSCRIPTION_PROMPT:
+                request["prompt"] = config.TRANSCRIPTION_PROMPT
+
+        with path.open("rb") as audio:
+            response = client.audio.transcriptions.create(
+                file=audio,
+                **request,
+            )
+
+        flat_text = str(
+            _value(response, "text", "") or ""
+        ).strip()
+
+        segments: list[TranscriptSegment] = []
+
+        for raw in _value(response, "segments", []) or []:
+            speaker = str(
+                _value(raw, "speaker", "UNKNOWN") or "UNKNOWN"
+            )
+
+            segments.append(
+                TranscriptSegment(
+                    speaker=speaker,
+                    text=str(
+                        _value(raw, "text", "") or ""
+                    ).strip(),
+                    start=_value(raw, "start"),
+                    end=_value(raw, "end"),
+                )
+            )
+
+        duration = _value(response, "duration")
+
+        if duration is None and segments:
+            duration = max(
+                (segment.end or 0)
+                for segment in segments
+            )
+
         try:
-            duration_seconds = max(0, round(float(duration))) if duration is not None else None
+            duration_seconds = (
+                max(0, round(float(duration)))
+                if duration is not None
+                else None
+            )
         except (TypeError, ValueError):
             duration_seconds = None
+
+        language = _value(response, "language")
+
         return TranscriptionResult(
-            text=_turn_text(segments, alternative.get("transcript", "")),
+            text=_turn_text(segments, flat_text),
             provider=self.name,
             model=self.model,
             segments=segments,
+            language=str(language) if language else None,
             duration_seconds=duration_seconds,
         )
+
 
 
 def _provider(name: str) -> TranscriptionProvider:
