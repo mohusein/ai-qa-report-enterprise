@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config import (
-    API_KEY, FRONTEND_ORIGIN, INGEST_DIR, QA_SESSION_SECRET,
+    API_KEY, FRONTEND_ORIGIN, INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET,
     QA_SESSION_TTL_SECONDS,
 )
 from db import (
@@ -47,7 +47,7 @@ async def prevent_stale_frontend_shell(request: Request, call_next):
         response.headers["Expires"] = "0"
     return response
 
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav"}
 
 
@@ -202,7 +202,7 @@ async def upload_recording(
     if content_length:
         try:
             if int(content_length) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail="File exceeds the 100 MB upload limit")
+                raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_UPLOAD_MB} MB upload limit")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
 
@@ -215,7 +215,7 @@ async def upload_recording(
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="File exceeds the 100 MB upload limit")
+                    raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_UPLOAD_MB} MB upload limit")
                 output.write(chunk)
         if size == 0:
             raise HTTPException(status_code=400, detail="The uploaded file is empty")
