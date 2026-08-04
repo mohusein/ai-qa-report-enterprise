@@ -421,11 +421,40 @@ class QAEngine:
 
         return "\n".join(lines)
 
+    #transcribes the audio, using the new audio chunker class
     def transcribe_audio(self, file_path):
-        result = run_transcription(file_path)
-        self.last_transcription_result = result
-        self.last_audio_duration_seconds = result.duration_seconds
-        return result.text
+
+        # chunks it down to 5 minutes
+        chunker = Audio_Chunker(chunk_minutes=5)
+
+        audio_path = Path(file_path)
+        chunk_dir = audio_path.parent / f"{audio_path.stem}_chunks"
+
+        chunks = chunker.chunk_file(audio_path, chunk_dir)
+
+        if not chunks:
+            raise RuntimeError(f"No audio chunks were created for {audio_path}")
+
+        transcripts = []
+        durations = []
+
+        for chunk in chunks:
+            result = run_transcription(str(chunk))
+            transcripts.append(result.text)
+
+            if result.duration_seconds is not None:
+                durations.append(result.duration_seconds)
+
+        combined_text = "\n\n".join(
+            text.strip() for text in transcripts if text and text.strip()
+        )
+
+        self.last_transcription_result = None
+        self.last_audio_duration_seconds = sum(durations) if durations else None
+
+        return combined_text
+
+
 
     def _parse_llm_json(self, raw: str) -> dict:
         """Robustly parse JSON from an LLM response, stripping markdown fences."""
