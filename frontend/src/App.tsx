@@ -56,7 +56,7 @@ function Login({ onLogin }: { onLogin: (name: string) => void }) {
 }
 
 function MetricCard({ label, value, detail, tone }: { label: string; value: string; detail: string; tone?: string }) {
-  return <article className={`metric-card ${tone || ""}`}><p>{label}</p><strong>{value}</strong><span>{detail}</span></article>;
+  return <article className={`metric-card ${tone || ""} rounded-2xl border-0 bg-white/90 p-6 shadow-sm ring-1 ring-slate-200/70 backdrop-blur transition hover:-translate-y-0.5 hover:shadow-lg`}><p className="font-semibold uppercase tracking-widest text-slate-500">{label}</p><strong className="text-4xl tracking-tight text-slate-950">{value}</strong><span className="text-slate-500">{detail}</span></article>;
 }
 
 function OutcomeBadge({ call }: { call: Call }) {
@@ -66,7 +66,7 @@ function OutcomeBadge({ call }: { call: Call }) {
 }
 
 function CallsTable({ calls, onSelect }: { calls: Call[]; onSelect: (id: number) => void }) {
-  return <div className="table-wrap"><table><thead><tr><th>Agent</th><th>Program</th><th>Outcome</th><th>Score</th><th>Duration</th><th>Date</th><th></th></tr></thead>
+  return <div className="table-wrap overflow-hidden rounded-2xl border border-slate-200 bg-white"><table><thead className="bg-slate-50/80"><tr><th>Agent</th><th>Program</th><th>Outcome</th><th>Score</th><th>Duration</th><th>Date</th><th></th></tr></thead>
     <tbody>{calls.map(call => <tr key={call.evaluation_id}>
       <td><b>{call.agent_name || "Unidentified agent"}</b><small>{call.lead_phone || call.call_uuid}</small></td>
       <td><span className="program">{call.detected_loan_type || "Unknown"}</span></td>
@@ -101,7 +101,7 @@ function EvaluationDrawer({ id, reviewer, onClose }: { id: number; reviewer: str
       setSaved(err instanceof Error ? err.message : "Unable to save review");
     }
   }
-  return <div className="drawer-shade" onMouseDown={e => e.target === e.currentTarget && onClose()}><aside className="drawer">
+  return <div className="drawer-shade bg-slate-950/70 backdrop-blur-sm" onMouseDown={e => e.target === e.currentTarget && onClose()}><aside className="drawer border-l border-white/10 bg-slate-50 shadow-2xl">
     <header><div><p className="eyebrow">EVALUATION {id}</p><h2>{item?.agent_name || "Call review"}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close">×</button></header>
     {error && <p className="form-error">{error}</p>}{!item && !error && <div className="loading">Loading evaluation…</div>}
     {item && <>
@@ -116,7 +116,7 @@ function EvaluationDrawer({ id, reviewer, onClose }: { id: number; reviewer: str
 }
 
 function ReviewQueue({ items }: { items: ShadowItem[] }) {
-  return <div className="review-grid">{items.map(item => <article className="review-card" key={item.call_group_id}>
+  return <div className="review-grid">{items.map(item => <article className="review-card rounded-2xl border-0 bg-gradient-to-br from-white to-slate-50 p-5 shadow-sm ring-1 ring-slate-200 transition hover:-translate-y-1 hover:shadow-xl" key={item.call_group_id}>
     <div className="review-card-top"><span className="program">{item.primary_program}</span><span className="confidence">{Math.round((item.program_confidence || 0) * 100)}% confidence</span></div>
     <h3>{item.qa_outcome?.replaceAll("_", " ") || "Awaiting outcome"}</h3>
     <p>{item.non_gradable_reason?.replaceAll("_", " ") || item.call_end_reason?.replaceAll("_", " ") || "Classification requires supervisor review."}</p>
@@ -171,10 +171,10 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
     } finally { setBusy(false); }
   }
 
-  return <section className="section-block upload-page">
+  return <section className="section-block upload-page rounded-3xl border-0 bg-white/90 p-8 shadow-xl shadow-slate-200/40 ring-1 ring-slate-200/70">
     <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">MP3 or WAV, up to 100 MB per file. Files enter the protected processing queue immediately.</p></div><span className="model-pill">Authenticated upload</span></div>
     <form onSubmit={submit}>
-      <label className="drop-zone"><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark">⇧</span><b>Choose recordings</b><small>or drag them onto this control</small></label>
+      <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg"><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose recordings</b><small>or drag them onto this control</small></label>
       {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
       {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked)}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
       <div className="upload-fields"><label>Agent name<input value={agentName} onChange={event => setAgentName(event.target.value)} placeholder="Optional"/></label><label>Call date<input type="date" value={callDate} onChange={event => setCallDate(event.target.value)}/></label><label>Duration (seconds)<input type="number" min="1" max="86400" value={durationValue} onChange={event => setDurationValue(event.target.value)} placeholder="Detect automatically"/></label><label>Hangup source<select value={hangup} onChange={event => setHangup(event.target.value)}><option value="">Unknown</option><option>Agent</option><option>Customer</option><option>System</option></select></label><label>Transfer destination<input value={transferExt} onChange={event => setTransferExt(event.target.value)} placeholder="Optional"/></label></div>
@@ -219,12 +219,12 @@ export default function App() {
   if (checking) return <div className="app-loading">Preparing command center…</div>;
   if (!user) return <Login onLogin={setUser}/>;
 
-  return <div className="app-shell min-h-screen antialiased">
-    <aside className="sidebar"><div className="brand-lockup"><span className="brand-glyph">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div><nav>{nav.map(item => <button className={view === item.id ? "active" : ""} onClick={() => setView(item.id)} key={item.id}><span>{item.mark}</span>{item.label}{item.id === "review" && shadow.filter(x => x.manual_review_required).length > 0 && <em>{shadow.filter(x => x.manual_review_required).length}</em>}</button>)}</nav><div className="sidebar-foot"><div className="avatar">{user.slice(0, 2).toUpperCase()}</div><div><b>{user}</b><small>QA Administrator</small></div><button onClick={signOut} aria-label="Sign out">↪</button></div></aside>
-    <main className="workspace"><header className="topbar"><div><p className="eyebrow">OPERATIONS / {view.toUpperCase()}</p><h1>{nav.find(item => item.id === view)?.label}</h1></div><div className="system-state"><span></span>Pipeline operational</div></header>
+  return <div className="app-shell min-h-screen bg-slate-100 text-slate-900 antialiased">
+    <aside className="sidebar border-r border-white/10 bg-gradient-to-b from-slate-950 via-slate-900 to-blue-950 shadow-2xl"><div className="brand-lockup"><span className="brand-glyph border-cyan-400/50 bg-cyan-400/10 text-cyan-300 shadow-inner">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div><nav>{nav.map(item => <button className={`${view === item.id ? "active bg-white/10 text-white shadow-lg ring-1 ring-white/10" : "hover:bg-white/5 hover:text-white"}`} onClick={() => setView(item.id)} key={item.id}><span>{item.mark}</span>{item.label}{item.id === "review" && shadow.filter(x => x.manual_review_required).length > 0 && <em>{shadow.filter(x => x.manual_review_required).length}</em>}</button>)}</nav><div className="sidebar-foot"><div className="avatar bg-gradient-to-br from-blue-500 to-cyan-400 text-white shadow-lg">{user.slice(0, 2).toUpperCase()}</div><div><b>{user}</b><small>QA Administrator</small></div><button onClick={signOut} aria-label="Sign out">↪</button></div></aside>
+    <main className="workspace min-h-screen bg-[radial-gradient(circle_at_top_right,_rgba(59,130,246,0.12),_transparent_32%)]"><header className="topbar rounded-2xl border border-white/70 bg-white/70 px-6 py-4 shadow-sm backdrop-blur-xl"><div><p className="eyebrow text-blue-600">OPERATIONS / {view.toUpperCase()}</p><h1 className="tracking-tight text-slate-950">{nav.find(item => item.id === view)?.label}</h1></div><div className="system-state ring-1 ring-emerald-200"><span></span>Pipeline operational</div></header>
       {error && <div className="alert">{error}</div>}
       {view === "upload" && <RecordingUpload onQueued={loadDashboard}/>} 
-      {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Average QA" value={`${Math.round(metrics?.evaluations.average_score || 0)}%`} detail="Gradable evaluations" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block"><div className="section-heading"><div><p className="eyebrow">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
+      {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Average QA" value={`${Math.round(metrics?.evaluations.average_score || 0)}%`} detail="Gradable evaluations" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block rounded-3xl border-0 bg-white/90 p-7 shadow-lg shadow-slate-200/40 ring-1 ring-slate-200/70"><div className="section-heading"><div><p className="eyebrow text-blue-600">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
       {view === "calls" && <section className="section-block"><div className="toolbar"><div><p className="eyebrow">AUDIT LEDGER</p><h2>{filtered.length} call evaluations</h2></div><label className="search"><span>⌕</span><input placeholder="Search agent, program, or caller" value={query} onChange={e => setQuery(e.target.value)}/></label></div><CallsTable calls={filtered} onSelect={setSelected}/></section>}
       {view === "review" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">HUMAN OVERSIGHT</p><h2>Non-IDR review queue</h2><p className="muted">Uncertain classifications and non-gradable outcomes stay outside official scoring until reviewed.</p></div></div><ReviewQueue items={shadow}/></section>}
       {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">Whisper-enabled</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>OpenAI Whisper → grouped transcript → QA engine</h3><p>Transcription runs in the protected Python worker. The browser never receives provider credentials, and Deepgram can remain disabled as a controlled fallback.</p></div></section>}
