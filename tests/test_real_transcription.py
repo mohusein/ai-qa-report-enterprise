@@ -6,9 +6,11 @@ test file for the audio chunker
 
     
 """""
-
-
+from engine import QAEngine
 from transcription import transcribe_audio
+
+def test_real_transcription():
+    engine = QAEngine()
 
 result = transcribe_audio(
 
@@ -16,9 +18,8 @@ result = transcribe_audio(
 )
 
 print("\n===== TRANSCRIPTION COMPLETE =====")
-print("Provider:", result.provider)
-print("Model:", result.model)
-print("Duration:", result.duration_seconds)
 print("Characters:", len(result.text))
 print("\n===== TRANSCRIPT =====")
 print(result.text)
+
+assert result.text
