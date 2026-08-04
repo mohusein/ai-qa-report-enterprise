@@ -3,6 +3,8 @@ import { api, ApiError, audioUrl, transcriptUrl, uploadRecording } from "./api";
 import type { Call, Evaluation, Metrics, ShadowItem } from "./types";
 
 type View = "overview" | "upload" | "calls" | "review" | "ingestion";
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
+const MAX_BATCH_FILES = 100;
 
 const nav: { id: View; label: string; mark: string }[] = [
   { id: "overview", label: "Overview", mark: "◫" },
@@ -138,11 +140,16 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
   const [current, setCurrent] = useState("");
   const [message, setMessage] = useState("");
 
-  function choose(selected: FileList | null) {
+  function choose(selected: FileList | File[] | null) {
     const next = Array.from(selected || []);
-    const invalid = next.find(file => !/\.(mp3|wav)$/i.test(file.name) || file.size > 100 * 1024 * 1024);
+    if (next.length > MAX_BATCH_FILES) {
+      setMessage(`Choose no more than ${MAX_BATCH_FILES} recordings in one batch.`);
+      setFiles([]);
+      return;
+    }
+    const invalid = next.find(file => !/\.(mp3|wav)$/i.test(file.name) || file.size > MAX_UPLOAD_BYTES);
     if (invalid) {
-      setMessage(`${invalid.name} must be an MP3 or WAV file no larger than 100 MB.`);
+      setMessage(`${invalid.name} must be an MP3 or WAV file no larger than 1 GB.`);
       setFiles([]);
       return;
     }
@@ -172,9 +179,9 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
   }
 
   return <section className="section-block upload-page rounded-3xl border-0 bg-white/90 p-8 shadow-xl shadow-slate-200/40 ring-1 ring-slate-200/70">
-    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">MP3 or WAV, up to 100 MB per file. Files enter the protected processing queue immediately.</p></div><span className="model-pill">Authenticated upload</span></div>
+    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">Up to 100 MP3 or WAV recordings per batch and 1 GB per file. Large files upload sequentially and enter the protected queue.</p></div><span className="model-pill">Authenticated upload</span></div>
     <form onSubmit={submit}>
-      <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg"><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose recordings</b><small>or drag them onto this control</small></label>
+      <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!busy) choose(Array.from(event.dataTransfer.files)); }}><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose up to 100 recordings</b><small>or drag them here · 1 GB maximum per file</small></label>
       {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
       {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked)}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
       <div className="upload-fields"><label>Agent name<input value={agentName} onChange={event => setAgentName(event.target.value)} placeholder="Optional"/></label><label>Call date<input type="date" value={callDate} onChange={event => setCallDate(event.target.value)}/></label><label>Duration (seconds)<input type="number" min="1" max="86400" value={durationValue} onChange={event => setDurationValue(event.target.value)} placeholder="Detect automatically"/></label><label>Hangup source<select value={hangup} onChange={event => setHangup(event.target.value)}><option value="">Unknown</option><option>Agent</option><option>Customer</option><option>System</option></select></label><label>Transfer destination<input value={transferExt} onChange={event => setTransferExt(event.target.value)} placeholder="Optional"/></label></div>
