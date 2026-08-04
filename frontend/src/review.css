@@ -1,0 +1,61 @@
+.review-notes {
+  width: 100%;
+  min-height: 100px;
+  resize: vertical;
+  border: 1px solid #d3dce3;
+  border-radius: 8px;
+  padding: 12px;
+  outline: none;
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.review-notes:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px #2970ff18;
+}
+
+.review-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 11px;
+}
+
+.secondary {
+  height: 40px;
+  padding: 0 15px;
+  border: 1px solid #ccd6de;
+  background: #fff;
+  border-radius: 7px;
+  color: #3d4d61;
+  font-weight: 700;
+  font-size: 0.75rem;
+}
+
+.primary.compact {
+  width: auto;
+  height: 40px;
+  padding: 0 16px;
+  font-size: 0.75rem;
+}
+
+.save-note {
+  color: #53657a !important;
+  font-size: 0.7rem !important;
+  margin-bottom: 0 !important;
+}
+
+.transcript-download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.transcript-download p { margin-bottom: 0; }
+.download-button { display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .transcript-download { align-items: flex-start; flex-direction: column; }
+}

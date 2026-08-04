@@ -1,0 +1,172 @@
+"""Secure, incremental SFTP recording discovery and download."""
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path, PurePosixPath
+from zoneinfo import ZoneInfo
+
+from config import (
+    INGEST_DIR, SFTP_HOST, SFTP_KNOWN_HOSTS_FILE, SFTP_LOOKBACK_DAYS,
+    SFTP_MAX_ATTEMPTS, SFTP_MAX_DOWNLOADS_PER_RUN, SFTP_MIN_FILE_AGE_SECONDS,
+    SFTP_PORT, SFTP_PRIVATE_KEY_FILE, SFTP_ROOT, SFTP_USERNAME,
+    SFTP_SOURCE_NAME, SFTP_SOURCE_TIMEZONE,
+)
+from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
+from file_parser import parse_filename
+from ingestion.metadata_client import MetadataClient, NullMetadataClient
+
+
+@dataclass(frozen=True)
+class RemoteRecording:
+    path: str
+    filename: str
+    size: int
+    modified_at: int
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class SFTPRecordingConnector:
+    def __init__(
+        self,
+        metadata_client: MetadataClient | None = None,
+        source_name: str = SFTP_SOURCE_NAME,
+    ):
+        self.metadata_client = metadata_client or NullMetadataClient()
+        self.source_name = source_name
+        self.ssh = None
+        self.sftp = None
+
+    def connect(self):
+        if not all((SFTP_HOST, SFTP_USERNAME, SFTP_PRIVATE_KEY_FILE, SFTP_KNOWN_HOSTS_FILE)):
+            raise RuntimeError(
+                "SFTP_HOST, SFTP_USERNAME, SFTP_PRIVATE_KEY_FILE, and "
+                "SFTP_KNOWN_HOSTS_FILE must be configured."
+            )
+        import paramiko
+
+        ssh = paramiko.SSHClient()
+        ssh.load_host_keys(SFTP_KNOWN_HOSTS_FILE)
+        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+        ssh.connect(
+            hostname=SFTP_HOST,
+            port=SFTP_PORT,
+            username=SFTP_USERNAME,
+            key_filename=SFTP_PRIVATE_KEY_FILE,
+            look_for_keys=False,
+            allow_agent=False,
+            timeout=20,
+            banner_timeout=20,
+            auth_timeout=20,
+        )
+        self.ssh = ssh
+        self.sftp = ssh.open_sftp()
+        return self
+
+    def close(self):
+        if self.sftp:
+            self.sftp.close()
+        if self.ssh:
+            self.ssh.close()
+
+    def __enter__(self):
+        return self.connect()
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+
+    def date_directories(self, now: datetime | None = None) -> list[str]:
+        now = now or datetime.now(ZoneInfo(SFTP_SOURCE_TIMEZONE))
+        if now.tzinfo is not None:
+            now = now.astimezone(ZoneInfo(SFTP_SOURCE_TIMEZONE))
+        return [
+            str(PurePosixPath(SFTP_ROOT) / (now - timedelta(days=offset)).strftime("%Y-%m-%d"))
+            for offset in range(SFTP_LOOKBACK_DAYS)
+        ]
+
+    def discover(self, now: datetime | None = None) -> list[RemoteRecording]:
+        if self.sftp is None:
+            raise RuntimeError("SFTP connection is not open.")
+        found = []
+        for directory in self.date_directories(now):
+            try:
+                entries = self.sftp.listdir_attr(directory)
+            except OSError:
+                continue
+            for entry in entries:
+                if stat.S_ISREG(entry.st_mode) and entry.filename.lower().endswith(".mp3"):
+                    found.append(RemoteRecording(
+                        path=str(PurePosixPath(directory) / entry.filename),
+                        filename=entry.filename,
+                        size=int(entry.st_size),
+                        modified_at=int(entry.st_mtime),
+                    ))
+        return found
+
+    def sync_once(self, now: datetime | None = None) -> dict:
+        if self.sftp is None:
+            raise RuntimeError("SFTP connection is not open.")
+        init_db()
+        INGEST_DIR.mkdir(parents=True, exist_ok=True)
+        conn = get_connection()
+        stats = {"observed": 0, "downloaded": 0, "skipped": 0, "failed": 0}
+        try:
+            for remote in self.discover(now):
+                stats["observed"] += 1
+                parsed = parse_filename(remote.filename)
+                api_metadata = self.metadata_client.lookup(
+                    source_call_id=parsed.get("source_call_id"),
+                    record_id=parsed.get("record_id"),
+                )
+                metadata = {**parsed, **api_metadata}
+                row = observe_remote_recording(
+                    conn, source=self.source_name, remote_path=remote.path,
+                    filename=remote.filename, remote_size=remote.size,
+                    remote_modified_at=remote.modified_at, metadata=metadata,
+                )
+                age = int((now or datetime.now(timezone.utc)).timestamp()) - remote.modified_at
+                eligible = (
+                    row["status"] in {"discovered", "download_failed"}
+                    and row["stable_observations"] >= 2
+                    and age >= SFTP_MIN_FILE_AGE_SECONDS
+                    and row["download_attempts"] < SFTP_MAX_ATTEMPTS
+                    and stats["downloaded"] < SFTP_MAX_DOWNLOADS_PER_RUN
+                )
+                if not eligible:
+                    stats["skipped"] += 1
+                    continue
+
+                destination = INGEST_DIR / f"{row['ingestion_id']}-{remote.filename}"
+                temporary = destination.with_suffix(destination.suffix + ".part")
+                try:
+                    update_ingestion_status(conn, row["ingestion_id"], "downloading")
+                    self.sftp.get(remote.path, str(temporary))
+                    if temporary.stat().st_size != remote.size:
+                        raise IOError("Downloaded file size does not match the SFTP source.")
+                    os.replace(temporary, destination)
+                    checksum = sha256_file(destination)
+                    update_ingestion_status(
+                        conn, row["ingestion_id"], "downloaded",
+                        checksum=checksum, local_path=str(destination),
+                    )
+                    stats["downloaded"] += 1
+                except Exception as exc:
+                    temporary.unlink(missing_ok=True)
+                    destination.unlink(missing_ok=True)
+                    update_ingestion_status(
+                        conn, row["ingestion_id"], "download_failed", error=str(exc)[:1000]
+                    )
+                    stats["failed"] += 1
+        finally:
+            conn.close()
+        return stats
