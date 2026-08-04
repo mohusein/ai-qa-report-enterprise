@@ -36,6 +36,17 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-API-Key"],
 )
 
+
+@app.middleware("http")
+async def prevent_stale_frontend_shell(request: Request, call_next):
+    """Never let browsers retain the old Streamlit or React HTML shell."""
+    response = await call_next(request)
+    if request.url.path == "/" or response.headers.get("content-type", "").startswith("text/html"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav"}
 
