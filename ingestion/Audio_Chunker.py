@@ -14,11 +14,11 @@ import subprocess
 class Audio_Chunker:
 
     #constructor
-    def __init__(self, chunk_minutes=20):
+    def __init__(self, chunk_minutes=5):   # chunk audio down to 5 minutes
         self.chunk_minutes = chunk_minutes
 
         #ffmpeg inside of the project
-        project_root = Path(__path__).resolve.parent.parent
+        project_root = Path(__file__).resolve().parent.parent
         self.ffmpeg_path = project_root /"ffmpeg" / "bin" / "ffmpeg.exe"
 
 
@@ -55,8 +55,10 @@ class Audio_Chunker:
         subprocess.run(
             command,
             check=True,
-            capture_output=True,
+            #capture_output=True,
             text=True,
         )
 
-        return sorted(output_dir.glob(f"{audio_path.stem}_chunk.mp3"))
+        return sorted(
+            output_dir.glob(f"{audio_path.stem}_chunk_*.mp3")
+        )
