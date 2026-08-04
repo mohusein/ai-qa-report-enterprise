@@ -1,0 +1,14 @@
+[Unit]
+Description=AI QA continuous ingestion worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/qa-report
+EnvironmentFile=%h/qa-report/.env
+ExecStart=%h/qa-report/venv/bin/python %h/qa-report/ingestion_worker.py --continuous
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

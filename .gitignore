@@ -1,0 +1,36 @@
+# Audio files
+*.mp3
+*.wav
+*.m4a
+
+# API keys — never commit these
+api_key.txt
+deepgram_key.txt
+.env
+.ssh/
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# Transcript output folder contents
+output/
+ingested_audio/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+.testvenv/
+
+# OS
+.DS_Store
+Thumbs.db

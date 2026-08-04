@@ -1,0 +1,330 @@
+"""Read recording URLs from VICIdial and download them into the QA queue."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+
+import config
+
+from config import (
+    INGEST_DIR,
+    VICIDIAL_DB_CONNECT_TIMEOUT,
+    VICIDIAL_DB_HOST,
+    VICIDIAL_DB_NAME,
+    VICIDIAL_DB_PASSWORD,
+    VICIDIAL_DB_PORT,
+    VICIDIAL_DB_USER,
+    VICIDIAL_HTTP_TIMEOUT,
+    VICIDIAL_LOOKBACK_DAYS,
+    VICIDIAL_MAX_ATTEMPTS,
+    VICIDIAL_MAX_DOWNLOADS_PER_RUN,
+    VICIDIAL_RECORDING_BASE_URL,
+    VICIDIAL_SOURCE_NAME,
+    VICIDIAL_SOURCE_TIMEZONE,
+)
+from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
+
+
+@dataclass(frozen=True)
+class VicidialRecording:
+    recording_id: str
+    filename: str
+    location: str
+    start_time: datetime | None
+    length_in_sec: int
+    lead_id: str | None
+    agent_username: str | None
+    vicidial_id: str | None
+    end_time: datetime | None = None
+    caller_phone: str | None = None
+    linkedid: str | None = None
+    interaction_id: str | None = None
+    session_id: str | None = None
+    conversation_id: str | None = None
+    source_program: str | None = None
+    hangup_disposition: str | None = None
+    hangup_cause: str | None = None
+    termination_reason: str | None = None
+    call_status: str | None = None
+    disconnected_by: str | None = None
+    uniqueid: str | None = None
+    answered_status: str | None = None
+    voicemail_detected: str | None = None
+
+
+def _sql_identifier(value: str, *, required: bool = False) -> str | None:
+    value = (value or "").strip()
+    if not value and not required:
+        return None
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        raise ValueError(f"Unsafe or missing source-schema identifier: {value!r}")
+    return f"`{value}`"
+
+
+def _select_column(value: str, alias: str, *, required: bool = False) -> str:
+    identifier = _sql_identifier(value, required=required)
+    return f"{identifier} AS `{alias}`" if identifier else f"NULL AS `{alias}`"
+
+
+def _safe_recording_url(location: str) -> str:
+    """Allow downloads only from the explicitly configured archive."""
+    candidate = urlparse(location)
+    allowed = urlparse(VICIDIAL_RECORDING_BASE_URL)
+    if candidate.scheme not in {"http", "https"}:
+        raise ValueError("Recording location must use HTTP or HTTPS.")
+    if (candidate.scheme, candidate.hostname, candidate.port) != (
+        allowed.scheme,
+        allowed.hostname,
+        allowed.port,
+    ):
+        raise ValueError("Recording location is outside VICIDIAL_RECORDING_BASE_URL.")
+    allowed_path = allowed.path.rstrip("/") + "/"
+    if not candidate.path.startswith(allowed_path):
+        raise ValueError("Recording location is outside the configured archive path.")
+    if ".." in unquote(candidate.path).split("/"):
+        raise ValueError("Recording location contains an unsafe path.")
+    if candidate.username or candidate.password or candidate.query or candidate.fragment:
+        raise ValueError("Recording location contains unsupported URL components.")
+    return location
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class VicidialRecordingConnector:
+    def __init__(self, source_name: str = VICIDIAL_SOURCE_NAME):
+        self.source_name = source_name
+
+    def connect_source(self):
+        if not all((VICIDIAL_DB_HOST, VICIDIAL_DB_USER, VICIDIAL_DB_PASSWORD)):
+            raise RuntimeError(
+                "VICIDIAL_DB_HOST, VICIDIAL_DB_USER, and "
+                "VICIDIAL_DB_PASSWORD must be configured."
+            )
+        import pymysql
+
+        return pymysql.connect(
+            host=VICIDIAL_DB_HOST,
+            port=VICIDIAL_DB_PORT,
+            user=VICIDIAL_DB_USER,
+            password=VICIDIAL_DB_PASSWORD,
+            database=VICIDIAL_DB_NAME,
+            connect_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
+            read_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=True,
+        )
+
+    def discover(self, source_conn) -> list[VicidialRecording]:
+        """Fetch recent rows using the configured, validated source schema."""
+        mappings = (
+            (config.VICIDIAL_COL_RECORDING_ID, "recording_id", True),
+            (config.VICIDIAL_COL_FILENAME, "filename", False),
+            (config.VICIDIAL_COL_LOCATION, "location", True),
+            (config.VICIDIAL_COL_START_TIME, "start_time", True),
+            (config.VICIDIAL_COL_END_TIME, "end_time", False),
+            (config.VICIDIAL_COL_DURATION, "length_in_sec", False),
+            (config.VICIDIAL_COL_LEAD_ID, "lead_id", False),
+            (config.VICIDIAL_COL_AGENT, "agent_username", False),
+            (config.VICIDIAL_COL_CALL_ID, "source_call_id", False),
+            (config.VICIDIAL_COL_CALLER_PHONE, "caller_phone", False),
+            (config.VICIDIAL_COL_LINKEDID, "linkedid", False),
+            (config.VICIDIAL_COL_INTERACTION_ID, "interaction_id", False),
+            (config.VICIDIAL_COL_SESSION_ID, "session_id", False),
+            (config.VICIDIAL_COL_CONVERSATION_ID, "conversation_id", False),
+            (config.VICIDIAL_COL_PROGRAM, "source_program", False),
+            (config.VICIDIAL_COL_HANGUP_DISPOSITION, "hangup_disposition", False),
+            (config.VICIDIAL_COL_HANGUP_CAUSE, "hangup_cause", False),
+            (config.VICIDIAL_COL_TERMINATION_REASON, "termination_reason", False),
+            (config.VICIDIAL_COL_CALL_STATUS, "call_status", False),
+            (config.VICIDIAL_COL_DISCONNECTED_BY, "disconnected_by", False),
+            (config.VICIDIAL_COL_UNIQUEID, "uniqueid", False),
+            (config.VICIDIAL_COL_ANSWERED_STATUS, "answered_status", False),
+            (config.VICIDIAL_COL_VOICEMAIL_DETECTED, "voicemail_detected", False),
+        )
+        columns = ", ".join(
+            _select_column(column, alias, required=required)
+            for column, alias, required in mappings
+        )
+        table = _sql_identifier(config.VICIDIAL_RECORDING_TABLE, required=True)
+        start_column = _sql_identifier(config.VICIDIAL_COL_START_TIME, required=True)
+        location_column = _sql_identifier(config.VICIDIAL_COL_LOCATION, required=True)
+        sql = f"""SELECT {columns} FROM {table}
+                  WHERE {start_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
+                    AND {location_column} IS NOT NULL AND {location_column} <> ''
+                  ORDER BY {start_column} ASC LIMIT %s"""
+        with source_conn.cursor() as cursor:
+            cursor.execute(
+                sql,
+                (
+                    max(1, VICIDIAL_LOOKBACK_DAYS),
+                    max(1, VICIDIAL_MAX_DOWNLOADS_PER_RUN * 5),
+                ),
+            )
+            rows = cursor.fetchall()
+        return [
+            VicidialRecording(
+                recording_id=str(row["recording_id"]),
+                filename=(
+                    str(row.get("filename") or "").strip()
+                    or Path(urlparse(row["location"]).path).name
+                ),
+                location=str(row["location"]),
+                start_time=row.get("start_time"),
+                length_in_sec=int(row.get("length_in_sec") or 0),
+                lead_id=str(row["lead_id"]) if row.get("lead_id") is not None else None,
+                agent_username=row.get("agent_username"),
+                vicidial_id=(
+                    str(row["source_call_id"])
+                    if row.get("source_call_id") is not None
+                    else None
+                ),
+                end_time=row.get("end_time"),
+                caller_phone=str(row["caller_phone"]) if row.get("caller_phone") else None,
+                linkedid=str(row["linkedid"]) if row.get("linkedid") else None,
+                interaction_id=str(row["interaction_id"]) if row.get("interaction_id") else None,
+                session_id=str(row["session_id"]) if row.get("session_id") else None,
+                conversation_id=(
+                    str(row["conversation_id"]) if row.get("conversation_id") else None
+                ),
+                source_program=(
+                    str(row["source_program"]) if row.get("source_program") else None
+                ),
+                hangup_disposition=row.get("hangup_disposition"),
+                hangup_cause=row.get("hangup_cause"),
+                termination_reason=row.get("termination_reason"),
+                call_status=row.get("call_status"),
+                disconnected_by=row.get("disconnected_by"),
+                uniqueid=str(row["uniqueid"]) if row.get("uniqueid") else None,
+                answered_status=row.get("answered_status"),
+                voicemail_detected=row.get("voicemail_detected"),
+            )
+            for row in rows
+        ]
+
+    def _download(self, location: str, destination: Path) -> int:
+        url = _safe_recording_url(location)
+        request = Request(url, headers={"User-Agent": "AI-QA-Ingestion/1.0"})
+        total = 0
+        with urlopen(request, timeout=VICIDIAL_HTTP_TIMEOUT) as response:
+            if getattr(response, "status", 200) != 200:
+                raise IOError(f"Recording server returned HTTP {response.status}.")
+            with destination.open("wb") as handle:
+                while chunk := response.read(1024 * 1024):
+                    handle.write(chunk)
+                    total += len(chunk)
+        if total == 0:
+            raise IOError("Recording server returned an empty file.")
+        return total
+
+    def sync_once(self) -> dict:
+        init_db()
+        INGEST_DIR.mkdir(parents=True, exist_ok=True)
+        qa_conn = get_connection()
+        source_conn = self.connect_source()
+        stats = {"observed": 0, "downloaded": 0, "skipped": 0, "failed": 0}
+        try:
+            for remote in self.discover(source_conn):
+                stats["observed"] += 1
+                started = remote.start_time
+                if started and started.tzinfo is None:
+                    started = started.replace(tzinfo=ZoneInfo(VICIDIAL_SOURCE_TIMEZONE))
+                ended = remote.end_time
+                if ended and ended.tzinfo is None:
+                    ended = ended.replace(tzinfo=ZoneInfo(VICIDIAL_SOURCE_TIMEZONE))
+                modified = int(
+                    (started or datetime.now(timezone.utc)).timestamp()
+                )
+                metadata = {
+                    "source_call_id": remote.vicidial_id or remote.recording_id,
+                    "record_id": remote.recording_id,
+                    "agent_username": remote.agent_username,
+                    "lead_id": remote.lead_id,
+                    "duration": remote.length_in_sec,
+                    "call_started_at": started.isoformat() if started else None,
+                    "call_ended_at": ended.isoformat() if ended else None,
+                    "lead_phone": remote.caller_phone,
+                    "linkedid": remote.linkedid,
+                    "interaction_id": remote.interaction_id,
+                    "session_id": remote.session_id,
+                    "conversation_id": remote.conversation_id,
+                    "source_program": remote.source_program,
+                    "hangup_disposition": remote.hangup_disposition,
+                    "hangup_cause": remote.hangup_cause,
+                    "termination_reason": remote.termination_reason,
+                    "call_status": remote.call_status,
+                    "disconnected_by": remote.disconnected_by,
+                    "uniqueid": remote.uniqueid,
+                    "answered_status": remote.answered_status,
+                    "voicemail_detected": remote.voicemail_detected,
+                }
+                row = observe_remote_recording(
+                    qa_conn,
+                    source=self.source_name,
+                    remote_path=remote.location,
+                    filename=remote.filename,
+                    remote_size=max(remote.length_in_sec, 0),
+                    remote_modified_at=modified,
+                    metadata=metadata,
+                )
+                eligible = (
+                    row["status"] in {"discovered", "download_failed"}
+                    and row["download_attempts"] < VICIDIAL_MAX_ATTEMPTS
+                    and stats["downloaded"] < VICIDIAL_MAX_DOWNLOADS_PER_RUN
+                )
+                if not eligible:
+                    stats["skipped"] += 1
+                    continue
+
+                safe_name = Path(remote.filename).name
+                if not safe_name.lower().endswith(".mp3"):
+                    safe_name += ".mp3"
+                destination = INGEST_DIR / f"{row['ingestion_id']}-{safe_name}"
+                temporary = destination.with_suffix(destination.suffix + ".part")
+                try:
+                    update_ingestion_status(
+                        qa_conn, row["ingestion_id"], "downloading"
+                    )
+                    size = self._download(remote.location, temporary)
+                    os.replace(temporary, destination)
+                    update_ingestion_status(
+                        qa_conn,
+                        row["ingestion_id"],
+                        "downloaded",
+                        checksum=_sha256(destination),
+                        local_path=str(destination),
+                    )
+                    # Store the actual byte size after the HTTP download.
+                    qa_conn.execute(
+                        "UPDATE IngestedRecordings SET remote_size=? "
+                        "WHERE ingestion_id=?",
+                        (size, row["ingestion_id"]),
+                    )
+                    qa_conn.commit()
+                    stats["downloaded"] += 1
+                except Exception as exc:
+                    temporary.unlink(missing_ok=True)
+                    destination.unlink(missing_ok=True)
+                    update_ingestion_status(
+                        qa_conn,
+                        row["ingestion_id"],
+                        "download_failed",
+                        error=str(exc)[:1000],
+                    )
+                    stats["failed"] += 1
+        finally:
+            source_conn.close()
+            qa_conn.close()
+        return stats

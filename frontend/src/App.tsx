@@ -1,0 +1,224 @@
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { api, ApiError, audioUrl, transcriptUrl, uploadRecording } from "./api";
+import type { Call, Evaluation, Metrics, ShadowItem } from "./types";
+
+type View = "overview" | "upload" | "calls" | "review" | "ingestion";
+
+const nav: { id: View; label: string; mark: string }[] = [
+  { id: "overview", label: "Overview", mark: "◫" },
+  { id: "upload", label: "Upload recordings", mark: "⇧" },
+  { id: "calls", label: "Call evaluations", mark: "⌕" },
+  { id: "review", label: "Review queue", mark: "◇" },
+  { id: "ingestion", label: "Pipeline", mark: "↯" },
+];
+
+function scoreClass(score?: number | null) {
+  if (score == null) return "neutral";
+  if (score >= 80) return "positive";
+  if (score < 60) return "negative";
+  return "warning";
+}
+
+function duration(seconds?: number) {
+  if (seconds == null) return "—";
+  const mins = Math.floor(seconds / 60);
+  return `${mins}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function Login({ onLogin }: { onLogin: (name: string) => void }) {
+  const [username, setUsername] = useState("admin");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      const result = await api<{ username: string }>("/api/v1/auth/login", {
+        method: "POST", body: JSON.stringify({ username, password }),
+      });
+      onLogin(result.username);
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to sign in"); }
+    finally { setBusy(false); }
+  }
+  return <main className="login-shell">
+    <section className="login-card">
+      <div className="brand-lockup"><span className="brand-glyph">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div>
+      <div className="login-copy"><p className="eyebrow">SECURE OPERATIONS</p><h1>Call quality,<br/>made auditable.</h1><p>Review every interaction with transcript evidence, calibrated scoring, and human oversight.</p></div>
+      <form onSubmit={submit}>
+        <label>Username<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" /></label>
+        <label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></label>
+        {error && <p className="form-error">{error}</p>}
+        <button className="primary" disabled={busy}>{busy ? "Signing in…" : "Enter command center"}</button>
+      </form>
+      <p className="security-note">Protected by a secure, server-managed session.</p>
+    </section>
+  </main>;
+}
+
+function MetricCard({ label, value, detail, tone }: { label: string; value: string; detail: string; tone?: string }) {
+  return <article className={`metric-card ${tone || ""}`}><p>{label}</p><strong>{value}</strong><span>{detail}</span></article>;
+}
+
+function OutcomeBadge({ call }: { call: Call }) {
+  const outcome = call.qa_outcome || (call.qa_score == null ? "Not graded" : call.qa_score >= 80 ? "Pass" : "Fail");
+  const tone = outcome === "PASS" || outcome === "Pass" ? "positive" : outcome === "FAIL" || outcome === "Fail" ? "negative" : outcome.includes("REVIEW") ? "warning" : "neutral";
+  return <span className={`badge ${tone}`}>{outcome.replaceAll("_", " ")}</span>;
+}
+
+function CallsTable({ calls, onSelect }: { calls: Call[]; onSelect: (id: number) => void }) {
+  return <div className="table-wrap"><table><thead><tr><th>Agent</th><th>Program</th><th>Outcome</th><th>Score</th><th>Duration</th><th>Date</th><th></th></tr></thead>
+    <tbody>{calls.map(call => <tr key={call.evaluation_id}>
+      <td><b>{call.agent_name || "Unidentified agent"}</b><small>{call.lead_phone || call.call_uuid}</small></td>
+      <td><span className="program">{call.detected_loan_type || "Unknown"}</span></td>
+      <td><OutcomeBadge call={call}/>{call.non_gradable_reason && <small>{call.non_gradable_reason.replaceAll("_", " ")}</small>}</td>
+      <td><span className={`score ${scoreClass(call.qa_score)}`}>{call.qa_score == null ? "—" : call.qa_score}</span></td>
+      <td>{duration(call.duration_seconds)}</td><td>{call.call_date || "—"}</td>
+      <td><button className="icon-button" onClick={() => onSelect(call.evaluation_id)} aria-label="Open evaluation">→</button></td>
+    </tr>)}</tbody></table>{!calls.length && <div className="empty">No evaluations found.</div>}</div>;
+}
+
+function EvaluationDrawer({ id, reviewer, onClose }: { id: number; reviewer: string; onClose: () => void }) {
+  const [item, setItem] = useState<Evaluation | null>(null);
+  const [error, setError] = useState("");
+  const [notes, setNotes] = useState("");
+  const [saved, setSaved] = useState("");
+  useEffect(() => { api<Evaluation>(`/api/v1/evaluations/${id}`).then(setItem).catch(err => setError(err.message)); }, [id]);
+  let analysis: Record<string, unknown> = {};
+  try { analysis = JSON.parse(item?.grading_json || "{}"); } catch { /* retain empty */ }
+  const criteria = Array.isArray(analysis.criteria) ? analysis.criteria as { name?: string; key?: string; status?: string; evidence?: string }[] : [];
+  async function submitReview(action: string) {
+    if (!notes.trim()) { setSaved("Add a review note first."); return; }
+    try {
+      await api(`/api/v1/evaluations/${id}/review`, {
+        method: "POST",
+        body: JSON.stringify({
+          reviewer, action, notes: notes.trim(),
+        }),
+      });
+      setSaved(`Review marked ${action.replaceAll("_", " ")}.`);
+      setNotes("");
+    } catch (err) {
+      setSaved(err instanceof Error ? err.message : "Unable to save review");
+    }
+  }
+  return <div className="drawer-shade" onMouseDown={e => e.target === e.currentTarget && onClose()}><aside className="drawer">
+    <header><div><p className="eyebrow">EVALUATION {id}</p><h2>{item?.agent_name || "Call review"}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close">×</button></header>
+    {error && <p className="form-error">{error}</p>}{!item && !error && <div className="loading">Loading evaluation…</div>}
+    {item && <>
+      <div className="drawer-summary"><MetricCard label="QA score" value={item.qa_score == null ? "—" : `${item.qa_score}`} detail={item.review_status} tone={scoreClass(item.qa_score)}/><MetricCard label="Program" value={item.detected_loan_type || "Unknown"} detail={item.rubric_version || "No rubric version"}/></div>
+      {item.recordings?.[0] && <section className="panel"><div className="section-heading"><div><p className="eyebrow">SOURCE AUDIO</p><h3>{item.recordings.length} recording segment{item.recordings.length === 1 ? "" : "s"}</h3></div><span className="model-pill">{item.recordings[0].transcription_provider || "legacy"} / {item.recordings[0].transcription_model || "unknown"}</span></div><audio controls preload="metadata" src={audioUrl(item.recordings[0].ingestion_id)} /></section>}
+      <section className="panel"><p className="eyebrow">QA SUMMARY</p><p>{item.qa_summary || "No summary available."}</p>{item.qa_feedback && <p className="muted"><b>Coaching:</b> {item.qa_feedback}</p>}</section>
+      <section className="panel"><p className="eyebrow">EVIDENCE CHECKLIST</p><div className="criteria-list">{criteria.map((criterion, index) => <div className="criterion" key={criterion.key || index}><span className={`criterion-dot ${criterion.status}`}></span><div><b>{criterion.name || criterion.key}</b><small>{criterion.evidence || "No transcript evidence recorded"}</small></div><span>{criterion.status}</span></div>)}</div></section>
+      <section className="panel transcript-download"><div><p className="eyebrow">TRANSCRIPT</p><p className="muted">Transcripts are kept out of the dashboard view. Download the text file when detailed review is required.</p></div><a className="secondary download-button" href={transcriptUrl(id)} download>Download transcript</a></section>
+      <section className="panel"><p className="eyebrow">SUPERVISOR REVIEW</p><textarea className="review-notes" placeholder="Document the evidence behind this decision…" value={notes} onChange={event => setNotes(event.target.value)} /><div className="review-actions"><button className="secondary" onClick={() => submitReview("overridden")}>Override evaluation</button><button className="primary compact" onClick={() => submitReview("approved")}>Approve evaluation</button></div>{saved && <p className="save-note">{saved}</p>}</section>
+    </>}
+  </aside></div>;
+}
+
+function ReviewQueue({ items }: { items: ShadowItem[] }) {
+  return <div className="review-grid">{items.map(item => <article className="review-card" key={item.call_group_id}>
+    <div className="review-card-top"><span className="program">{item.primary_program}</span><span className="confidence">{Math.round((item.program_confidence || 0) * 100)}% confidence</span></div>
+    <h3>{item.qa_outcome?.replaceAll("_", " ") || "Awaiting outcome"}</h3>
+    <p>{item.non_gradable_reason?.replaceAll("_", " ") || item.call_end_reason?.replaceAll("_", " ") || "Classification requires supervisor review."}</p>
+    <dl><div><dt>Official</dt><dd>{item.official_score ?? "—"}</dd></div><div><dt>Shadow</dt><dd>{item.shadow_score ?? "—"}</dd></div><div><dt>Hangup</dt><dd>{item.hangup_party || "Unknown"}</dd></div></dl>
+    <small>{item.call_group_id}</small>
+  </article>)}</div>;
+}
+
+function RecordingUpload({ onQueued }: { onQueued: () => void }) {
+  const [files, setFiles] = useState<File[]>([]);
+  const [agentName, setAgentName] = useState("");
+  const [callDate, setCallDate] = useState("");
+  const [durationValue, setDurationValue] = useState("");
+  const [hangup, setHangup] = useState("");
+  const [transferExt, setTransferExt] = useState("");
+  const [combine, setCombine] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [current, setCurrent] = useState("");
+  const [message, setMessage] = useState("");
+
+  function choose(selected: FileList | null) {
+    const next = Array.from(selected || []);
+    const invalid = next.find(file => !/\.(mp3|wav)$/i.test(file.name) || file.size > 100 * 1024 * 1024);
+    if (invalid) {
+      setMessage(`${invalid.name} must be an MP3 or WAV file no larger than 100 MB.`);
+      setFiles([]);
+      return;
+    }
+    setFiles(next); setCombine(next.length > 1); setMessage("");
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!files.length) { setMessage("Choose at least one MP3 or WAV recording."); return; }
+    setBusy(true); setMessage(""); setProgress(0);
+    const interactionId = combine ? `react-${crypto.randomUUID()}` : undefined;
+    try {
+      for (let index = 0; index < files.length; index++) {
+        const file = files[index]; setCurrent(file.name);
+        await uploadRecording(file, {
+          agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
+          segmentNumber: combine ? index + 1 : undefined,
+          totalSegments: combine ? files.length : undefined,
+        }, filePercent => setProgress(Math.round(((index + filePercent / 100) / files.length) * 100)));
+      }
+      setProgress(100); setCurrent("");
+      setMessage(`${files.length} recording${files.length === 1 ? "" : "s"} queued for processing.`);
+      setFiles([]); onQueued();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Upload failed");
+    } finally { setBusy(false); }
+  }
+
+  return <section className="section-block upload-page">
+    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">MP3 or WAV, up to 100 MB per file. Files enter the protected processing queue immediately.</p></div><span className="model-pill">Authenticated upload</span></div>
+    <form onSubmit={submit}>
+      <label className="drop-zone"><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark">⇧</span><b>Choose recordings</b><small>or drag them onto this control</small></label>
+      {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
+      {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked)}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
+      <div className="upload-fields"><label>Agent name<input value={agentName} onChange={event => setAgentName(event.target.value)} placeholder="Optional"/></label><label>Call date<input type="date" value={callDate} onChange={event => setCallDate(event.target.value)}/></label><label>Duration (seconds)<input type="number" min="1" max="86400" value={durationValue} onChange={event => setDurationValue(event.target.value)} placeholder="Detect automatically"/></label><label>Hangup source<select value={hangup} onChange={event => setHangup(event.target.value)}><option value="">Unknown</option><option>Agent</option><option>Customer</option><option>System</option></select></label><label>Transfer destination<input value={transferExt} onChange={event => setTransferExt(event.target.value)} placeholder="Optional"/></label></div>
+      {busy && <div className="upload-progress"><div><span>{current || "Finishing upload"}</span><b>{progress}%</b></div><progress max="100" value={progress}/></div>}
+      {message && <p className={message.includes("queued") ? "upload-success" : "form-error"}>{message}</p>}
+      <button className="primary upload-submit" disabled={busy || !files.length}>{busy ? "Uploading…" : `Upload and queue${files.length ? ` ${files.length}` : ""}`}</button>
+    </form>
+  </section>;
+}
+
+export default function App() {
+  const [user, setUser] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [view, setView] = useState<View>("overview");
+  const [metrics, setMetrics] = useState<Metrics | null>(null);
+  const [calls, setCalls] = useState<Call[]>([]);
+  const [shadow, setShadow] = useState<ShadowItem[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => { api<{ username: string }>("/api/v1/auth/me").then(r => setUser(r.username)).catch(() => {}).finally(() => setChecking(false)); }, []);
+  useEffect(() => {
+    if (!user) return;
+    Promise.all([api<Metrics>("/api/v1/metrics"), api<{ items: Call[] }>("/api/v1/calls?limit=100"), api<{ items: ShadowItem[] }>("/api/v1/non-idr-shadow?limit=100")])
+      .then(([m, c, s]) => { setMetrics(m); setCalls(c.items); setShadow(s.items); })
+      .catch(err => { if (err instanceof ApiError && err.status === 401) setUser(null); else setError(err.message); });
+  }, [user]);
+
+  const filtered = useMemo(() => calls.filter(call => `${call.agent_name} ${call.detected_loan_type} ${call.lead_phone}`.toLowerCase().includes(query.toLowerCase())), [calls, query]);
+  const ingestionTotal = metrics?.ingestion.reduce((sum, item) => sum + Number(item.count), 0) || 0;
+  async function refreshMetrics() { try { setMetrics(await api<Metrics>("/api/v1/metrics")); } catch { /* next refresh will retry */ } }
+  async function signOut() { await api("/api/v1/auth/logout", { method: "POST" }); setUser(null); }
+  if (checking) return <div className="app-loading">Preparing command center…</div>;
+  if (!user) return <Login onLogin={setUser}/>;
+
+  return <div className="app-shell min-h-screen antialiased">
+    <aside className="sidebar"><div className="brand-lockup"><span className="brand-glyph">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div><nav>{nav.map(item => <button className={view === item.id ? "active" : ""} onClick={() => setView(item.id)} key={item.id}><span>{item.mark}</span>{item.label}{item.id === "review" && shadow.filter(x => x.manual_review_required).length > 0 && <em>{shadow.filter(x => x.manual_review_required).length}</em>}</button>)}</nav><div className="sidebar-foot"><div className="avatar">{user.slice(0, 2).toUpperCase()}</div><div><b>{user}</b><small>QA Administrator</small></div><button onClick={signOut} aria-label="Sign out">↪</button></div></aside>
+    <main className="workspace"><header className="topbar"><div><p className="eyebrow">OPERATIONS / {view.toUpperCase()}</p><h1>{nav.find(item => item.id === view)?.label}</h1></div><div className="system-state"><span></span>Pipeline operational</div></header>
+      {error && <div className="alert">{error}</div>}
+      {view === "upload" && <RecordingUpload onQueued={refreshMetrics}/>} 
+      {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Average QA" value={`${Math.round(metrics?.evaluations.average_score || 0)}%`} detail="Gradable evaluations" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block"><div className="section-heading"><div><p className="eyebrow">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
+      {view === "calls" && <section className="section-block"><div className="toolbar"><div><p className="eyebrow">AUDIT LEDGER</p><h2>{filtered.length} call evaluations</h2></div><label className="search"><span>⌕</span><input placeholder="Search agent, program, or caller" value={query} onChange={e => setQuery(e.target.value)}/></label></div><CallsTable calls={filtered} onSelect={setSelected}/></section>}
+      {view === "review" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">HUMAN OVERSIGHT</p><h2>Non-IDR review queue</h2><p className="muted">Uncertain classifications and non-gradable outcomes stay outside official scoring until reviewed.</p></div></div><ReviewQueue items={shadow}/></section>}
+      {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">Whisper-enabled</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>OpenAI Whisper → grouped transcript → QA engine</h3><p>Transcription runs in the protected Python worker. The browser never receives provider credentials, and Deepgram can remain disabled as a controlled fallback.</p></div></section>}
+    </main>{selected != null && <EvaluationDrawer id={selected} reviewer={user} onClose={() => setSelected(null)}/>}</div>;
+}
