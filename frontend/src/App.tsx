@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, audioUrl, transcriptUrl, uploadRecording } from "./api";
 import type { Call, Evaluation, Metrics, ShadowItem } from "./types";
 
@@ -196,17 +196,25 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
 
+  const loadDashboard = useCallback(async () => {
+    try {
+      const [m, c, s] = await Promise.all([api<Metrics>("/api/v1/metrics"), api<{ items: Call[] }>("/api/v1/calls?limit=100"), api<{ items: ShadowItem[] }>("/api/v1/non-idr-shadow?limit=100")]);
+      setMetrics(m); setCalls(c.items); setShadow(s.items); setError("");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) setUser(null);
+      else setError(err instanceof Error ? err.message : "Unable to refresh dashboard");
+    }
+  }, []);
   useEffect(() => { api<{ username: string }>("/api/v1/auth/me").then(r => setUser(r.username)).catch(() => {}).finally(() => setChecking(false)); }, []);
   useEffect(() => {
     if (!user) return;
-    Promise.all([api<Metrics>("/api/v1/metrics"), api<{ items: Call[] }>("/api/v1/calls?limit=100"), api<{ items: ShadowItem[] }>("/api/v1/non-idr-shadow?limit=100")])
-      .then(([m, c, s]) => { setMetrics(m); setCalls(c.items); setShadow(s.items); })
-      .catch(err => { if (err instanceof ApiError && err.status === 401) setUser(null); else setError(err.message); });
-  }, [user]);
+    loadDashboard();
+    const refreshTimer = window.setInterval(loadDashboard, 5000);
+    return () => window.clearInterval(refreshTimer);
+  }, [user, loadDashboard]);
 
   const filtered = useMemo(() => calls.filter(call => `${call.agent_name} ${call.detected_loan_type} ${call.lead_phone}`.toLowerCase().includes(query.toLowerCase())), [calls, query]);
   const ingestionTotal = metrics?.ingestion.reduce((sum, item) => sum + Number(item.count), 0) || 0;
-  async function refreshMetrics() { try { setMetrics(await api<Metrics>("/api/v1/metrics")); } catch { /* next refresh will retry */ } }
   async function signOut() { await api("/api/v1/auth/logout", { method: "POST" }); setUser(null); }
   if (checking) return <div className="app-loading">Preparing command center…</div>;
   if (!user) return <Login onLogin={setUser}/>;
@@ -215,7 +223,7 @@ export default function App() {
     <aside className="sidebar"><div className="brand-lockup"><span className="brand-glyph">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div><nav>{nav.map(item => <button className={view === item.id ? "active" : ""} onClick={() => setView(item.id)} key={item.id}><span>{item.mark}</span>{item.label}{item.id === "review" && shadow.filter(x => x.manual_review_required).length > 0 && <em>{shadow.filter(x => x.manual_review_required).length}</em>}</button>)}</nav><div className="sidebar-foot"><div className="avatar">{user.slice(0, 2).toUpperCase()}</div><div><b>{user}</b><small>QA Administrator</small></div><button onClick={signOut} aria-label="Sign out">↪</button></div></aside>
     <main className="workspace"><header className="topbar"><div><p className="eyebrow">OPERATIONS / {view.toUpperCase()}</p><h1>{nav.find(item => item.id === view)?.label}</h1></div><div className="system-state"><span></span>Pipeline operational</div></header>
       {error && <div className="alert">{error}</div>}
-      {view === "upload" && <RecordingUpload onQueued={refreshMetrics}/>} 
+      {view === "upload" && <RecordingUpload onQueued={loadDashboard}/>} 
       {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Average QA" value={`${Math.round(metrics?.evaluations.average_score || 0)}%`} detail="Gradable evaluations" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block"><div className="section-heading"><div><p className="eyebrow">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
       {view === "calls" && <section className="section-block"><div className="toolbar"><div><p className="eyebrow">AUDIT LEDGER</p><h2>{filtered.length} call evaluations</h2></div><label className="search"><span>⌕</span><input placeholder="Search agent, program, or caller" value={query} onChange={e => setQuery(e.target.value)}/></label></div><CallsTable calls={filtered} onSelect={setSelected}/></section>}
       {view === "review" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">HUMAN OVERSIGHT</p><h2>Non-IDR review queue</h2><p className="muted">Uncertain classifications and non-gradable outcomes stay outside official scoring until reviewed.</p></div></div><ReviewQueue items={shadow}/></section>}
