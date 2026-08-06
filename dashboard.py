@@ -353,6 +353,8 @@ with st.expander("📁 Upload & Process Audio Files", expanded=True):
         transfer = st.text_input("Transfer Destination (optional)")
 
         if st.button("🚀 Process Files", type="primary"):
+            print("PROCESS FILES BUTTON FIRED", flush=True)
+
             INGEST_DIR.mkdir(parents=True, exist_ok=True)
             conn = get_connection()
             queued = 0
@@ -385,12 +387,16 @@ with st.expander("📁 Upload & Process Audio Files", expanded=True):
                             else parsed.get("total_segments")
                         ),
                     }
+
                     enqueue_local_recording(
                         conn, queue_id=queue_id, filename=filename,
                         local_path=destination, size=uploaded_file.size,
                         metadata=metadata,
                     )
+
+
                     queued += 1
+
             finally:
                 conn.close()
             st.success(
