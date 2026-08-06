@@ -97,6 +97,14 @@ def assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
     except (TypeError, ValueError):
         expected = None
 
+
+    segment_number = metadata.get("segment_number")
+
+    try:
+        segment_number = int(segment_number) if segment_number is not None else None
+    except (TypeError, ValueError):
+        segment_number = None
+
     if reliable_value:
         group_id = deterministic_group_id(source, reliable_type, reliable_value)
         method = "source_identifier"
@@ -198,35 +206,68 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
 
 def claim_ready_groups(conn, limit: int) -> list:
     now = utc_now()
+
     if conn.backend == "postgres":
         conn.execute("BEGIN")
         lock = " FOR UPDATE SKIP LOCKED"
     else:
         conn.execute("BEGIN IMMEDIATE")
         lock = ""
+
     rows = conn.execute(
-        """SELECT g.* FROM CallGroups g
-           WHERE g.group_status IN ('accumulating','grade_failed')
-             AND (
-               g.ready_after <= ? OR
-               (g.expected_segment_count IS NOT NULL AND
-                g.expected_segment_count <= (SELECT COUNT(*) FROM CallGroupRecordings m
-                                               WHERE m.call_group_id=g.call_group_id))
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM CallGroupRecordings m JOIN IngestedRecordings r
-                 ON r.ingestion_id=m.ingestion_id
-               WHERE m.call_group_id=g.call_group_id
-                 AND COALESCE(r.transcription_status,'') <> 'completed'
-             )
-           ORDER BY g.ready_after LIMIT ?""" + lock,
+        """
+        SELECT g.*
+        FROM CallGroups g
+        WHERE g.group_status IN ('accumulating', 'grade_failed')
+          AND (
+                (
+                    g.expected_segment_count IS NOT NULL
+                    AND g.expected_segment_count > 0
+                    AND g.expected_segment_count <= (
+                        SELECT COUNT(*)
+                        FROM CallGroupRecordings m
+                        WHERE m.call_group_id = g.call_group_id
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM CallGroupRecordings m
+                        JOIN IngestedRecordings r
+                          ON r.ingestion_id = m.ingestion_id
+                        WHERE m.call_group_id = g.call_group_id
+                          AND COALESCE(r.transcription_status, '') <> 'completed'
+                    )
+                )
+                OR
+                (
+                    g.expected_segment_count IS NULL
+                    AND g.ready_after <= ?
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM CallGroupRecordings m
+                        JOIN IngestedRecordings r
+                          ON r.ingestion_id = m.ingestion_id
+                        WHERE m.call_group_id = g.call_group_id
+                          AND COALESCE(r.transcription_status, '') <> 'completed'
+                    )
+                )
+          )
+        ORDER BY g.ready_after
+        LIMIT ?
+        """ + lock,
         (now, limit),
     ).fetchall()
+
     for row in rows:
         conn.execute(
-            "UPDATE CallGroups SET group_status='grading', updated_at=? WHERE call_group_id=?",
+            """
+            UPDATE CallGroups
+            SET group_status='grading',
+                updated_at=?
+            WHERE call_group_id=?
+            """,
             (now, row["call_group_id"]),
         )
+
     conn.commit()
     return rows
 
