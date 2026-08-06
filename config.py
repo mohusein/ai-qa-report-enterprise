@@ -1,6 +1,7 @@
 """
 Central configuration for the QA Report system.
 """
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -18,8 +19,9 @@ def load_key(path: Path) -> str:
         )
     return path.read_text().strip()
 
-# --- SQLite Database (no installation needed) ---
+# --- Database ---
 DB_PATH = BASE_DIR / "qa_reports.db"
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 # --- Paths ---
 TRANSCRIPT_DIR = BASE_DIR / "output"   # folder with .txt transcript files
