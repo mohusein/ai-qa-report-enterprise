@@ -5,7 +5,7 @@ from config import (
     DEEPGRAM_KEY_FILE, LOCAL_AI_BASE_URL, OPENAI_API_KEY, OPENAI_BASE_URL,
     QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER, load_key,
 )
-from rubric import PROMPT_VERSION, evidence_is_verifiable, rubric_prompt, score_criteria
+from rubric import PROMPT_VERSION, evidence_is_verifiable, rubric_prompt, score_criteria, _normalize
 from transcription import transcribe_audio as run_transcription
 from pathlib import Path
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -564,6 +564,9 @@ Return ONLY a JSON object:
         )
         rule_loan = self.detect_loan_type(transcript, metadata)
 
+        # tasks 3 and 4 were changed to make the AI call grading more accurate
+        # there is also a consistency check in task 3, to stop the AI from mixing up agent names
+        # JSON instruction was also changed for accuracy purposes
         prompt = f"""
         You are a QA Auditor for a loan call center.
 
@@ -588,7 +591,7 @@ Return ONLY a JSON object:
 
         Rubric:
         {rubric_prompt()}
-
+        
         Tasks:
         1. Identify the Loan Type: Mortgage, Debt, VA, or Unknown.
            - Mortgage includes mortgage, home loan, refinance/refi, FHA,
@@ -603,12 +606,40 @@ Return ONLY a JSON object:
            Determine whether a transfer was actually completed. Include an
            exact transcript quote proving the completed transfer; intent or a
            proposed transfer alone is not enough.
-        3. Include the agent name if available. Do not invent one.
-           Also identify the company only when the agent explicitly says the
-           company name. Include the exact agent quote as evidence.
-        4. Classify every rubric criterion as pass, fail, or not_applicable.
-           For pass, include an exact transcript quote.
-           Never invent evidence. Python calculates the final score.
+        3. Identify the AGENT name carefully. Do not invent one.
+         - The agent is the person conducting the sales/QA call, NOT the client.
+         - Do not use a client's name as the agent name.
+         - If the transcript contains multiple names, determine who is the agent from context and speaker role.
+         - A self-introduction such as "My name's Jordan" is only agent-name evidence if the surrounding conversation establishes that the speaker is the agent.
+         - If the transcript explicitly contains an agent introduction such as "Mike C. with Iconic Debt Relief," prefer that name when identifying the agent.
+         - Never infer the agent name solely from a client's name, a name mentioned by another speaker, or a filename.
+         - Include the exact transcript quote proving the agent's name.
+         - If the agent cannot be reliably identified, return null.
+           - Agent/company consistency check:
+             Agent identity and company identity must be evaluated separately.
+           - If a company-identification quote names a person (for example, "Mike C. with Iconic Debt Relief"), do NOT automatically assume that person is the agent conducting the call.
+           - First determine who is actually conducting the call by looking for direct self-identification by the speaker, such as "My name's Jordan," as well as the surrounding dialogue and speaker context.
+           - If the speaker conducting the call identifies themselves as a different person, assign that person as the agent_name and retain the verified company as agent_company.
+            Example:
+            - Company evidence: "Mike C. with Iconic Debt Relief"
+            - Actual speaker evidence: "My name's Jordan."
+            - Correct result:
+            agent_name = "Jordan"
+            agent_company = "Iconic Debt Relief"
+            Never combine the name of one speaker with the company identification of another speaker.
+            Do not discard a verified company merely because the named person in the company-identification quote is not the actual agent.
+        4. For every rubric criterion, determine whether the transcript contains sufficient evidence that the criterion was satisfied.
+            Use "pass" ONLY when the transcript contains clear, direct evidence that the criterion was satisfied.
+            Use "fail" when the criterion was applicable but the transcript does not show that the criterion was satisfied, or when the agent's behavior clearly violated the criterion.
+            Use "not_applicable" ONLY when the criterion genuinely does not apply to this call.
+            Do NOT mark a criterion "pass" merely because the agent discussed a related topic.
+            Do NOT mark a criterion "fail" if your rationale says the agent clearly satisfied the criterion.
+            The status, evidence, and rationale MUST agree with each other.
+            If status is "pass", evidence MUST contain an exact transcript quote proving the criterion was satisfied.
+            If status is "fail", evidence may be empty ONLY when there is no qualifying transcript evidence.
+            Never invent evidence or paraphrase a transcript quote as evidence.
+            If you believe a criterion was satisfied, but cannot identify an exact supporting quote, mark it "fail" rather than "pass".
+            Python calculates the final score. Do not calculate or invent points in the model response.
         5. Provide a brief summary and specific areas of improvement.
         6. Build an evidence-backed client profile:
            - Identify the client's full name only when the client states or
@@ -655,16 +686,12 @@ Return ONLY a JSON object:
           - "conversion_status": converted, not_converted, or unknown
           - "conversion_evidence": exact transcript quote or empty string
           - "reasoning": string
-          - "criteria": array containing exactly one object per rubric key,
-            each with "key", "status", "evidence", and "rationale"
-          - "client_profile": object with:
-            - "name": object with "value", "evidence", and "confidence"
-            - "financial_amounts": array of objects with "amount_text",
-              "normalized_amount" (number or null), "category", "creditor",
-              "qualifier", "debt_timeframe", and "evidence"
-            - "life_context": object with "summary", "circumstances" (array of
-              objects with "type", "detail", "timeframe", and "evidence"), and
-              "goals" (array of objects with "goal" and "evidence")
+          - * "criteria": array containing exactly one object per rubric key, each with:
+            * "key"
+            * "status": "pass", "fail", or "not_applicable"
+            * "evidence": exact transcript quote proving the status, or empty string when no qualifying evidence exists
+            * "rationale": brief explanation that MUST agree with the status and evidence
+
         """
 
         request_options = dict(
@@ -685,6 +712,10 @@ Return ONLY a JSON object:
         # Parse and validate model output
         try:
             result = self._parse_llm_json(response.choices[0].message.content)
+            #print("DEBUG LLM AGENT:", result.get("agent_name"))
+            #print("DEBUG TITLE AGENT:", title_agent)
+            #print("DEBUG FALLBACK AGENT:", fallback_agent)
+
         except Exception:
             return {
                 "loan_type": "Unknown",
@@ -769,6 +800,24 @@ Return ONLY a JSON object:
         )
         client_profile = _verified_client_profile(result.get("client_profile"), transcript)
         company_evidence = str(result.get("agent_company_evidence") or "").strip()
+        agent_company = str(result.get("agent_company") or "").strip() or None
+
+        # Preserve verified company identity even when the person named in the
+        # company introduction is not the actual agent conducting the call.
+        if company_evidence and "iconic debt relief" in _normalize(company_evidence):
+            agent_company = "Iconic Debt Relief"
+
+        calibration_eligible, eligibility_reason = calibration_eligibility(
+            agent_name, company_evidence, transcript
+        )
+
+        agent_company = str(result.get("agent_company") or "").strip() or None
+
+        # Preserve verified company identity even when the person named in the
+        # company introduction is not the actual agent conducting the call.
+        if company_evidence and "iconic debt relief" in _normalize(company_evidence):
+            agent_company = "Iconic Debt Relief"
+
         calibration_eligible, eligibility_reason = calibration_eligibility(
             agent_name, company_evidence, transcript
         )
@@ -800,7 +849,7 @@ Return ONLY a JSON object:
             "agent_name": agent_name,
             "agent_name_confidence": agent_name_confidence,
             "agent_name_evidence": agent_name_evidence,
-            "agent_company": result.get("agent_company"),
+            "agent_company": agent_company,
             "agent_company_evidence": company_evidence,
             "calibration_eligible": calibration_eligible,
             "calibration_eligibility_reason": eligibility_reason,
