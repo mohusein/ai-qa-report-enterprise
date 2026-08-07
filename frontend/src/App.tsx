@@ -196,6 +196,14 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
         ? LARGE_FILE_CONCURRENCY
         : FAST_UPLOAD_CONCURRENCY;
       await Promise.all(Array.from({ length: Math.min(uploadConcurrency, files.length) }, uploadNext));
+      for (let index = 0; index < files.length; index++) {
+        const file = files[index]; setCurrent(file.name);
+        await uploadRecording(file, {
+          agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
+          segmentNumber: index + 1,
+          totalSegments: files.length,
+        }, filePercent => setProgress(Math.round(((index + filePercent / 100) / files.length) * 100)));
+      }
       setProgress(100); setCurrent("");
       if (failures.length) {
         setMessage(`${completed} queued; ${failures.length} failed. Retry: ${failures.map(item => item.file.name).join(", ")}`);

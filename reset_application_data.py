@@ -1,7 +1,7 @@
 """Permanently clear QA application data while preserving configuration."""
 from pathlib import Path
 
-from config import BASE_DIR, INGEST_DIR, TRANSCRIPT_DIR
+from config import (BASE_DIR, INGEST_DIR, TRANSCRIPT_DIR)
 from db import get_connection, init_db
 
 

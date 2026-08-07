@@ -11,18 +11,34 @@ import config
 
 DB_PATH = config.DB_PATH  # compatibility for tests and local overrides
 
+#modifed the group to accept multiple segmented files
 _INGESTION_GROUP_COLUMNS = {
-    "source_linkedid": "TEXT", "source_interaction_id": "TEXT",
-    "source_session_id": "TEXT", "source_uniqueid": "TEXT",
-    "source_conversation_id": "TEXT",
-    "call_group_id": "TEXT", "call_ended_at": "TEXT",
-    "normalized_caller_phone": "TEXT", "normalized_agent_id": "TEXT",
-    "transcription_text": "TEXT", "transcription_status": "TEXT",
+
+    "source_linkedid": "TEXT",
+    "source_interaction": "TEXT",
+    "source_session_id": "TEXT",
+    "source_uniqueid": "TEXT",
+
+    #multipart recording / filename-parser metadata
+    "parent_call_id": "TEXT",
+    "segment_number": "INTEGER",
+    "total_segments": "INTEGER",
+    "recording_scope": "TEXT",
+
+    "call_group_id": "TEXT",
+    "call_ended_at": "TEXT",
+    "normalized_caller_phone": "TEXT",
+    "normalized_agent_id": "TEXT",
+    "transcription_text": "TEXT",
+    "transcription_status": "TEXT",
     "transcribed_at": "TEXT",
-    "transcription_provider": "TEXT", "transcription_model": "TEXT",
-    "transcription_segments_json": "TEXT", "transcription_language": "TEXT",
+    "transcription_provider": "TEXT",
+    "transcription_model": "TEXT",
+    "transcription_segments_json": "TEXT",
+    "transcription_language": "TEXT",
     "transcription_fallback_used": "INTEGER NOT NULL DEFAULT 0",
 }
+
 
 _NON_IDR_HANGUP_COLUMNS = {
     "call_end_reason": "TEXT", "hangup_detected": "INTEGER NOT NULL DEFAULT 0",
@@ -161,6 +177,7 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     source_call_id TEXT, record_id TEXT, agent_username TEXT,
     source_linkedid TEXT, source_interaction_id TEXT, source_session_id TEXT,
     source_uniqueid TEXT, source_conversation_id TEXT, call_group_id TEXT, call_ended_at TEXT,
+    parent_call_id TEXT, segment_number INTEGER, total_segments INTEGER, call_group_id TEXT, call_ended_at TEXT,
     normalized_caller_phone TEXT, normalized_agent_id TEXT,
     transcription_text TEXT, transcription_status TEXT,
     transcribed_at TEXT, transcription_provider TEXT, transcription_model TEXT,
@@ -345,76 +362,237 @@ def _migrate_sqlite(conn):
             conn.execute(
                 f"ALTER TABLE NonIDRScriptEvaluations ADD COLUMN {name} {definition}"
             )
+# changed to track and up date the database state of a remote recording file during the ingestion process
+def observe_remote_recording(
+    conn: Any,
+    *,
+    source: str,
+    remote_path: str,
+    filename: str,
+    remote_size: int,
+    remote_modified_at: Any,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Observe a remote recording and persist its filename-derived metadata.
 
+    Supports multipart recordings by preserving:
+        - source_call_id
+        - parent_call_id
+        - segment_number
+        - total_segments
+        - recording_scope
 
-def observe_remote_recording(conn, *, source, remote_path, filename,
-                             remote_size, remote_modified_at, metadata):
+    Existing ingestion behavior is preserved:
+        - Existing discovered/download_failed recordings are re-observed.
+        - Stable observations increment only when size and mtime are unchanged.
+        - Changed recordings return to discovered state.
+        - Download attempts are reset when the remote file changes.
+    """
     now = utc_now()
-    row = conn.execute(
-        "SELECT * FROM IngestedRecordings WHERE source=? AND remote_path=?",
-        (source, remote_path),
-    ).fetchone()
+    metadata = dict(metadata or {})
+
+    # Normalize multipart metadata fields
+    segment_number = (
+        int(metadata["segment_number"])
+        if metadata.get("segment_number") not in (None, "")
+        else None
+    )
+
+    total_segments = (
+        int(metadata["total_segments"])
+        if metadata.get("total_segments") not in (None, "")
+        else None
+    )
+
+    fetch_query = """
+        SELECT *
+        FROM IngestedRecordings
+        WHERE source = ? AND remote_path = ?
+    """
+
+    row = conn.execute(fetch_query, (source, remote_path)).fetchone()
+
     if row is None:
         conn.execute(
-            """INSERT INTO IngestedRecordings
-               (source, remote_path, filename, source_call_id, record_id,
-                agent_username, source_linkedid, source_interaction_id,
-                source_session_id, source_uniqueid, source_conversation_id, call_ended_at,
-                loan_type_hint, call_started_at, lead_phone,
-                remote_size, remote_modified_at, metadata_json, discovered_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (source, remote_path, filename, metadata.get("source_call_id"),
-             metadata.get("record_id"), metadata.get("agent_username"),
-             metadata.get("linkedid"), metadata.get("interaction_id"),
-             metadata.get("session_id"), metadata.get("uniqueid"),
-             metadata.get("conversation_id"),
-             metadata.get("call_ended_at"), metadata.get("loan_hint"), metadata.get("call_started_at"),
-             metadata.get("lead_phone"), remote_size, remote_modified_at,
-             json.dumps(metadata), now, now),
+            """
+            INSERT INTO IngestedRecordings (
+                source,
+                remote_path,
+                filename,
+                source_call_id,
+                record_id,
+                agent_username,
+                source_linkedid,
+                source_interaction_id,
+                source_session_id,
+                source_uniqueid,
+                source_conversation_id,
+                parent_call_id,
+                segment_number,
+                total_segments,
+                recording_scope,
+                call_ended_at,
+                loan_type_hint,
+                call_started_at,
+                lead_phone,
+                remote_size,
+                remote_modified_at,
+                metadata_json,
+                discovered_at,
+                updated_at
+            )
+            VALUES (
+                ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?, ?
+            )
+            """,
+            (
+                source,
+                remote_path,
+                filename,
+                metadata.get("source_call_id"),
+                metadata.get("record_id"),
+                metadata.get("agent_username"),
+                metadata.get("linkedid"),
+                metadata.get("interaction_id"),
+                metadata.get("session_id"),
+                metadata.get("uniqueid"),
+                metadata.get("conversation_id"),
+                metadata.get("parent_call_id"),
+                segment_number,
+                total_segments,
+                metadata.get("recording_scope"),
+                metadata.get("call_ended_at"),
+                metadata.get("loan_hint"),
+                metadata.get("call_started_at"),
+                metadata.get("lead_phone"),
+                remote_size,
+                remote_modified_at,
+                json.dumps(metadata),
+                now,
+                now,
+            ),
         )
+
     elif row["status"] in {"discovered", "download_failed"}:
-        unchanged = row["remote_size"] == remote_size and row["remote_modified_at"] == remote_modified_at
-        observations = row["stable_observations"] + 1 if unchanged else 1
-        conn.execute(
-            """UPDATE IngestedRecordings SET remote_size=?, remote_modified_at=?,
-               stable_observations=?, metadata_json=?, updated_at=?,
-               status=CASE WHEN ? THEN status ELSE 'discovered' END,
-               download_attempts=CASE WHEN ? THEN download_attempts ELSE 0 END
-               WHERE ingestion_id=?""",
-            (remote_size, remote_modified_at, observations, json.dumps(metadata),
-             now, unchanged, unchanged, row["ingestion_id"]),
+        unchanged = (
+            row["remote_size"] == remote_size
+            and row["remote_modified_at"] == remote_modified_at
         )
+
+        observations = row["stable_observations"] + 1 if unchanged else 1
+
+        conn.execute(
+            """
+            UPDATE IngestedRecordings
+            SET
+                remote_size = ?,
+                remote_modified_at = ?,
+                stable_observations = ?,
+                source_call_id = ?,
+                record_id = ?,
+                agent_username = ?,
+                parent_call_id = ?,
+                segment_number = ?,
+                total_segments = ?,
+                recording_scope = ?,
+                metadata_json = ?,
+                updated_at = ?,
+                status = CASE
+                    WHEN ? THEN status
+                    ELSE 'discovered'
+                END,
+                download_attempts = CASE
+                    WHEN ? THEN download_attempts
+                    ELSE 0
+                END
+            WHERE ingestion_id = ?
+            """,
+            (
+                remote_size,
+                remote_modified_at,
+                observations,
+                metadata.get("source_call_id"),
+                metadata.get("record_id"),
+                metadata.get("agent_username"),
+                metadata.get("parent_call_id"),
+                segment_number,
+                total_segments,
+                metadata.get("recording_scope"),
+                json.dumps(metadata),
+                now,
+                unchanged,
+                unchanged,
+                row["ingestion_id"],
+            ),
+        )
+
     conn.commit()
-    return conn.execute(
-        "SELECT * FROM IngestedRecordings WHERE source=? AND remote_path=?",
-        (source, remote_path),
-    ).fetchone()
+
+    return conn.execute(fetch_query, (source, remote_path)).fetchone()
 
 
 def enqueue_local_recording(conn, *, queue_id, filename, local_path, size, metadata):
     """Add an already-persisted upload to the same durable worker queue as SFTP."""
     now = utc_now()
+
+    metadata = dict(metadata or {})
+
+    parent_call_id = metadata.get("parent_call_id")
+    source_call_id = metadata.get("source_call_id") or queue_id
+
+    segment_number = metadata.get("segment_number")
+    if segment_number not in (None, ""):
+        segment_number = int(segment_number)
+
+    total_segments = metadata.get("total_segments")
+    if total_segments not in (None, ""):
+        total_segments = int(total_segments)
+
+    metadata["parent_call_id"] = parent_call_id
+    metadata["source_call_id"] = source_call_id
+    metadata["segment_number"] = segment_number
+    metadata["total_segments"] = total_segments
+
     conn.execute(
         """INSERT INTO IngestedRecordings
-           (source, remote_path, filename, source_call_id, record_id, agent_username,
-            source_linkedid, source_interaction_id, source_session_id,
-            source_uniqueid, source_conversation_id,
-            loan_type_hint, call_started_at, lead_phone, remote_size,
-            remote_modified_at, stable_observations, local_path, status,
-            metadata_json, discovered_at, updated_at)
-           VALUES ('dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   2, ?, 'downloaded', ?, ?, ?)""",
+           (source, remote_path, filename, source_call_id, record_id,
+            agent_username, source_linkedid, source_interaction_id,
+            source_session_id, source_uniqueid, source_conversation_id,
+            call_group_id, loan_type_hint, call_started_at, lead_phone,
+            remote_size, remote_modified_at, stable_observations,
+            local_path, status, metadata_json, discovered_at, updated_at)
+           VALUES
+           ('dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, 2, ?, 'downloaded', ?, ?, ?)""",
         (
-            f"upload://{queue_id}", filename, queue_id,
-            metadata.get("record_id"), metadata.get("agent_username"),
-            metadata.get("linkedid"), metadata.get("interaction_id"),
-            metadata.get("session_id"), metadata.get("uniqueid"),
-            metadata.get("conversation_id"), metadata.get("loan_hint"),
-            metadata.get("call_started_at"), metadata.get("lead_phone"),
-            size, int(datetime.now(timezone.utc).timestamp()), str(local_path),
-            json.dumps(metadata), now, now,
+            f"upload://{queue_id}",
+            filename,
+            source_call_id,
+            metadata.get("record_id"),
+            metadata.get("agent_username"),
+            metadata.get("linkedid"),
+            metadata.get("interaction_id"),
+            metadata.get("session_id"),
+            metadata.get("uniqueid"),
+            metadata.get("conversation_id"),
+            parent_call_id,
+            metadata.get("loan_hint"),
+            metadata.get("call_started_at"),
+            metadata.get("lead_phone"),
+            size,
+            int(datetime.now(timezone.utc).timestamp()),
+            str(local_path),
+            json.dumps(metadata),
+            now,
+            now,
         ),
     )
+
     conn.commit()
 
 
@@ -528,6 +706,7 @@ def save_non_idr_shadow(conn, evaluation_id: int, call_group_id: str,
                         official_score: int | None, call_end: dict | None = None,
                         outcome: dict | None = None):
     now = utc_now()
+
     grading = grading or {}
     call_end = call_end or {}
     outcome = outcome or {}

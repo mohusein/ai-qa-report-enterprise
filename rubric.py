@@ -11,7 +11,6 @@ from dataclasses import dataclass
 
 RUBRIC_VERSION = "2026.5-partial-as-pass"
 PROMPT_VERSION = "2026.5-partial-as-pass"
-CRITERION_WEIGHT = 1
 
 
 @dataclass(frozen=True)
@@ -235,6 +234,9 @@ def score_criteria(raw_results: object, transcript: str) -> dict:
     available_total = 0
     critical_failure = False
 
+    # CRITERION_WEIGHT has been changed to criterion.points, for AI scoring accuracy reasons
+    # the CRITERION_WEIGHT constant was removed for the inaccuracy reason due to having a 1 value assigned, this was causing an inaccurate score
+    # EX: available_total += criterion.points = 41 / 97 * 100 = 42.27 -> 42, This is a score based on an actual mp3 test call
     for criterion in CRITERIA:
         item = supplied.get(criterion.key, {})
         status = str(item.get("status", "fail")).strip().lower().replace(" ", "_")
@@ -252,8 +254,8 @@ def score_criteria(raw_results: object, transcript: str) -> dict:
         if multiplier is None:
             earned = 0
         else:
-            available_total += CRITERION_WEIGHT
-            earned = CRITERION_WEIGHT * multiplier
+            available_total += criterion.points
+            earned = criterion.points * multiplier
             earned_total += earned
 
         if criterion.critical and status == "fail":
@@ -265,7 +267,7 @@ def score_criteria(raw_results: object, transcript: str) -> dict:
             "section": criterion.section,
             "status": status,
             "points_earned": earned,
-            "points_available": CRITERION_WEIGHT,
+            "points_available": criterion.points,
             "evidence": evidence if verified else "",
             "evidence_verified": verified,
             "rationale": str(item.get("rationale") or "").strip(),
@@ -288,7 +290,7 @@ def rubric_prompt() -> str:
     for criterion in CRITERIA:
         lines.append(
             f'- [{criterion.section}] {criterion.key}: {criterion.name} '
-            f'(equal weight: {CRITERION_WEIGHT}) — '
+            f'({criterion.points} points) — '
             f'{criterion.description} Critical={str(criterion.critical).lower()}.'
         )
     return "\n".join(lines)
