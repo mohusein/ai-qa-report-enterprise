@@ -5,11 +5,7 @@ import json
 import os
 import re
 import sqlite3
-from ast import Dict
 from datetime import datetime, timedelta, timezone
-
-from httptools.parser.parser import Optional
-from typing_extensions import Any
 
 import config
 
@@ -543,27 +539,60 @@ def observe_remote_recording(
 def enqueue_local_recording(conn, *, queue_id, filename, local_path, size, metadata):
     """Add an already-persisted upload to the same durable worker queue as SFTP."""
     now = utc_now()
+
+    metadata = dict(metadata or {})
+
+    parent_call_id = metadata.get("parent_call_id")
+    source_call_id = metadata.get("source_call_id") or queue_id
+
+    segment_number = metadata.get("segment_number")
+    if segment_number not in (None, ""):
+        segment_number = int(segment_number)
+
+    total_segments = metadata.get("total_segments")
+    if total_segments not in (None, ""):
+        total_segments = int(total_segments)
+
+    metadata["parent_call_id"] = parent_call_id
+    metadata["source_call_id"] = source_call_id
+    metadata["segment_number"] = segment_number
+    metadata["total_segments"] = total_segments
+
     conn.execute(
         """INSERT INTO IngestedRecordings
-           (source, remote_path, filename, source_call_id, record_id, agent_username,
-            source_linkedid, source_interaction_id, source_session_id,
-            source_uniqueid, source_conversation_id,
-            loan_type_hint, call_started_at, lead_phone, remote_size,
-            remote_modified_at, stable_observations, local_path, status,
-            metadata_json, discovered_at, updated_at)
-           VALUES ('dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   2, ?, 'downloaded', ?, ?, ?)""",
+           (source, remote_path, filename, source_call_id, record_id,
+            agent_username, source_linkedid, source_interaction_id,
+            source_session_id, source_uniqueid, source_conversation_id,
+            call_group_id, loan_type_hint, call_started_at, lead_phone,
+            remote_size, remote_modified_at, stable_observations,
+            local_path, status, metadata_json, discovered_at, updated_at)
+           VALUES
+           ('dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, 2, ?, 'downloaded', ?, ?, ?)""",
         (
-            f"upload://{queue_id}", filename, queue_id,
-            metadata.get("record_id"), metadata.get("agent_username"),
-            metadata.get("linkedid"), metadata.get("interaction_id"),
-            metadata.get("session_id"), metadata.get("uniqueid"),
-            metadata.get("conversation_id"), metadata.get("loan_hint"),
-            metadata.get("call_started_at"), metadata.get("lead_phone"),
-            size, int(datetime.now(timezone.utc).timestamp()), str(local_path),
-            json.dumps(metadata), now, now,
+            f"upload://{queue_id}",
+            filename,
+            source_call_id,
+            metadata.get("record_id"),
+            metadata.get("agent_username"),
+            metadata.get("linkedid"),
+            metadata.get("interaction_id"),
+            metadata.get("session_id"),
+            metadata.get("uniqueid"),
+            metadata.get("conversation_id"),
+            parent_call_id,
+            metadata.get("loan_hint"),
+            metadata.get("call_started_at"),
+            metadata.get("lead_phone"),
+            size,
+            int(datetime.now(timezone.utc).timestamp()),
+            str(local_path),
+            json.dumps(metadata),
+            now,
+            now,
         ),
     )
+
     conn.commit()
 
 
