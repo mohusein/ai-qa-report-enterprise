@@ -166,8 +166,8 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
         const file = files[index]; setCurrent(file.name);
         await uploadRecording(file, {
           agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
-          segmentNumber: combine ? index + 1 : undefined,
-          totalSegments: combine ? files.length : undefined,
+          segmentNumber: index + 1,
+          totalSegments: files.length,
         }, filePercent => setProgress(Math.round(((index + filePercent / 100) / files.length) * 100)));
       }
       setProgress(100); setCurrent("");
