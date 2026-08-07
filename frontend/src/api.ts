@@ -48,52 +48,51 @@ export async function uploadRecording(
   metadata: UploadMetadata,
   onProgress: (percent: number) => void,
 ): Promise<UploadResponse> {
-  const params = new URLSearchParams({ filename: file.name });
+  const params = new URLSearchParams();
 
-  const paramMappings: [string, string | number | undefined][] = [
-    ["agent_name", metadata.agentName],
-    ["call_date", metadata.callDate],
-    ["duration", metadata.duration],
-    ["hangup", metadata.hangup],
-    ["transfer_ext", metadata.transferExt],
-    ["interaction_id", metadata.interactionId],
-    ["segment_number", metadata.segmentNumber],
-    ["total_segments", metadata.totalSegments],
-  ];
+// get the metadata from the phone call
+  if (metadata.agentName) params.set("agent_name", metadata.agentName);
+  if (metadata.callDate) params.set("call_date", metadata.callDate);
+  if (metadata.duration) params.set("duration", metadata.duration);
+  if (metadata.hangup) params.set("hangup", metadata.hangup);
+  if (metadata.transferExt) params.set("transfer_ext", metadata.transferExt);
 
-  for (const [key, val] of paramMappings) {
-    if (val !== undefined && val !== null) {
-      params.set(key, String(val));
-    }
-  }
+  const formData = new FormData();
+  formData.append("files", file);
 
   const controller = new AbortController();
-  // Set a 30-minute timeout for large audio files
-  const timeout = window.setTimeout(() => controller.abort(), 30 * 60 * 1000);
+  const timeout = window.setTimeout(
+    () => controller.abort(),
+    30 * 60 * 1000,
+  );
 
   try {
     onProgress(0);
 
-    const segmentText = `segment ${metadata.segmentNumber ?? "?"}/${metadata.totalSegments ?? "?"}`;
+    const segmentText =
+      `segment ${metadata.segmentNumber ?? "?"}/${metadata.totalSegments ?? "?"}`;
+
     const sizeMb = (file.size / 1024 / 1024).toFixed(2);
-    console.log(`[UPLOAD START] ${file.name} | ${segmentText} | ${sizeMb} MB`);
+
+    console.log(
+      `[UPLOAD START] ${file.name} | ${segmentText} | ${sizeMb} MB`,
+    );
 
     const response = await fetch(
-      `${API_BASE}/api/v1/recordings/upload?${params.toString()}`,{
+      `${API_BASE}/api/v1/upload?${params.toString()}`,
+      {
         method: "POST",
-        body: file,
+        body: formData,
         credentials: "include",
         cache: "no-store",
-        headers: {
-          "Content-Type": file.type || "application/octet-stream",
-        },
         signal: controller.signal,
       },
     );
 
     onProgress(95);
 
-    let payload: Partial<UploadResponse> = {};
+    let payload: any = {};
+
     try {
       payload = await response.json();
     } catch {
@@ -107,18 +106,29 @@ export async function uploadRecording(
       );
     }
 
-    if (!payload.ingestion_id) {
+    console.log(
+      `[UPLOAD COMPLETE] ${file.name}`,
+      payload,
+    );
+
+    onProgress(100);
+
+    // The /api/v1/upload endpoint returns files[],
+    // not a top-level ingestion_id.
+    const uploaded = payload.files?.[0];
+
+    if (!uploaded?.ingestion_id) {
       throw new Error(
         `Server accepted ${file.name} but did not return an ingestion_id.`,
       );
     }
 
-    onProgress(100);
-    console.log(`[UPLOAD COMPLETE] ${file.name} | ingestion_id=${payload.ingestion_id}`);
-
-    return payload as UploadResponse;
+    return uploaded as UploadResponse;
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
+    if (
+      error instanceof DOMException &&
+      error.name === "AbortError"
+    ) {
       throw new Error(`Upload timed out for ${file.name}.`);
     }
 
@@ -129,34 +139,65 @@ export async function uploadRecording(
   }
 }
 
-// upload multiple recordings
+
+//*
+there is a problem where files cannot be segmented from
+a checkbox. This will fix that, by pretesting the file
+upload to load them sequentially, then count how many
+were uploaded. another pretest loop will count and
+get the number of segmented files
+
+*/
 export async function uploadMultipleRecordings(
   files: File[],
   metadata: UploadMetadata,
   onProgress: (percent: number) => void,
-) {
+): Promise<UploadResponse[]> {
 
-  const totalSegments = files.length;
+  let i = 0;                    // file upload counter
+  let totalSegments = 0;        // files that were segmented
 
-  if (totalSegments === 0) {
-    throw new Error("No files selected.");
+  // PRETEST / COUNT
+  while (i < files.length) {
+    const file = files[i];
+
+    console.log(
+      `[PRETEST] ${i + 1}/${files.length}: ${file.name}`
+    );
+
+    if (!file || file.size === 0) {
+      throw new Error(`Invalid file: ${file?.name ?? "unknown"}`);
+    }
+
+    totalSegments++;
+    i++;
   }
 
-  const results = [];
+  console.log(
+    `[PRETEST COMPLETE] ${totalSegments} files ready for upload.`
+  );
 
-  for (let segments = 0; i < totalSegments; segments++) {
+  // UPLOAD
+  const results: UploadResponse[] = [];
+
+  i = 0;
+
+  // pretest the segmented file count
+  while (i < totalSegments) {
     const file = files[i];
+
+    console.log(
+      `[UPLOAD] segment ${i + 1}/${totalSegments}: ${file.name}`
+    );
 
     const result = await uploadRecording(
       file,
       {
         ...metadata,
-        interactionId:
-          metadata.interactionId || `multipart-${crypto.randomUUID()}`,
         segmentNumber: i + 1,
         totalSegments,
       },
-      (segmentProgress) => {
+      segmentProgress => {
         const overallProgress =
           ((i * 100) + segmentProgress) / totalSegments;
 
@@ -165,6 +206,7 @@ export async function uploadMultipleRecordings(
     );
 
     results.push(result);
+    i++;
   }
 
   onProgress(100);

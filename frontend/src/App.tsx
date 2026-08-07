@@ -153,23 +153,64 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
       setFiles([]);
       return;
     }
-    setFiles(next); setCombine(next.length > 1); setMessage("");
+    //setFiles(next); setCombine(next.length > 1); setMessage("");
+
+    setFiles(next);
+    setCombine(false);
+    setMessage("");
+
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!files.length) { setMessage("Choose at least one MP3 or WAV recording."); return; }
     setBusy(true); setMessage(""); setProgress(0);
-    const interactionId = combine ? `react-${crypto.randomUUID()}` : undefined;
-    try {
-      for (let index = 0; index < files.length; index++) {
-        const file = files[index]; setCurrent(file.name);
-        await uploadRecording(file, {
-          agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
-          segmentNumber: index + 1,
-          totalSegments: files.length,
-        }, filePercent => setProgress(Math.round(((index + filePercent / 100) / files.length) * 100)));
-      }
+
+    const interactionId = combine
+  ? `react-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  : undefined;
+
+try {
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index];
+
+    setCurrent(file.name);
+
+    console.log("[MULTIPART] Uploading segment", {
+      index: index,
+      filename: file.name,
+      segmentNumber: index + 1,
+      totalSegments: files.length,
+      interactionId: interactionId,
+      combine: combine,
+    });
+
+    await uploadRecording(
+      file,
+      {
+        agentName,
+        callDate,
+        duration: durationValue,
+        hangup,
+        transferExt,
+        interactionId,
+
+        segmentNumber: combine
+          ? index + 1
+          : undefined,
+
+        totalSegments: combine
+          ? files.length
+          : undefined,
+      },
+      filePercent =>
+        setProgress(
+          Math.round(
+            ((index + filePercent / 100) / files.length) * 100
+          )
+        )
+    );
+  }
       setProgress(100); setCurrent("");
       setMessage(`${files.length} recording${files.length === 1 ? "" : "s"} queued for processing.`);
       setFiles([]); onQueued();
@@ -183,7 +224,7 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
     <form onSubmit={submit}>
       <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!busy) choose(Array.from(event.dataTransfer.files)); }}><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose up to 100 recordings</b><small>or drag them here · 1 GB maximum per file</small></label>
       {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
-      {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked)}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
+      {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked); /> ... </label> }}; setCombine(event.target.checked); }}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
       <div className="upload-fields"><label>Agent name<input value={agentName} onChange={event => setAgentName(event.target.value)} placeholder="Optional"/></label><label>Call date<input type="date" value={callDate} onChange={event => setCallDate(event.target.value)}/></label><label>Duration (seconds)<input type="number" min="1" max="86400" value={durationValue} onChange={event => setDurationValue(event.target.value)} placeholder="Detect automatically"/></label><label>Hangup source<select value={hangup} onChange={event => setHangup(event.target.value)}><option value="">Unknown</option><option>Agent</option><option>Customer</option><option>System</option></select></label><label>Transfer destination<input value={transferExt} onChange={event => setTransferExt(event.target.value)} placeholder="Optional"/></label></div>
       {busy && <div className="upload-progress"><div><span>{current || "Finishing upload"}</span><b>{progress}%</b></div><progress max="100" value={progress}/></div>}
       {message && <p className={message.includes("queued") ? "upload-success" : "form-error"}>{message}</p>}
@@ -191,6 +232,8 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
     </form>
   </section>;
 }
+
+//onChange={event => setCombine(event.target.checked)}
 
 export default function App() {
   const [user, setUser] = useState<string | null>(null);
