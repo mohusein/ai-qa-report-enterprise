@@ -25,6 +25,25 @@ from ingestion.call_grouping import (
 from non_idr_service import run_non_idr_shadow
 
 
+def two_agent_not_applicable_result(metadata: dict) -> dict:
+    """Create an auditable no-score result without invoking a grading model."""
+    return {
+        "score": None,
+        "loan_type": "TWO_AGENT_CONVERSATION",
+        "category": "Not Applicable",
+        "summary": "Not applicable: this transferred recording contains two agents speaking.",
+        "areas_of_improvement": None,
+        "criteria": [],
+        "grading_track": "not_applicable_two_agent",
+        "calibration_eligible": False,
+        "rubric_version": "not-applicable-two-agent-v1",
+        "model_name": None,
+        "review_required": False,
+        "qa_outcome": "NOT_GRADABLE",
+        "non_gradable_reason": "TWO_AGENT_CONVERSATION",
+    }
+
+
 def process_downloaded_batch(limit: int = INGESTION_WORKER_BATCH_SIZE) -> dict:
     init_db()
     conn = get_connection()
@@ -83,7 +102,15 @@ def process_downloaded_batch(limit: int = INGESTION_WORKER_BATCH_SIZE) -> dict:
                     f"{metadata['recording_ids']}",
                     flush=True,
                 )
-                analysis = engine.evaluate_call(transcript, metadata)
+                if metadata.get("two_agent_conversation") is True:
+                    print(
+                        f"Skipping grade for call_group_id={group_id}: "
+                        "two-agent transfer conversation is not applicable",
+                        flush=True,
+                    )
+                    analysis = two_agent_not_applicable_result(metadata)
+                else:
+                    analysis = engine.evaluate_call(transcript, metadata)
                 if analysis.get("agent_name"):
                     metadata["agent_name"] = analysis["agent_name"]
                 save_evaluation(conn, group_id, metadata, transcript, analysis)

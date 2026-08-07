@@ -5,6 +5,9 @@ import type { Call, Evaluation, Metrics, ShadowItem } from "./types";
 type View = "overview" | "upload" | "calls" | "review" | "ingestion";
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
 const MAX_BATCH_FILES = 100;
+const FAST_UPLOAD_CONCURRENCY = 4;
+const LARGE_FILE_CONCURRENCY = 2;
+const LARGE_FILE_THRESHOLD = 250 * 1024 * 1024;
 
 const nav: { id: View; label: string; mark: string }[] = [
   { id: "overview", label: "Overview", mark: "◫" },
@@ -153,7 +156,7 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
       setFiles([]);
       return;
     }
-    setFiles(next); setCombine(next.length > 1); setMessage("");
+    setFiles(next); setCombine(false); setMessage("");
   }
 
   async function submit(event: FormEvent) {
@@ -162,31 +165,60 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
     setBusy(true); setMessage(""); setProgress(0);
     const interactionId = combine ? `react-${crypto.randomUUID()}` : undefined;
     try {
-      for (let index = 0; index < files.length; index++) {
-        const file = files[index]; setCurrent(file.name);
-        await uploadRecording(file, {
-          agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
-          segmentNumber: combine ? index + 1 : undefined,
-          totalSegments: combine ? files.length : undefined,
-        }, filePercent => setProgress(Math.round(((index + filePercent / 100) / files.length) * 100)));
-      }
+      const perFileProgress = Array(files.length).fill(0) as number[];
+      let nextIndex = 0;
+      let completed = 0;
+      const failures: { file: File; message: string }[] = [];
+      const uploadNext = async () => {
+        while (nextIndex < files.length) {
+          const index = nextIndex++;
+          const file = files[index];
+          setCurrent(`Uploading ${Math.min(files.length, completed + 1)} of ${files.length}`);
+          try {
+            await uploadRecording(file, {
+              agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
+              segmentNumber: combine ? index + 1 : undefined,
+              totalSegments: combine ? files.length : undefined,
+            }, filePercent => {
+              perFileProgress[index] = filePercent;
+              setProgress(Math.round(perFileProgress.reduce((sum, value) => sum + value, 0) / files.length));
+            });
+            completed += 1;
+          } catch (error) {
+            failures.push({ file, message: error instanceof Error ? error.message : "Upload failed" });
+            perFileProgress[index] = 100;
+            setProgress(Math.round(perFileProgress.reduce((sum, value) => sum + value, 0) / files.length));
+          }
+          setCurrent(`${completed} of ${files.length} uploaded`);
+        }
+      };
+      const uploadConcurrency = files.some(file => file.size >= LARGE_FILE_THRESHOLD)
+        ? LARGE_FILE_CONCURRENCY
+        : FAST_UPLOAD_CONCURRENCY;
+      await Promise.all(Array.from({ length: Math.min(uploadConcurrency, files.length) }, uploadNext));
       setProgress(100); setCurrent("");
-      setMessage(`${files.length} recording${files.length === 1 ? "" : "s"} queued for processing.`);
-      setFiles([]); onQueued();
+      if (failures.length) {
+        setMessage(`${completed} queued; ${failures.length} failed. Retry: ${failures.map(item => item.file.name).join(", ")}`);
+        setFiles(failures.map(item => item.file));
+      } else {
+        setMessage(`${files.length} recording${files.length === 1 ? "" : "s"} queued for processing.`);
+        setFiles([]);
+      }
+      onQueued();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Upload failed");
     } finally { setBusy(false); }
   }
 
   return <section className="section-block upload-page rounded-3xl border-0 bg-white/90 p-8 shadow-xl shadow-slate-200/40 ring-1 ring-slate-200/70">
-    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">Up to 100 MP3 or WAV recordings per batch and 1 GB per file. Large files upload sequentially and enter the protected queue.</p></div><span className="model-pill">Authenticated upload</span></div>
+    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">Up to 100 MP3 or WAV recordings per batch and 1 GB per file. Recordings upload in a reliable four-file pipeline with live progress and per-file retry.</p></div><span className="model-pill">Authenticated upload</span></div>
     <form onSubmit={submit}>
       <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!busy) choose(Array.from(event.dataTransfer.files)); }}><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose up to 100 recordings</b><small>or drag them here · 1 GB maximum per file</small></label>
       {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
       {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked)}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
       <div className="upload-fields"><label>Agent name<input value={agentName} onChange={event => setAgentName(event.target.value)} placeholder="Optional"/></label><label>Call date<input type="date" value={callDate} onChange={event => setCallDate(event.target.value)}/></label><label>Duration (seconds)<input type="number" min="1" max="86400" value={durationValue} onChange={event => setDurationValue(event.target.value)} placeholder="Detect automatically"/></label><label>Hangup source<select value={hangup} onChange={event => setHangup(event.target.value)}><option value="">Unknown</option><option>Agent</option><option>Customer</option><option>System</option></select></label><label>Transfer destination<input value={transferExt} onChange={event => setTransferExt(event.target.value)} placeholder="Optional"/></label></div>
       {busy && <div className="upload-progress"><div><span>{current || "Finishing upload"}</span><b>{progress}%</b></div><progress max="100" value={progress}/></div>}
-      {message && <p className={message.includes("queued") ? "upload-success" : "form-error"}>{message}</p>}
+      {message && <p className={message.includes("failed") ? "form-error" : message.includes("queued") ? "upload-success" : "form-error"}>{message}</p>}
       <button className="primary upload-submit" disabled={busy || !files.length}>{busy ? "Uploading…" : `Upload and queue${files.length ? ` ${files.length}` : ""}`}</button>
     </form>
   </section>;
@@ -215,10 +247,13 @@ export default function App() {
   useEffect(() => { api<{ username: string }>("/api/v1/auth/me").then(r => setUser(r.username)).catch(() => {}).finally(() => setChecking(false)); }, []);
   useEffect(() => {
     if (!user) return;
+    // Reserve the browser's per-host connections for active audio transfers.
+    // Refresh immediately after the batch is queued instead of polling here.
+    if (view === "upload") return;
     loadDashboard();
     const refreshTimer = window.setInterval(loadDashboard, 5000);
     return () => window.clearInterval(refreshTimer);
-  }, [user, loadDashboard]);
+  }, [user, view, loadDashboard]);
 
   const filtered = useMemo(() => calls.filter(call => `${call.agent_name} ${call.detected_loan_type} ${call.lead_phone}`.toLowerCase().includes(query.toLowerCase())), [calls, query]);
   const ingestionTotal = metrics?.ingestion.reduce((sum, item) => sum + Number(item.count), 0) || 0;
@@ -234,6 +269,6 @@ export default function App() {
       {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Average QA" value={`${Math.round(metrics?.evaluations.average_score || 0)}%`} detail="Gradable evaluations" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block rounded-3xl border-0 bg-white/90 p-7 shadow-lg shadow-slate-200/40 ring-1 ring-slate-200/70"><div className="section-heading"><div><p className="eyebrow text-blue-600">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
       {view === "calls" && <section className="section-block"><div className="toolbar"><div><p className="eyebrow">AUDIT LEDGER</p><h2>{filtered.length} call evaluations</h2></div><label className="search"><span>⌕</span><input placeholder="Search agent, program, or caller" value={query} onChange={e => setQuery(e.target.value)}/></label></div><CallsTable calls={filtered} onSelect={setSelected}/></section>}
       {view === "review" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">HUMAN OVERSIGHT</p><h2>Non-IDR review queue</h2><p className="muted">Uncertain classifications and non-gradable outcomes stay outside official scoring until reviewed.</p></div></div><ReviewQueue items={shadow}/></section>}
-      {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">Whisper-enabled</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>OpenAI Whisper → grouped transcript → QA engine</h3><p>Transcription runs in the protected Python worker. The browser never receives provider credentials, and Deepgram can remain disabled as a controlled fallback.</p></div></section>}
+      {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">GPT-4o transcription</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>OpenAI GPT-4o → grouped transcript → QA engine</h3><p>Transcription runs in the protected Python worker. The browser never receives provider credentials, and Deepgram can remain disabled as a controlled fallback.</p></div></section>}
     </main>{selected != null && <EvaluationDrawer id={selected} reviewer={user} onClose={() => setSelected(null)}/>}</div>;
 }

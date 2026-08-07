@@ -88,14 +88,19 @@ def assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
             break
 
     now = utc_now()
-    quiet_until = (
-        datetime.now(timezone.utc) + timedelta(minutes=CALL_GROUP_QUIET_MINUTES)
-    ).isoformat()
     expected = metadata.get("total_segments")
     try:
         expected = int(expected) if expected else None
     except (TypeError, ValueError):
         expected = None
+    # Browser uploads are complete, known inputs. A standalone upload can be
+    # graded immediately, while an explicitly segmented upload becomes ready
+    # as soon as its expected member count is present. Discovery sources retain
+    # the quiet window because another call leg may still arrive later.
+    quiet_minutes = 0 if source == "dashboard_upload" else CALL_GROUP_QUIET_MINUTES
+    quiet_until = (
+        datetime.now(timezone.utc) + timedelta(minutes=quiet_minutes)
+    ).isoformat()
 
     if reliable_value:
         group_id = deterministic_group_id(source, reliable_type, reliable_value)
@@ -208,7 +213,7 @@ def claim_ready_groups(conn, limit: int) -> list:
         """SELECT g.* FROM CallGroups g
            WHERE g.group_status IN ('accumulating','grade_failed')
              AND (
-               g.ready_after <= ? OR
+               (g.expected_segment_count IS NULL AND g.ready_after <= ?) OR
                (g.expected_segment_count IS NOT NULL AND
                 g.expected_segment_count <= (SELECT COUNT(*) FROM CallGroupRecordings m
                                                WHERE m.call_group_id=g.call_group_id))
@@ -245,6 +250,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         recording_id = row["record_id"] or row["ingestion_id"]
         sections.append(
             f"--- Segment {index} | recording_id={recording_id} | "
+            f"agent={row['agent_username'] or 'unknown'} | "
             f"started={row['call_started_at'] or 'unknown'} ---\n"
             f"{row['transcription_text'] or ''}"
         )
@@ -270,6 +276,16 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
             return {}
 
     final_segment_metadata = row_metadata(rows[-1]) if rows else {}
+    agent_usernames = list(dict.fromkeys(
+        str(row["agent_username"]).strip()
+        for row in rows if row["agent_username"]
+    ))
+    transfer_destinations = list(dict.fromkeys(
+        str(value).strip() for row in rows
+        for value in (row_metadata(row).get("transfer_ext"),)
+        if value not in (None, "")
+    ))
+    is_transfer = len(rows) > 1 or len(agent_usernames) > 1 or bool(transfer_destinations)
     metadata = {
         "call_group_id": call_group_id,
         "uuid": call_group_id,
@@ -278,6 +294,19 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "call_date": next(((r["call_started_at"] or "")[:10] for r in rows if r["call_started_at"]), None),
         "duration": sum(row_duration(row) for row in rows),
         "recording_ids": [r["record_id"] or str(r["ingestion_id"]) for r in rows],
+        "recording_segment_count": len(rows),
+        "agent_usernames": agent_usernames,
+        "is_transfer": is_transfer,
+        "two_agent_conversation": is_transfer,
+        "transfer_context": (
+            "This is a transferred call. Two agents may speak to each other during "
+            "the handoff; do not treat agent-to-agent statements as customer answers."
+            if is_transfer else None
+        ),
+        "transfer_ext": (
+            transfer_destinations[-1] if transfer_destinations else
+            ("Transferred call; two agents speaking during handoff" if is_transfer else None)
+        ),
         "source_program": next(
             (row_metadata(row).get("source_program") for row in rows
              if row_metadata(row).get("source_program")), None,
