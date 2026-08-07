@@ -1,0 +1,103 @@
+name: ai-qa-report
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: qa_report
+      POSTGRES_USER: qa_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - qa_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qa_user -d qa_report"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+
+  web:
+    image: ai-qa-app:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://qa_user:${POSTGRES_PASSWORD}@postgres:5432/qa_report
+      INGEST_DIR: /data/ingested_audio
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:8000}
+      LOCAL_AI_BASE_URL: ${LOCAL_AI_BASE_URL:-http://host.docker.internal:11434/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - qa_audio:/data/ingested_audio
+    ports:
+      - "${QA_WEB_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker:
+    image: ai-qa-app:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "ingestion_worker.py", "--continuous"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://qa_user:${POSTGRES_PASSWORD}@postgres:5432/qa_report
+      INGEST_DIR: /data/ingested_audio
+      LOCAL_AI_BASE_URL: ${LOCAL_AI_BASE_URL:-http://host.docker.internal:11434/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - qa_audio:/data/ingested_audio
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+  sftp-sync:
+    profiles: ["sftp"]
+    image: ai-qa-app:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command:
+      - /bin/sh
+      - -c
+      - while true; do python sftp_sync.py; sleep "$${SFTP_SYNC_INTERVAL_SECONDS:-120}"; done
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://qa_user:${POSTGRES_PASSWORD}@postgres:5432/qa_report
+      INGEST_DIR: /data/ingested_audio
+      SFTP_PRIVATE_KEY_FILE: /run/qa-ssh/private_key
+      SFTP_KNOWN_HOSTS_FILE: /run/qa-ssh/known_hosts
+    volumes:
+      - qa_audio:/data/ingested_audio
+      - type: bind
+        source: ${SFTP_SSH_DIR:-./docker-secrets/ssh}
+        target: /run/qa-ssh
+        read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+volumes:
+  qa_postgres:
+  qa_audio:
