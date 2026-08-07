@@ -75,18 +75,37 @@ def calibration_eligibility(
     )
 
 
+def completed_transfer_evidence(transcript: str) -> str:
+    """Return exact evidence for an already-connected agent handoff."""
+    patterns = (
+        r"\b(?:hey,?\s*)?i(?:'ve| have)? got a client for you\b[^.!?\n]{0,160}",
+        r"\bi(?:'ve| have) got [^.!?\n]{1,100} on the line for you\b[^.!?\n]{0,100}",
+        r"\blet me introduce you to (?:him|her|the client|the customer)\b[^.!?\n]{0,100}",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, transcript or "", re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
 def standard_transfer_scoring(
     rubric_scoring: dict,
     transfer_completed: bool,
     transfer_evidence: str,
     transcript: str,
 ) -> dict:
-    """Build the equal-weight three-item grade used for non-Iconic calls."""
+    """Build the equal-weight transfer/program grade used for non-Iconic calls."""
     source = {item["key"]: item for item in rubric_scoring["criteria"]}
     results = []
     transfer_verified = (
         transfer_completed and evidence_is_verifiable(transfer_evidence, transcript)
     )
+    if not transfer_verified:
+        deterministic_evidence = completed_transfer_evidence(transcript)
+        if deterministic_evidence:
+            transfer_evidence = deterministic_evidence
+            transfer_verified = True
     results.append({
         "key": "transfer_completed",
         "name": "Successful transfer",
@@ -103,10 +122,7 @@ def standard_transfer_scoring(
         ),
         "critical": False,
     })
-    for key, name in (
-        ("program_overview", "Program explanation"),
-        ("empathy", "Agent empathy"),
-    ):
+    for key, name in (("program_overview", "Program explanation"),):
         item = dict(source.get(key) or {})
         passed = item.get("status") == "pass" and item.get("evidence_verified")
         item.update({
@@ -122,11 +138,11 @@ def standard_transfer_scoring(
     earned = sum(item["points_earned"] for item in results)
     return {
         "criteria": results,
-        "score": round(earned / 3 * 100),
+        "score": round(earned / 2 * 100),
         "points_earned": earned,
-        "points_available": 3,
+        "points_available": 2,
         "critical_failure": False,
-        "rubric_version": "2026.1-standard-transfer-program-empathy",
+        "rubric_version": "2026.2-standard-transfer-program",
     }
 
 CATEGORY_BY_LOAN_TYPE = {

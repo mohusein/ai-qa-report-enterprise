@@ -486,12 +486,8 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
 
 def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
     agent_name = metadata.get("agent_name") or analysis.get("agent_name")
-    empathy = next(
-        (item for item in analysis.get("criteria", []) if item.get("key") == "empathy"),
-        {},
-    )
-    empathy_status = empathy.get("status")
-    empathy_score = {"pass": 100, "partial": 100, "fail": 0}.get(empathy_status)
+    # Retained only for schema compatibility; empathy is no longer graded.
+    empathy_score = None
     conn.execute(
         """INSERT INTO CallEvaluations
            (call_uuid, call_group_id, agent_name, agent_id, lead_phone, call_date,

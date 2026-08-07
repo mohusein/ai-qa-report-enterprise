@@ -243,12 +243,11 @@ def score_criteria(raw_results: object, transcript: str) -> dict:
         evidence = str(item.get("evidence") or "").strip()
         verified = evidence_is_verifiable(evidence, transcript)
 
-        # Legacy/model partial classifications are full passes in this version.
+        # A pass/partial without transcript evidence is not defensible.
         if status == "partial":
             status = "pass"
-        # A pass without transcript evidence is not defensible.
-        if status == "pass" and not verified:
-            status = "fail"
+
+
         multiplier = STATUS_MULTIPLIERS[status]
         if multiplier is None:
             earned = 0

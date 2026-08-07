@@ -43,30 +43,31 @@ export async function uploadRecording(file: File, metadata: UploadMetadata, onPr
   if (metadata.interactionId) params.set("interaction_id", metadata.interactionId);
   if (metadata.segmentNumber) params.set("segment_number", String(metadata.segmentNumber));
   if (metadata.totalSegments) params.set("total_segments", String(metadata.totalSegments));
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 10 * 60 * 1000);
-  onProgress(5);
-  try {
-    const response = await fetch(`${API_BASE}/api/v1/recordings/upload?${params}`, {
-      method: "POST",
-      body: file,
-      credentials: "include",
-      cache: "no-store",
-      headers: { "Content-Type": "application/octet-stream" },
-      signal: controller.signal,
-    });
-    onProgress(95);
-    let payload: { detail?: string; status?: string; ingestion_id?: number; filename?: string; size?: number } = {};
-    try { payload = await response.json(); } catch { /* handled below */ }
-    if (!response.ok) throw new ApiError(response.status, payload.detail || "Upload failed");
-    onProgress(100);
-    return payload as { status: string; ingestion_id: number; filename: string; size: number };
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("Upload timed out. Check the network connection and try again.");
-    }
-    throw error;
-  } finally {
-    window.clearTimeout(timeout);
-  }
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `${API_BASE}/api/v1/recordings/upload?${params}`);
+    request.withCredentials = true;
+    request.timeout = 10 * 60 * 1000;
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.upload.onprogress = event => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(99, Math.round(event.loaded / event.total * 100)));
+      }
+    };
+    request.onload = () => {
+      let payload: { detail?: string; status?: string; ingestion_id?: number; filename?: string; size?: number } = {};
+      try { payload = JSON.parse(request.responseText || "{}"); } catch { /* handled below */ }
+      if (request.status < 200 || request.status >= 300) {
+        reject(new ApiError(request.status, payload.detail || "Upload failed"));
+        return;
+      }
+      onProgress(100);
+      resolve(payload as { status: string; ingestion_id: number; filename: string; size: number });
+    };
+    request.onerror = () => reject(new Error("Upload failed. Check the network connection and try again."));
+    request.ontimeout = () => reject(new Error("Upload timed out. Check the network connection and try again."));
+    request.onabort = () => reject(new Error("Upload was canceled."));
+    onProgress(0);
+    request.send(file);
+  });
 }

@@ -2,7 +2,7 @@ export type Metrics = {
   ingestion: { status: string; count: number }[];
   evaluations: {
     total: number; average_score: number | null; needs_review: number;
-    converted: number; average_empathy: number | null;
+    converted: number;
   };
 };
 

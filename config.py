@@ -19,10 +19,10 @@ DEEPGRAM_KEY_FILE = BASE_DIR / "deepgram_key.txt"
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
 
 # --- Speech-to-text provider ---
-# `whisper-1` is the requested default. The same provider also supports the
-# newer OpenAI transcription models without changing the worker contract.
+# GPT-4o transcription is the default; deployments can override it with an
+# environment variable without changing the worker contract.
 TRANSCRIPTION_PROVIDER = os.getenv("TRANSCRIPTION_PROVIDER", "openai").strip().lower()
-TRANSCRIPTION_MODEL = os.getenv("TRANSCRIPTION_MODEL", "whisper-1").strip()
+TRANSCRIPTION_MODEL = os.getenv("TRANSCRIPTION_MODEL", "gpt-4o-transcribe").strip()
 TRANSCRIPTION_FALLBACK_PROVIDER = os.getenv(
     "TRANSCRIPTION_FALLBACK_PROVIDER", "deepgram"
 ).strip().lower()
@@ -148,6 +148,9 @@ INGESTION_WORKER_BATCH_SIZE = int(os.getenv("INGESTION_WORKER_BATCH_SIZE", "10")
 INGESTION_WORKER_MAX_ATTEMPTS = int(os.getenv("INGESTION_WORKER_MAX_ATTEMPTS", "3"))
 INGESTION_WORKER_STALE_MINUTES = int(os.getenv("INGESTION_WORKER_STALE_MINUTES", "30"))
 INGESTION_WORKER_POLL_SECONDS = int(os.getenv("INGESTION_WORKER_POLL_SECONDS", "5"))
+INGESTION_WORKER_CONCURRENCY = max(
+    1, int(os.getenv("INGESTION_WORKER_CONCURRENCY", "3"))
+)
 CALL_GROUP_GAP_MINUTES = max(0, int(os.getenv("CALL_GROUP_GAP_MINUTES", "5")))
 CALL_GROUP_QUIET_MINUTES = max(0, int(os.getenv("CALL_GROUP_QUIET_MINUTES", "5")))
 LOCAL_AUDIO_RETENTION_DAYS = int(os.getenv("LOCAL_AUDIO_RETENTION_DAYS", "7"))

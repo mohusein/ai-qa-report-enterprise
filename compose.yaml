@@ -1,0 +1,39 @@
+services:
+  web:
+    container_name: qa-web
+    build: .
+    image: qa-report:latest
+    network_mode: host
+    env_file: .env.docker
+    environment:
+      INGEST_DIR: /app/ingested_audio
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+      - ./ingested_audio:/home/jason/qa-report/ingested_audio
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8502/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker:
+    container_name: qa-worker
+    image: qa-report:latest
+    network_mode: host
+    env_file: .env.docker
+    environment:
+      INGEST_DIR: /app/ingested_audio
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+      - ./ingested_audio:/home/jason/qa-report/ingested_audio
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    command: ["python", "ingestion_worker.py", "--continuous"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      web:
+        condition: service_healthy

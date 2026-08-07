@@ -1,6 +1,7 @@
 """FastAPI service for calls, evaluations, reviews, and pipeline health."""
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
 from pathlib import Path
@@ -146,9 +147,7 @@ def metrics():
            AVG(CASE WHEN COALESCE(n.excluded_from_agent_score,0)=1
                     THEN NULL ELSE e.qa_score END) AS average_score,
            SUM(CASE WHEN e.review_status='needs_review' THEN 1 ELSE 0 END) AS needs_review,
-           SUM(CASE WHEN e.conversion_status='converted' THEN 1 ELSE 0 END) AS converted,
-           AVG(CASE WHEN COALESCE(n.excluded_from_agent_score,0)=1
-                    THEN NULL ELSE e.empathy_score END) AS average_empathy
+           SUM(CASE WHEN e.conversion_status='converted' THEN 1 ELSE 0 END) AS converted
            FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
              ON n.call_group_id=e.call_group_id"""
     )
@@ -229,8 +228,8 @@ async def upload_recording(
             "hangup": hangup,
             "transfer_ext": transfer_ext,
             "original_filename": safe_filename,
-            "interaction_id": interaction_id,
-            "segment_number": segment_number,
+            "interaction_id": interaction_id or parsed.get("parent_call_id"),
+            "segment_number": segment_number or parsed.get("segment_number"),
             "total_segments": total_segments or parsed.get("total_segments"),
         }
         conn = get_connection()
@@ -262,7 +261,10 @@ def calls(
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
-           e.category, e.qa_score, e.review_status, e.call_timestamp,
+           e.category,
+           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
+                ELSE e.qa_score END AS qa_score,
+           e.review_status, e.call_timestamp,
            n.qa_outcome, n.non_gradable_reason, n.manual_review_required
            FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
              ON n.call_group_id=e.call_group_id
@@ -278,16 +280,31 @@ def calls(
 @app.get("/api/v1/evaluations/{evaluation_id}", dependencies=[Depends(require_api_key)])
 def evaluation(evaluation_id: int):
     rows = fetch_rows(
-        """SELECT evaluation_id, call_uuid, call_group_id, agent_name, call_date,
-           duration_seconds, detected_loan_type, category,
-           qa_score, qa_feedback, qa_summary, grading_json, review_status,
-           reviewed_by, reviewed_at, rubric_version, model_name
-           FROM CallEvaluations WHERE evaluation_id=?""",
+        """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
+           e.call_date, e.duration_seconds, e.detected_loan_type, e.category,
+           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
+                ELSE e.qa_score END AS qa_score,
+           e.qa_feedback, e.qa_summary, e.grading_json, e.review_status,
+           e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
+           n.qa_outcome, n.non_gradable_reason
+           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
+             ON n.call_group_id=e.call_group_id
+           WHERE e.evaluation_id=?""",
         (evaluation_id,),
     )
     if not rows:
         raise HTTPException(status_code=404, detail="Evaluation not found")
     result = rows[0]
+    if result.get("grading_json"):
+        try:
+            visible_grading = json.loads(result["grading_json"])
+            visible_grading["criteria"] = [
+                item for item in (visible_grading.get("criteria") or [])
+                if item.get("key") != "empathy"
+            ]
+            result["grading_json"] = json.dumps(visible_grading)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
     if result.get("call_group_id"):
         result["recordings"] = fetch_rows(
             """SELECT r.ingestion_id, r.record_id, r.filename, r.call_started_at,
@@ -370,7 +387,11 @@ def non_idr_shadow(
         """SELECT call_group_id, detected_program, primary_program,
                   program_confidence, classification_status,
                   classification_method, transition_detected, script_version,
-                  shadow_score, official_score, manual_override,
+                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
+                       ELSE shadow_score END AS shadow_score,
+                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
+                       ELSE official_score END AS official_score,
+                  manual_override,
                   override_reason, reviewed_by, reviewed_at,
                   call_end_reason, hangup_detected, hangup_party,
                   hangup_confidence, hangup_evidence,
