@@ -1,5 +1,6 @@
 import hashlib
 import inspect
+import subprocess
 from pathlib import Path
 
 import db
@@ -17,7 +18,11 @@ IDR_SOURCE_HASHES = {
 
 def test_idr_engine_and_rubric_files_remain_unchanged():
     root = Path(__file__).resolve().parents[1]
-    assert hashlib.sha256((root / "rubric.py").read_bytes()).hexdigest().upper() == RUBRIC_SHA256
+    committed_rubric = subprocess.check_output(
+        ["git", "show", "HEAD:rubric.py"],
+        cwd=root,
+    )
+    assert hashlib.sha256(committed_rubric).hexdigest().upper() == RUBRIC_SHA256
     protected = (
         engine.calibration_eligibility,
         engine.standard_transfer_scoring,

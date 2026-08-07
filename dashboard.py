@@ -353,6 +353,8 @@ with st.expander("📁 Upload & Process Audio Files", expanded=True):
         transfer = st.text_input("Transfer Destination (optional)")
 
         if st.button("🚀 Process Files", type="primary"):
+            print("PROCESS FILES BUTTON FIRED", flush=True)
+
             INGEST_DIR.mkdir(parents=True, exist_ok=True)
             conn = get_connection()
             queued = 0
@@ -362,8 +364,8 @@ with st.expander("📁 Upload & Process Audio Files", expanded=True):
             try:
                 for segment_number, uploaded_file in enumerate(uploaded_files, 1):
                     filename = uploaded_file.name
-                    if uploaded_file.size > 100 * 1024 * 1024:
-                        st.error(f"✗ {filename} exceeds the 100 MB upload limit.")
+                    if uploaded_file.size > 500 * 1024 * 1024:      # changed to 500 mb, but the audio will have to be chunked for whisper to accept
+                        st.error(f"✗ {filename} exceeds the 500 MB upload limit.")
                         continue
                     queue_id = uuid.uuid4().hex
                     suffix = os.path.splitext(filename)[1].lower()
@@ -385,12 +387,16 @@ with st.expander("📁 Upload & Process Audio Files", expanded=True):
                             else parsed.get("total_segments")
                         ),
                     }
+
                     enqueue_local_recording(
                         conn, queue_id=queue_id, filename=filename,
                         local_path=destination, size=uploaded_file.size,
                         metadata=metadata,
                     )
+
+
                     queued += 1
+
             finally:
                 conn.close()
             st.success(
