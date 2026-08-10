@@ -1,6 +1,6 @@
 """""
 Purpose:
-abstract class for retrieving Ytel call data
+abstract/interface class for retrieving Ytel call data
 """
 
 from abc import ABC, abstractmethod
