@@ -18,7 +18,7 @@ class RecordingSource(ABC):
 
     # abstract method for meta data
     @abstractmethod
-    def metadata(self) -> dict:
+    def metadata(self, call: dict) -> dict:
         """Return metadata in the format expected by process_call()"""
         raise NotImplementedError
 
