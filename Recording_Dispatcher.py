@@ -18,6 +18,9 @@ class Recording_dispatcher:
         if self._source == "red":
             return self._get_red_calls()
 
+        if self._source == "ytel":
+            return self._get_ytel_calls()
+
         raise ValueError(f"unknown source: {self._source}")
 
 
@@ -41,7 +44,7 @@ class Recording_dispatcher:
             return self._get_blue_recording(call)
 
         if self._source == "red":
-            return self._get_blue_recording(call)
+            return self._get_red_recording(call)
 
         if self._source == "ytel":
             return self._get_ytel_recording(call)
@@ -78,7 +81,7 @@ class Recording_dispatcher:
     def _get_green_recoding(self, call: dict):
         raise NotImplementedError
 
-    def _download_green(self, call, recording) -> str:
+    def _download_green(self, recording) -> str:
         raise NotImplementedError
 
     #------------------------------------------------------------------
