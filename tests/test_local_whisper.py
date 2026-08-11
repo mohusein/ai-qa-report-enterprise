@@ -12,11 +12,10 @@ result = provider.transcribe(
     r"C:\Users\jperk\PycharmProjects\ai-qa-report-enterprise\tests\test_local_whisper\example.mp3"
 )
 
-print("======TEST RESULTS LOCAL WHISPER=======\n")
+print("======TEST RESULTS LOCAL WHISPER==========")
 print("Provider:", result.provider)
 print("Model:", result.model)
 print("Language:", result.language)
 print("Duration:", result.duration_seconds)
 print("Transcript:")
-print("===============DONE:====================\n")
 print(result.text)
