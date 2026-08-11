@@ -371,7 +371,7 @@ class LocalWhisperTranscriptionProvider:
             ),
         )
 
-
+# what AI provider is the text to speech engine going to use
 def _provider(name: str) -> TranscriptionProvider:
     if name == "openai":
         return OpenAITranscriptionProvider()
