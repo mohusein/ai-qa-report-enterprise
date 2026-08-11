@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from os import name
 from pathlib import Path
 from typing import Any, Protocol
+
+from faster_whisper import WhisperModel
 
 import config
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -313,13 +316,74 @@ class DeepgramTranscriptionProvider:
         )
 
 
+# uses local whisper as a text to speech api
+class LocalWhisperTranscriptionProvider:
+    name = "local_whisper"
+
+    # constructor
+    def __init__(self, model_name: str = "small"):
+        self.model_name = model_name
+        self.model = WhisperModel(
+            model_name,
+            device="cpu",        # right now, this will run on a local desktop pc. inevitably, it will have to run on a server with a nvidia gpu
+            compute_type="int8", # CPU-friendly 8-bit quantization
+        )
+
+    def transcribe(self, audio_path: str) -> TranscriptionResult:
+        segments, info = self.model.transcribe(audio_path)
+
+        transcript_segments: list[TranscriptSegment] = []
+
+        for segment in segments:
+            transcript_segments.append(
+                TranscriptSegment(
+                    speaker="UNKNOWN", # temporary
+                    text=segment.text.strip(),
+                    start=segment.start,
+                    end=segment.end,
+                )
+            )
+
+        transcript_text = " ".join(
+            segment.text
+            for segment in transcript_segments
+            if segment.text
+        ).strip()
+
+        duration = None
+
+        if transcript_segments:
+            duration = max(
+                segment.end or 0
+                for segment in transcript_segments
+            )
+
+        return TranscriptionResult(
+            text=transcript_text,
+            provider=self.name,
+            model=self.model_name,
+            segments=transcript_segments,
+            language=info.language,
+            duration_seconds=(
+                round(duration)
+                if duration is not None
+                else None
+            ),
+        )
+
 
 def _provider(name: str) -> TranscriptionProvider:
     if name == "openai":
         return OpenAITranscriptionProvider()
     if name == "deepgram":
         return DeepgramTranscriptionProvider()
-    raise ValueError("TRANSCRIPTION_PROVIDER must be 'openai' or 'deepgram'.")
+    if name == "local_whisper":
+        return LocalWhisperTranscriptionProvider()
+
+    raise ValueError(
+        "TRANSCRIPTION_PROVIDER must be "
+        "'openai', 'deepgram', or 'local_whisper'."
+    )
 
 
 def transcribe_audio(audio_path: str) -> TranscriptionResult:

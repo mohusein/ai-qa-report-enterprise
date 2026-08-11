@@ -8,14 +8,14 @@ from sources import RecordingSource
 
 
 class YtelSource(RecordingSource):
-    """Uses methods defined by RecordingSource as the interface for Ytel recordings."""
+    """Source implementation for Ytel recordings."""
 
     #constructor
     def __init__(self, calldata: list[dict], username: str, password: str):
         self._calldata = calldata
         self._username = username
         self._password = password
-        self._access_token = None
+        self._access_token: str | None = None
 
     def authenticate(self) -> None:
         raise NotImplementedError
@@ -25,19 +25,24 @@ class YtelSource(RecordingSource):
         for call in self._calldata:
             if call.get("call_id") == call_id:
                 return call
+
         return None
 
     #accessors
     def get_calls(self) -> list[dict]:
+        """return all available calls"""
         return self._calldata
 
     def get_username(self) -> str:
+        """Return the Ytel username."""
         return self._username
 
     def get_password(self) -> str:
+        """Return the Ytel password."""
         return self._password
 
-    def get_access_token(self) -> str:
+    def get_access_token(self) -> str | None:
+        """Return the current Ytel access token."""
         return self._access_token
 
     def get_recording(self, call):
