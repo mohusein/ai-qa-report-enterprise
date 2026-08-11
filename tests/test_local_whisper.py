@@ -1,0 +1,17 @@
+from transcription import LocalWhisperTranscriptionProvider
+
+provider = LocalWhisperTranscriptionProvider()
+
+result = provider.transcribe(
+    #local file on my pc, as a test to transcribe the audio
+    r"C:\Users\jperk\PycharmProjects\ai-qa-report-enterprise\tests\test_local_whisper\example.mp3"
+)
+
+print("======TEST RESULTS LOCAL WHISPER=======\n")
+print("Provider:", result.provider)
+print("Model:", result.model)
+print("Language:", result.language)
+print("Duration:", result.duration_seconds)
+print("Transcript:")
+print("===============DONE:====================\n")
+print(result.text)
