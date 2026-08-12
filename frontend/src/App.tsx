@@ -1,13 +1,13 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, audioUrl, transcriptUrl, uploadRecording } from "./api";
-import type { Call, Evaluation, Metrics, ShadowItem } from "./types";
+import type { CalibrationCriterion, Call, Evaluation, Metrics, ShadowItem } from "./types";
 
 type View = "overview" | "upload" | "calls" | "review" | "ingestion";
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
 const MAX_BATCH_FILES = 100;
-const FAST_UPLOAD_CONCURRENCY = 4;
-const LARGE_FILE_CONCURRENCY = 2;
-const LARGE_FILE_THRESHOLD = 250 * 1024 * 1024;
+const FAST_UPLOAD_CONCURRENCY = 8;
+const LARGE_FILE_CONCURRENCY = 4;
+const LARGE_FILE_THRESHOLD = 100 * 1024 * 1024;
 
 const nav: { id: View; label: string; mark: string }[] = [
   { id: "overview", label: "Overview", mark: "◫" },
@@ -65,8 +65,8 @@ function MetricCard({ label, value, detail, tone }: { label: string; value: stri
 }
 
 function OutcomeBadge({ call }: { call: Call }) {
-  const outcome = call.qa_outcome || (call.qa_score == null ? "Not graded" : call.qa_score >= 80 ? "Pass" : "Fail");
-  const tone = outcome === "PASS" || outcome === "Pass" ? "positive" : outcome === "FAIL" || outcome === "Fail" ? "negative" : outcome.includes("REVIEW") ? "warning" : "neutral";
+  const outcome = call.overall_status || call.qa_outcome || (call.qa_score == null ? "Not graded" : call.qa_score >= 80 ? "Pass" : "Fail");
+  const tone = ["PASS", "PARTIAL_PASS", "Pass"].includes(outcome) ? "positive" : outcome === "FAIL" || outcome === "Fail" ? "negative" : outcome.includes("REVIEW") ? "warning" : "neutral";
   return <span className={`badge ${tone}`}>{outcome.replaceAll("_", " ")}</span>;
 }
 
@@ -90,7 +90,11 @@ function EvaluationDrawer({ id, reviewer, onClose }: { id: number; reviewer: str
   useEffect(() => { api<Evaluation>(`/api/v1/evaluations/${id}`).then(setItem).catch(err => setError(err.message)); }, [id]);
   let analysis: Record<string, unknown> = {};
   try { analysis = JSON.parse(item?.grading_json || "{}"); } catch { /* retain empty */ }
-  const criteria = Array.isArray(analysis.criteria) ? analysis.criteria as { name?: string; key?: string; status?: string; evidence?: string }[] : [];
+  const criteria = Array.isArray(analysis.criteria) ? analysis.criteria as (CalibrationCriterion & { points_earned?: number; points_available?: number })[] : [];
+  const overallStatus = typeof analysis.overall_status === "string" ? analysis.overall_status : item?.review_status;
+  const criticalFailures = Array.isArray(analysis.critical_failures) ? analysis.critical_failures as CalibrationCriterion[] : [];
+  const coachingIssues = Array.isArray(analysis.coaching_issues) ? analysis.coaching_issues as CalibrationCriterion[] : [];
+  const transcriptionSource = item?.recordings?.slice().reverse().find(recording => recording.transcription_provider || recording.transcription_model);
   async function submitReview(action: string) {
     if (!notes.trim()) { setSaved("Add a review note first."); return; }
     try {
@@ -106,14 +110,16 @@ function EvaluationDrawer({ id, reviewer, onClose }: { id: number; reviewer: str
       setSaved(err instanceof Error ? err.message : "Unable to save review");
     }
   }
-  return <div className="drawer-shade bg-slate-950/70 backdrop-blur-sm" onMouseDown={e => e.target === e.currentTarget && onClose()}><aside className="drawer border-l border-white/10 bg-slate-50 shadow-2xl">
-    <header><div><p className="eyebrow">EVALUATION {id}</p><h2>{item?.agent_name || "Call review"}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close">×</button></header>
+  return <div className="drawer-shade bg-slate-950/70 backdrop-blur-sm" onMouseDown={e => e.target === e.currentTarget && onClose()}><aside className="drawer border-l border-white/10 bg-slate-50 shadow-2xl" style={{ width: "min(1100px, 96vw)" }}>
+    <header><div><p className="eyebrow">EVALUATION {id}</p><h2>{item?.agent_name || "Call review"}</h2>{item && <span className="model-pill">Grader: {item.model_name || "Not recorded"}</span>}</div><button className="icon-button" onClick={onClose} aria-label="Close">×</button></header>
     {error && <p className="form-error">{error}</p>}{!item && !error && <div className="loading">Loading evaluation…</div>}
     {item && <>
-      <div className="drawer-summary"><MetricCard label="QA score" value={item.qa_score == null ? "—" : `${item.qa_score}`} detail={item.review_status} tone={scoreClass(item.qa_score)}/><MetricCard label="Program" value={item.detected_loan_type || "Unknown"} detail={item.rubric_version || "No rubric version"}/></div>
-      {item.recordings?.[0] && <section className="panel"><div className="section-heading"><div><p className="eyebrow">SOURCE AUDIO</p><h3>{item.recordings.length} recording segment{item.recordings.length === 1 ? "" : "s"}</h3></div><span className="model-pill">{item.recordings[0].transcription_provider || "legacy"} / {item.recordings[0].transcription_model || "unknown"}</span></div><audio controls preload="metadata" src={audioUrl(item.recordings[0].ingestion_id)} /></section>}
+      <div className="drawer-summary"><MetricCard label="Overall result" value={overallStatus?.replaceAll("_", " ") || "Pending"} detail={item.qa_score == null ? "No applicable score" : `Score ${item.qa_score}`} tone={scoreClass(item.qa_score)}/><MetricCard label="Program" value={(analysis.program as string) || item.detected_loan_type || "Unknown"} detail={(analysis.calibration_version as string) || item.rubric_version || "No calibration version"}/></div>
+      {item.recordings?.[0] && <section className="panel"><div className="section-heading"><div><p className="eyebrow">SOURCE AUDIO</p><h3>{item.recordings.length} recording segment{item.recordings.length === 1 ? "" : "s"}</h3></div><span className="model-pill">Transcription: {transcriptionSource?.transcription_provider || "Not recorded"} / {transcriptionSource?.transcription_model || "Not recorded"}</span></div><audio controls preload="metadata" src={audioUrl(item.recordings[0].ingestion_id)} /></section>}
       <section className="panel"><p className="eyebrow">QA SUMMARY</p><p>{item.qa_summary || "No summary available."}</p>{item.qa_feedback && <p className="muted"><b>Coaching:</b> {item.qa_feedback}</p>}</section>
-      <section className="panel"><p className="eyebrow">EVIDENCE CHECKLIST</p><div className="criteria-list">{criteria.map((criterion, index) => <div className="criterion" key={criterion.key || index}><span className={`criterion-dot ${criterion.status}`}></span><div><b>{criterion.name || criterion.key}</b><small>{criterion.evidence || "No transcript evidence recorded"}</small></div><span>{criterion.status}</span></div>)}</div></section>
+      {!!criticalFailures.length && <section className="panel"><p className="eyebrow">CRITICAL FAILURES</p><div className="criteria-list">{criticalFailures.map((failure, index) => <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-4" key={failure.criterion_id || index}><b>{failure.criterion_id}: {failure.description}</b><p>{failure.program_rule}</p><small>{failure.timestamp || "Timestamp unavailable"} · {failure.evidence || "Required wording or action was absent from the transcript."}</small></div>)}</div></section>}
+      {!!coachingIssues.length && <section className="panel"><p className="eyebrow">COACHING FEEDBACK</p><div className="criteria-list">{coachingIssues.map((issue, index) => <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-4" key={issue.criterion_id || index}><b>{issue.criterion_id}: {issue.description}</b><p>{issue.program_rule}</p><small>{issue.timestamp || "Timestamp unavailable"} · {issue.evidence || issue.rationale || "Coaching opportunity identified."}</small></div>)}</div></section>}
+      <section className="panel"><p className="eyebrow">EVIDENCE CHECKLIST</p><div className="criteria-list">{criteria.map((criterion, index) => <details className="group border-b border-slate-200 last:border-0" key={criterion.criterion_id || criterion.key || index}><summary className="grid cursor-pointer list-none grid-cols-[10px_1fr_auto_auto] items-start gap-3 py-4"><span className={`criterion-dot ${criterion.status}`}></span><div><b className="text-sm text-slate-800">{criterion.criterion_id ? `${criterion.criterion_id}: ` : ""}{criterion.description || criterion.name || criterion.key}</b><small className="mt-1 block text-slate-500">{criterion.severity || "requirement"} · Select to review the grading explanation</small></div><span className="text-xs font-extrabold uppercase text-slate-500">{criterion.status?.replaceAll("_", " ")}</span><span className="text-slate-400 transition-transform group-open:rotate-180">⌄</span></summary><div className="mb-4 ml-6 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm"><div><b>{criterion.status === "fail" ? "Why it failed" : "Why this status was assigned"}</b><p className="mt-1 leading-6 text-slate-600">{criterion.rationale || (criterion.status === "fail" ? "No qualifying transcript evidence was found for this requirement." : "The status is based on the transcript evidence below.")}</p></div>{criterion.program_rule && <div><b>Program-specific rule</b><p className="mt-1 leading-6 text-slate-600">{criterion.program_rule}</p></div>}<div><b>Transcript evidence</b><p className="mt-1 leading-6 text-slate-600">{criterion.timestamp ? `${criterion.timestamp} · ` : ""}{criterion.evidence || "No verified transcript quote was recorded."}</p></div>{criterion.points_available != null && <small className="text-slate-500">Points: {criterion.points_earned ?? 0} / {criterion.points_available}</small>}</div></details>)}</div></section>
       <section className="panel transcript-download"><div><p className="eyebrow">TRANSCRIPT</p><p className="muted">Transcripts are kept out of the dashboard view. Download the text file when detailed review is required.</p></div><a className="secondary download-button" href={transcriptUrl(id)} download>Download transcript</a></section>
       <section className="panel"><p className="eyebrow">SUPERVISOR REVIEW</p><textarea className="review-notes" placeholder="Document the evidence behind this decision…" value={notes} onChange={event => setNotes(event.target.value)} /><div className="review-actions"><button className="secondary" onClick={() => submitReview("overridden")}>Override evaluation</button><button className="primary compact" onClick={() => submitReview("approved")}>Approve evaluation</button></div>{saved && <p className="save-note">{saved}</p>}</section>
     </>}
@@ -196,14 +202,6 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
         ? LARGE_FILE_CONCURRENCY
         : FAST_UPLOAD_CONCURRENCY;
       await Promise.all(Array.from({ length: Math.min(uploadConcurrency, files.length) }, uploadNext));
-      for (let index = 0; index < files.length; index++) {
-        const file = files[index]; setCurrent(file.name);
-        await uploadRecording(file, {
-          agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
-          segmentNumber: index + 1,
-          totalSegments: files.length,
-        }, filePercent => setProgress(Math.round(((index + filePercent / 100) / files.length) * 100)));
-      }
       setProgress(100); setCurrent("");
       if (failures.length) {
         setMessage(`${completed} queued; ${failures.length} failed. Retry: ${failures.map(item => item.file.name).join(", ")}`);
@@ -219,7 +217,7 @@ function RecordingUpload({ onQueued }: { onQueued: () => void }) {
   }
 
   return <section className="section-block upload-page rounded-3xl border-0 bg-white/90 p-8 shadow-xl shadow-slate-200/40 ring-1 ring-slate-200/70">
-    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">Up to 100 MP3 or WAV recordings per batch and 1 GB per file. Recordings upload in a reliable four-file pipeline with live progress and per-file retry.</p></div><span className="model-pill">Authenticated upload</span></div>
+    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">Up to 100 MP3 or WAV recordings per batch and 1 GB per file. Recordings use an adaptive eight-file pipeline with live progress and per-file retry.</p></div><span className="model-pill">Accelerated upload</span></div>
     <form onSubmit={submit}>
       <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!busy) choose(Array.from(event.dataTransfer.files)); }}><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose up to 100 recordings</b><small>or drag them here · 1 GB maximum per file</small></label>
       {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
@@ -274,9 +272,9 @@ export default function App() {
     <main className="workspace min-h-screen bg-[radial-gradient(circle_at_top_right,_rgba(59,130,246,0.12),_transparent_32%)]"><header className="topbar rounded-2xl border border-white/70 bg-white/70 px-6 py-4 shadow-sm backdrop-blur-xl"><div><p className="eyebrow text-blue-600">OPERATIONS / {view.toUpperCase()}</p><h1 className="tracking-tight text-slate-950">{nav.find(item => item.id === view)?.label}</h1></div><div className="system-state ring-1 ring-emerald-200"><span></span>Pipeline operational</div></header>
       {error && <div className="alert">{error}</div>}
       {view === "upload" && <RecordingUpload onQueued={loadDashboard}/>} 
-      {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Average QA" value={`${Math.round(metrics?.evaluations.average_score || 0)}%`} detail="Gradable evaluations" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block rounded-3xl border-0 bg-white/90 p-7 shadow-lg shadow-slate-200/40 ring-1 ring-slate-200/70"><div className="section-heading"><div><p className="eyebrow text-blue-600">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
+      {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Pass rate" value={`${Math.round(metrics?.evaluations.pass_rate || 0)}%`} detail="Pass and partial pass receive credit" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block rounded-3xl border-0 bg-white/90 p-7 shadow-lg shadow-slate-200/40 ring-1 ring-slate-200/70"><div className="section-heading"><div><p className="eyebrow text-blue-600">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
       {view === "calls" && <section className="section-block"><div className="toolbar"><div><p className="eyebrow">AUDIT LEDGER</p><h2>{filtered.length} call evaluations</h2></div><label className="search"><span>⌕</span><input placeholder="Search agent, program, or caller" value={query} onChange={e => setQuery(e.target.value)}/></label></div><CallsTable calls={filtered} onSelect={setSelected}/></section>}
       {view === "review" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">HUMAN OVERSIGHT</p><h2>Non-IDR review queue</h2><p className="muted">Uncertain classifications and non-gradable outcomes stay outside official scoring until reviewed.</p></div></div><ReviewQueue items={shadow}/></section>}
-      {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">GPT-4o transcription</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>OpenAI GPT-4o → grouped transcript → QA engine</h3><p>Transcription runs in the protected Python worker. The browser never receives provider credentials, and Deepgram can remain disabled as a controlled fallback.</p></div></section>}
+      {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">Local Whisper transcription</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>Local Whisper → grouped transcript → QA engine</h3><p>Speech-to-text runs locally in the protected Python worker using the persistent small.en model. OpenAI remains configured only for QA grading.</p></div></section>}
     </main>{selected != null && <EvaluationDrawer id={selected} reviewer={user} onClose={() => setSelected(null)}/>}</div>;
 }

@@ -35,6 +35,15 @@ TRANSCRIPTION_PROMPT = os.getenv(
     "America's Resource Center, US Home Advisors, Magnolia Bank, VA, FHA, "
     "Conventional, debt relief, equity disbursement, federal tax debt",
 ).strip()
+LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small.en").strip()
+LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "cpu").strip().lower()
+LOCAL_WHISPER_COMPUTE_TYPE = os.getenv("LOCAL_WHISPER_COMPUTE_TYPE", "int8").strip()
+LOCAL_WHISPER_CPU_THREADS = max(0, int(os.getenv("LOCAL_WHISPER_CPU_THREADS", "4")))
+LOCAL_WHISPER_MODEL_DIR = os.getenv("LOCAL_WHISPER_MODEL_DIR", "/models/faster-whisper")
+WHISPER_API_URL = os.getenv("WHISPER_API_URL", "").rstrip("/")
+WHISPER_API_KEY = os.getenv("WHISPER_API_KEY", "")
+WHISPER_TIMEOUT = max(5.0, float(os.getenv("WHISPER_TIMEOUT", "1800")))
+WHISPER_RETRY_SECONDS = max(5, int(os.getenv("WHISPER_RETRY_SECONDS", "60")))
 
 QA_PROVIDER = os.getenv("QA_PROVIDER", "ollama").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -99,6 +108,25 @@ HTTP_ARCHIVE_MAX_DOWNLOADS_PER_RUN = int(
     os.getenv("HTTP_ARCHIVE_MAX_DOWNLOADS_PER_RUN", "100")
 )
 HTTP_ARCHIVE_TIMEOUT_SECONDS = int(os.getenv("HTTP_ARCHIVE_TIMEOUT_SECONDS", "30"))
+
+# --- Ytel CCaaS recording ingestion ---
+ENABLE_YTEL_INGESTION = os.getenv("ENABLE_YTEL_INGESTION", "false").casefold() == "true"
+YTEL_API_BASE_URL = os.getenv("YTEL_API_BASE_URL", "https://api.ytel.com").rstrip("/")
+YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
+YTEL_SOURCE_NAME = os.getenv("YTEL_SOURCE_NAME", "ytel_ccaas_recordings")
+YTEL_IDR_AGENTS = tuple(
+    value.strip().casefold()
+    for value in os.getenv("YTEL_IDR_AGENTS", "").split(",")
+    if value.strip()
+)
+YTEL_LOOKBACK_DAYS = max(1, int(os.getenv("YTEL_LOOKBACK_DAYS", "2")))
+YTEL_MAX_DOWNLOADS_PER_RUN = max(1, int(os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")))
+YTEL_MAX_ATTEMPTS = max(1, int(os.getenv("YTEL_MAX_ATTEMPTS", "3")))
+YTEL_HTTP_TIMEOUT_SECONDS = max(5, int(os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")))
+YTEL_SYNC_INTERVAL_SECONDS = max(30, int(os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")))
+YTEL_SYNC_TIMEZONE = os.getenv("YTEL_SYNC_TIMEZONE", "America/Phoenix")
+YTEL_SYNC_HOUR = min(23, max(0, int(os.getenv("YTEL_SYNC_HOUR", "3"))))
+YTEL_SYNC_MINUTE = min(59, max(0, int(os.getenv("YTEL_SYNC_MINUTE", "0"))))
 
 # --- VICIdial database recording ingestion ---
 VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")

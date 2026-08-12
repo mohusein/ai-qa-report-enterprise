@@ -191,6 +191,7 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
     provider = getattr(transcription_result, "provider", None)
     model = getattr(transcription_result, "model", None)
     language = getattr(transcription_result, "language", None)
+    confidence = getattr(transcription_result, "confidence", None)
     fallback_used = bool(getattr(transcription_result, "fallback_used", False))
     segments = (
         transcription_result.segments_as_dicts()
@@ -201,10 +202,10 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
            transcription_status='completed', transcribed_at=?,
            transcription_provider=?, transcription_model=?,
            transcription_segments_json=?, transcription_language=?,
-           transcription_fallback_used=?, updated_at=?
+           transcription_fallback_used=?, transcription_confidence=?, updated_at=?
            WHERE ingestion_id=?""",
         (transcript, utc_now(), provider, model, json.dumps(segments), language,
-         int(fallback_used), utc_now(), ingestion_id),
+         int(fallback_used), confidence, utc_now(), ingestion_id),
     )
     conn.commit()
 
@@ -220,21 +221,6 @@ def claim_ready_groups(conn, limit: int) -> list:
         lock = ""
 
     rows = conn.execute(
-        """SELECT g.* FROM CallGroups g
-           WHERE g.group_status IN ('accumulating','grade_failed')
-             AND (
-               (g.expected_segment_count IS NULL AND g.ready_after <= ?) OR
-               (g.expected_segment_count IS NOT NULL AND
-                g.expected_segment_count <= (SELECT COUNT(*) FROM CallGroupRecordings m
-                                               WHERE m.call_group_id=g.call_group_id))
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM CallGroupRecordings m JOIN IngestedRecordings r
-                 ON r.ingestion_id=m.ingestion_id
-               WHERE m.call_group_id=g.call_group_id
-                 AND COALESCE(r.transcription_status,'') <> 'completed'
-             )
-           ORDER BY g.ready_after LIMIT ?""" + lock,
         """
         SELECT g.*
         FROM CallGroups g
@@ -292,6 +278,19 @@ def claim_ready_groups(conn, limit: int) -> list:
     return rows
 
 
+def recover_stale_grading(conn, stale_minutes: int) -> int:
+    """Return grading leases abandoned by an interrupted worker to retry state."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+    cursor = conn.execute(
+        """UPDATE CallGroups SET group_status='grade_failed',
+           last_error='Grading lease expired; returned to queue', updated_at=?
+           WHERE group_status='grading' AND updated_at < ?""",
+        (utc_now(), cutoff),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
 def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict]:
     rows = conn.execute(
         """SELECT r.*, m.segment_order FROM CallGroupRecordings m
@@ -341,7 +340,11 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         for value in (row_metadata(row).get("transfer_ext"),)
         if value not in (None, "")
     ))
-    is_transfer = len(rows) > 1 or len(agent_usernames) > 1 or bool(transfer_destinations)
+    transfer_received = any(bool(row_metadata(row).get("transfer_received")) for row in rows)
+    is_transfer = len(rows) > 1 or len(agent_usernames) > 1 or bool(transfer_destinations) or transfer_received
+    # A platform-confirmed inbound transfer is still a normal customer/IDR
+    # conversation. It is not automatically a two-agent handoff.
+    two_agent_conversation = len(rows) > 1 or len(agent_usernames) > 1
     metadata = {
         "call_group_id": call_group_id,
         "uuid": call_group_id,
@@ -353,11 +356,14 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "recording_segment_count": len(rows),
         "agent_usernames": agent_usernames,
         "is_transfer": is_transfer,
-        "two_agent_conversation": is_transfer,
+        "two_agent_conversation": two_agent_conversation,
         "transfer_context": (
             "This is a transferred call. Two agents may speak to each other during "
             "the handoff; do not treat agent-to-agent statements as customer answers."
-            if is_transfer else None
+            if two_agent_conversation else (
+                "Ytel confirmed that the IDR agent received this inbound transfer."
+                if transfer_received else None
+            )
         ),
         "transfer_ext": (
             transfer_destinations[-1] if transfer_destinations else
@@ -367,7 +373,22 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
             (row_metadata(row).get("source_program") for row in rows
              if row_metadata(row).get("source_program")), None,
         ),
+        "call_direction": final_segment_metadata.get("call_direction"),
+        "inbound_call": bool(final_segment_metadata.get("inbound_call")),
+        "inbound_answered": bool(final_segment_metadata.get("inbound_answered")),
+        "transfer_received": transfer_received,
+        "transfer_evidence": final_segment_metadata.get("transfer_evidence"),
     }
+    for key in (
+        "database_program", "program", "campaign", "campaign_id", "list_id",
+        "script_name", "recording_source", "filename_loan_hint", "loan_hint_reliable",
+    ):
+        value = next(
+            (row_metadata(row).get(key) for row in rows
+             if row_metadata(row).get(key) not in (None, "")), None,
+        )
+        if value not in (None, ""):
+            metadata[key] = value
     for key in (
         "hangup_disposition", "hangup_cause", "termination_reason",
         "call_status", "disconnected_by", "hangup_party", "hangup_source",
@@ -390,5 +411,12 @@ def finish_group(conn, call_group_id: str, error: str | None = None) -> None:
     conn.execute(
         "UPDATE CallGroups SET group_status=?, last_error=?, updated_at=? WHERE call_group_id=?",
         ("grade_failed" if error else "completed", error, utc_now(), call_group_id),
+    )
+    conn.execute(
+        """UPDATE IngestedRecordings SET status=?, last_error=?, updated_at=?
+           WHERE ingestion_id IN (
+               SELECT ingestion_id FROM CallGroupRecordings WHERE call_group_id=?
+           )""",
+        ("failed" if error else "completed", error, utc_now(), call_group_id),
     )
     conn.commit()

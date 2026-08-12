@@ -1,0 +1,130 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from calibration_profiles import PROFILES
+import program_calibration as calibration
+
+
+def response_for(profile, *, fail=None, partial=None):
+    criteria = []
+    for item in profile.criteria:
+        status = "fail" if item.criterion_id == fail else "partial" if item.criterion_id == partial else "pass"
+        criteria.append({
+            "criterion_id": item.criterion_id, "status": status,
+            "evidence": "complete connected customer conversation" if status != "fail" else "",
+            "timestamp": "00:00:01", "rationale": "test",
+        })
+    content = json.dumps({"criteria": criteria, "summary": "test result"})
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
+def install_response(monkeypatch, response):
+    create = lambda **kwargs: response
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(calibration, "get_openai_client", lambda: client)
+    monkeypatch.setattr(calibration, "detect_non_idr_call_end", lambda *_: {
+        "call_end_reason": "COMPLETED", "hangup_party": None,
+    })
+
+
+def metadata(program):
+    return {"database_program": program, "duration": 300, "audio_usable": True}
+
+
+COMPLETE_TRANSCRIPT = "yes this is a complete connected customer conversation"
+
+
+@pytest.mark.parametrize(
+    "program,criterion_id",
+    [(program, criterion.criterion_id) for program, profile in PROFILES.items()
+     for criterion in profile.criteria if criterion.severity == "critical"],
+)
+def test_every_critical_rule_causes_fail(monkeypatch, program, criterion_id):
+    profile = PROFILES[program]
+    install_response(monkeypatch, response_for(profile, fail=criterion_id))
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
+    assert result["overall_status"] == "FAIL"
+    assert result["pass_rate_credit"] is False
+    assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
+    assert result["rubric_version"] == profile.version
+
+
+@pytest.mark.parametrize("program", PROFILES)
+def test_coaching_issue_is_partial_pass_and_gets_pass_credit(monkeypatch, program):
+    profile = PROFILES[program]
+    coaching = next(x for x in profile.criteria if x.severity == "coaching")
+    install_response(monkeypatch, response_for(profile, partial=coaching.criterion_id))
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
+    assert result["overall_status"] == "PARTIAL_PASS"
+    assert result["pass_rate_credit"] is True
+    assert result["coaching_issues"][0]["criterion_id"] == coaching.criterion_id
+
+
+def test_metadata_routing_precedes_transcript_inference(monkeypatch):
+    install_response(monkeypatch, response_for(PROFILES["VA"]))
+    result = calibration.grade_program_call(
+        "yes Magnolia Bank America's Resource Center complete customer conversation", metadata("VA")
+    )
+    assert result["program"] == "VA"
+
+
+def test_unknown_program_requires_review_without_model(monkeypatch):
+    monkeypatch.setattr(calibration, "get_openai_client", lambda: pytest.fail("model called"))
+    result = calibration.grade_program_call("ordinary conversation without program evidence", {})
+    assert result["program"] == "UNKNOWN"
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["pass_rate_credit"] is None
+
+
+@pytest.mark.parametrize("text,call_type", [
+    ("Please leave a message after the beep", "VOICEMAIL"),
+    ("You have the wrong number", "WRONG_NUMBER"),
+    ("[dead air]", "DEAD_AIR"),
+])
+def test_non_gradeable_call_types_do_not_invoke_model(monkeypatch, text, call_type):
+    monkeypatch.setattr(calibration, "get_openai_client", lambda: pytest.fail("model called"))
+    result = calibration.grade_program_call(text, metadata("DEBT"))
+    assert result["call_type"] == call_type
+    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["score"] is None
+
+
+def test_unresolved_uncertain_answer_requires_review(monkeypatch):
+    install_response(monkeypatch, response_for(PROFILES["DEBT"]))
+    result = calibration.grade_program_call("yes, around that amount", metadata("DEBT"))
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["review_flags"][-1]["criterion_id"] == "GLOBAL_UNCERTAIN_ANSWER"
+
+
+def test_clarified_uncertain_answer_can_pass(monkeypatch):
+    install_response(monkeypatch, response_for(PROFILES["DEBT"]))
+    result = calibration.grade_program_call(
+        "maybe around that amount. Is it safe to say ten thousand? yes. complete connected customer conversation", metadata("DEBT")
+    )
+    assert result["overall_status"] == "PASS"
+    assert result["pass_rate_credit"] is True
+
+
+def test_profile_ids_are_globally_unique_and_versioned():
+    ids = [c.criterion_id for profile in PROFILES.values() for c in profile.criteria]
+    assert len(ids) == len(set(ids))
+    assert all(profile.version and profile.source_name for profile in PROFILES.values())
+
+
+def test_structured_status_and_version_are_persisted(tmp_path, monkeypatch):
+    import db
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "calibration.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "call-cal", {}, "transcript", {
+        "program": "DEBT", "loan_type": "Debt", "overall_status": "PARTIAL_PASS",
+        "pass_rate_credit": True, "score": 75, "rubric_version": "DEBT-v1",
+    })
+    row = conn.execute(
+        "SELECT calibration_program,overall_status,pass_rate_credit,rubric_version "
+        "FROM CallEvaluations WHERE call_uuid='call-cal'"
+    ).fetchone()
+    conn.close()
+    assert tuple(row) == ("DEBT", "PARTIAL_PASS", 1, "DEBT-v1")

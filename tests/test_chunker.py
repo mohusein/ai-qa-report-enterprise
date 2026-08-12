@@ -1,13 +1,18 @@
+from pathlib import Path
+
 from ingestion.Audio_Chunker import Audio_Chunker
 
-chunker = Audio_Chunker(chunk_minutes=5)
 
-chunks = chunker.chunk_file(
-    r"C:\Users\jperk\PycharmProjects\ai-qa-report-enterprise\test_chunks\example.mp3",
-    r".\test_chunks"
-)
+def test_chunker_uses_ffmpeg_from_path(monkeypatch):
+    monkeypatch.delenv("FFMPEG_BINARY", raising=False)
+    monkeypatch.setattr("ingestion.Audio_Chunker.shutil.which", lambda _: "/usr/bin/ffmpeg")
 
-print("Chunks created:")
+    chunker = Audio_Chunker(chunk_minutes=5)
 
-for chunk in chunks:
-    print(chunk)
+    assert chunker.ffmpeg_path == Path("/usr/bin/ffmpeg")
+
+
+def test_chunker_honors_explicit_ffmpeg_path():
+    chunker = Audio_Chunker(ffmpeg_path="/custom/ffmpeg")
+
+    assert chunker.ffmpeg_path == Path("/custom/ffmpeg")

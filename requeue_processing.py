@@ -8,8 +8,8 @@ if __name__ == "__main__":
     try:
         cursor = conn.execute(
             """UPDATE IngestedRecordings
-               SET status='downloaded', last_error=NULL, updated_at=?
-               WHERE status='processing'""",
+               SET status='queued', last_error=NULL, updated_at=?
+               WHERE status IN ('transcribing','processing')""",
             (utc_now(),),
         )
         conn.commit()
