@@ -79,4 +79,4 @@ def test_vicidial_download_enters_existing_queue(tmp_path, monkeypatch):
     assert row["source"] == "vicidial_recording_log"
     assert row["source_call_id"] == "call-1"
     assert row["record_id"] == "3183298916"
-    assert row["status"] == "downloaded"
+    assert row["status"] == "queued"

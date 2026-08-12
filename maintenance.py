@@ -30,7 +30,7 @@ def cleanup_local_audio(apply: bool = False) -> dict:
         """SELECT ingestion_id, local_path, status FROM IngestedRecordings
            WHERE local_path IS NOT NULL AND (
              (status='completed' AND updated_at < ?) OR
-             (status IN ('download_failed','process_failed') AND updated_at < ?)
+             (status IN ('failed','download_failed','process_failed') AND updated_at < ?)
            )""",
         (completed_cutoff, failed_cutoff),
     ).fetchall()

@@ -195,10 +195,10 @@ def test_manual_override_requires_identity_and_reason(tmp_path, monkeypatch):
     except ValueError:
         pass
     db.override_non_idr_classification(
-        conn, "group-1", "MAGVA", "Verified Magnolia introduction", "Supervisor"
+        conn, "group-1", "MAGNOLIA", "Verified Magnolia introduction", "Supervisor"
     )
     row = conn.execute(
         "SELECT primary_program, manual_override, reviewed_by FROM NonIDRScriptEvaluations"
     ).fetchone()
-    assert tuple(row) == ("MAGVA", 1, "Supervisor")
+    assert tuple(row) == ("MAGNOLIA", 1, "Supervisor")
     conn.close()

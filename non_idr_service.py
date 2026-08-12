@@ -88,6 +88,8 @@ def run_non_idr_shadow(conn, *, evaluation_id: int, call_group_id: str,
                        transcript: str, metadata: dict, official_result: dict) -> dict | None:
     if is_existing_idr_result(official_result):
         return None
+    if official_result.get("grading_track") == "program_calibration":
+        return None
     if not ENABLE_NON_IDR_SCRIPT_CLASSIFICATION:
         return None
     if NON_IDR_SCRIPT_CLASSIFICATION_MODE != "shadow":
@@ -97,7 +99,7 @@ def run_non_idr_shadow(conn, *, evaluation_id: int, call_group_id: str,
     call_end = detect_non_idr_call_end(transcript, metadata)
     grading = None
     if (
-        classification["primary_program"] in {"DEBT", "VA", "MAGVA"}
+        classification["primary_program"] in {"DEBT", "VA", "MAGNOLIA"}
         and metadata.get("two_agent_conversation") is not True
     ):
         grading = grade_non_idr_script(

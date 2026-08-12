@@ -1,5 +1,8 @@
 # AI QA Report
 
+For the temporary Dockerized Windows `faster-whisper` worker and `.68` deployment,
+see [WHISPER_WORKER_SETUP.md](WHISPER_WORKER_SETUP.md).
+
 An auditable call-center QA application with a React command center, FastAPI,
 configurable OpenAI GPT-4o/Deepgram transcription,
 classifies rubric evidence with a local Ollama model, calculates scores in

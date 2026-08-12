@@ -37,3 +37,19 @@ services:
     depends_on:
       web:
         condition: service_healthy
+
+  ytel-sync:
+    container_name: qa-ytel-sync
+    image: qa-report:latest
+    network_mode: host
+    env_file: .env.docker
+    environment:
+      INGEST_DIR: /app/ingested_audio
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+    command: ["python", "ytel_sync.py", "--scheduled"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      web:
+        condition: service_healthy

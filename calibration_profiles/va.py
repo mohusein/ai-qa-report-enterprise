@@ -1,0 +1,30 @@
+from .base import Profile, coaching, critical
+
+PROFILE = Profile("VA", "Iconic Outsourced 12-1-25", "VA-ICONIC-2025-12-01-v1", (
+    critical("VA_RECORDED_LINE", "Recorded-line disclosure at the beginning", "Agent must give the recorded-line disclosure at the beginning."),
+    critical("VA_COMPANY_NAME", "Required company name", "Agent must state US Home Advisors."),
+    critical("VA_CALLBACK_NUMBER", "Callback number", "Agent must provide the required callback number."),
+    critical("VA_QUALIFICATION_COMPLETE", "Required qualification questions", "Agent must ask every required qualification question."),
+    critical("VA_QUALIFICATION_ACCURACY", "Qualification information accuracy", "Agent must not inflate, change, or invent qualification information."),
+    critical("VA_TRANSFER_CONSENT", "Definite transfer consent", "Agent must obtain a definite yes before transfer."),
+    critical("VA_CUSTOM_INTRO", "Required custom introduction", "Agent must deliver the required custom introduction without material changes."),
+    critical("VA_SPECIALIST_INTRO", "Homeowner introduced to specialist", "Agent must introduce the homeowner to the specialist."),
+    critical("VA_WARM_HANDOFF", "Agent remains through live handoff", "Agent must remain until homeowner and specialist begin speaking."),
+    critical("VA_NO_GOV_AFFILIATION", "No government or VA affiliation claim", "Agent must not misrepresent affiliation with the VA or government."),
+    critical("VA_REFINANCE_ACCURACY", "Refinance relationship described accurately", "Agent must not say the call is unrelated to refinancing or that refinancing is unnecessary."),
+    critical("VA_NO_RATE_PROMISE", "No specific rate promise", "Agent must not quote, guarantee, or promise a specific rate."),
+    critical("VA_DNC", "Do Not Call request honored", "Agent must stop and confirm internal DNC placement when requested."),
+    critical("VA_NO_CALLBACK_TRANSFER", "Callback request not transferred", "Agent must not transfer a homeowner who requested a callback."),
+    critical("VA_ELIGIBLE_TRANSFER", "Only eligible homeowners transferred", "Agent must not transfer an ineligible homeowner."),
+    critical("VA_MORTGAGE_DISQUALIFIERS", "Mortgage disqualifiers enforced", "Do not transfer active sale, signed/closing refinance, foreclosure, forbearance, modification, short sale, deferment, recent bankruptcy, or investment property."),
+    critical("VA_SPOUSAL_DEBT", "Spousal-debt requirements", "Primary contact needs personal eligible debt; spouse-only debt requires spouse participation and co-applicant willingness."),
+    coaching("VA_TALK_TIME", "Talk time exceeds 600 seconds", "Keep talk time at or below 600 seconds when reasonably possible."),
+    coaching("VA_VALUE_BUILDING", "Weak value building", "Build complete, accurate value before transfer."),
+    coaching("VA_REBUTTAL_LIMIT", "More than two rebuttals", "Use no more than two rebuttals for one objection."),
+    coaching("VA_SCRIPT_RETURN", "Did not return to script", "Return to the script promptly after a pause or rebuttal."),
+    coaching("VA_UNCERTAIN_CORRECTED", "Uncertain answer corrected late", "Clarify uncertain qualification answers immediately."),
+    coaching("VA_SCRIPT_REFRESH", "Corrected information not refreshed", "Refresh the script after information changes."),
+    coaching("VA_TRANSFER_DISPOSITION", "Incorrect transfer disposition", "Use the correct transfer disposition."),
+    coaching("VA_DEVALUING_LANGUAGE", "Devaluing language", "Avoid language such as just information, no obligation, or for the future."),
+))
+

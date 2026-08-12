@@ -1,5 +1,5 @@
 import ingestion_worker
-from ingestion.worker import two_agent_not_applicable_result
+from ingestion.worker import evaluate_routed_call, two_agent_not_applicable_result
 
 
 def test_postgres_allows_configured_worker_concurrency(monkeypatch):
@@ -18,3 +18,28 @@ def test_two_agent_result_has_no_score_and_is_not_applicable():
     assert result["qa_outcome"] == "NOT_GRADABLE"
     assert result["non_gradable_reason"] == "TWO_AGENT_CONVERSATION"
     assert result["grading_track"] == "not_applicable_two_agent"
+    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["pass_rate_credit"] is None
+
+
+def test_reliable_non_idr_metadata_routes_before_generic_engine(monkeypatch):
+    class Engine:
+        def evaluate_call(self, *_):
+            raise AssertionError("generic engine must not run")
+    expected = {"program": "MAGNOLIA"}
+    monkeypatch.setattr("ingestion.worker.grade_program_call", lambda *_: expected)
+    assert evaluate_routed_call(Engine(), "ambiguous transcript", {
+        "database_program": "MAGNOLIA",
+    }) is expected
+
+
+def test_existing_idr_result_is_preserved(monkeypatch):
+    expected = {"loan_type": "IDR", "grading_track": "iconic_calibration"}
+    class Engine:
+        def evaluate_call(self, *_):
+            return expected
+    monkeypatch.setattr(
+        "ingestion.worker.grade_program_call",
+        lambda *_: (_ for _ in ()).throw(AssertionError("program grader must not run")),
+    )
+    assert evaluate_routed_call(Engine(), "IDR call transcript", {}) is expected
