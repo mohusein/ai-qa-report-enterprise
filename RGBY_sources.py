@@ -10,7 +10,7 @@ the RecordingSource interface
 from sources import RecordingSource
 
 
-class rgby_sources(RecordingSource):
+class RGBY_sources(RecordingSource):
 
     def __init__(
         self,
