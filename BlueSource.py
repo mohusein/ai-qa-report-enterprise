@@ -73,42 +73,6 @@ class BlueSource(RGBY_sources):
             "call_date": call.get("call_date"),
         }
 
-    def download(self, recording) -> str:
-
-        filename = recording["filename"]
-        call_date = recording["call_date"]
-
-        # get the absolute folder path from the blue db
-        #remote_path = f"/home/recordings/VA{call_date}/{filename}"
-
-        local_path = INGEST_DIR / filename
-
-        ftp = FTP()
-
-        try:
-            ftp.connect(
-                GREEN_DB_HOST,
-                GREEN_DB_PORT,
-                timeout=30,
-            )
-
-            ftp.login(
-                GREEN_DB_USER,
-                GREEN_DB_PASSWORD,
-            )
-
-            INGEST_DIR.mkdir(parents=True, exist_ok=True)
-
-            with open(local_path, "wb") as output_file:
-                ftp.retrbinary(
-                    f"RETR {remote_path}",
-                    output_file.write,
-                )
-
-            return str(local_path)
-
-        finally:
-            ftp.quit()
 
     def metadata(self, call: dict) -> dict:
 

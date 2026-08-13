@@ -67,57 +67,12 @@ class GreenSource(RGBY_sources):
         finally:
             transport.close()
 
-    def get_call(self, call_id: str) -> dict | None:
-        calls = self.get_calls()
-
-        for call in calls:
-            if call.get("call_id") == call_id:
-                return call
-
-        return None
 
     def get_recording(self, call: dict) -> dict:
         return {
             "filename": call.get("location"),
             "call_date": call.get("call_date"),
         }
-
-    def download(self, recording) -> str:
-        """Download a recording from the Green Linux server."""
-
-        filename = recording["filename"]
-        call_date = recording["call_date"]
-
-        remote_path = f"/home/recordings/DEBT_MAG{call_date}/{filename}"
-        local_path = INGEST_DIR / filename
-
-        transport = paramiko.Transport(
-            (GREEN_DB_HOST, 22)
-        )
-
-        try:
-            transport.connect(
-                username=GREEN_DB_USER,
-                password=GREEN_DB_PASSWORD,
-            )
-
-            sftp = paramiko.SFTPClient.from_transport(transport)
-
-            try:
-                INGEST_DIR.mkdir(parents=True, exist_ok=True)
-
-                sftp.get(
-                    remote_path,
-                    str(local_path),
-                )
-
-                return str(local_path)
-
-            finally:
-                sftp.close()
-
-        finally:
-            transport.close()
 
     def metadata(self, call: dict) -> dict:
         """

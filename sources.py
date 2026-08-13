@@ -11,11 +11,6 @@ class RecordingSource(ABC):
     """common interface for anything that supplies the recording to the QA pipeline"""
 
     @abstractmethod
-    def get_calls(self) -> list[dict]:
-        """Return available calls from the source"""
-        raise NotImplementedError
-
-    @abstractmethod
     def get_call(self) -> dict | None:
         """Return one call by ID or none if it does not exist"""
         raise NotImplementedError
