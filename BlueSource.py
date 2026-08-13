@@ -67,12 +67,11 @@ class BlueSource(RGBY_sources):
         finally:
             transport.close()
 
-    def get_recording(self, call: dict):
-        def get_recording(self, call: dict) -> dict:
-            return {
-                "filename": call.get("location"),
-                "call_date": call.get("call_date"),
-            }
+    def get_recording(self, call: dict) -> dict:
+        return {
+            "filename": call.get("location"),
+            "call_date": call.get("call_date"),
+        }
 
     def download(self, recording) -> str:
 
