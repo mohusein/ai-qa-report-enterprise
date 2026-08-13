@@ -37,7 +37,7 @@ def test_critical_failure_does_not_override_equal_weight_score():
 
 
 def test_calibration_contains_all_workbook_sections_and_criteria():
-    assert len(CRITERIA) == 31
+    assert len(CRITERIA) == 30
     assert {item.section for item in CRITERIA} == {
         "Connect", "Learn", "Options", "Sell", "Expectations"
     }

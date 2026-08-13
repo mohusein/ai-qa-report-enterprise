@@ -1,7 +1,10 @@
 # AI QA Report
 
+For the temporary Dockerized Windows `faster-whisper` worker and `.68` deployment,
+see [WHISPER_WORKER_SETUP.md](WHISPER_WORKER_SETUP.md).
+
 An auditable call-center QA application with a React command center, FastAPI,
-configurable OpenAI Whisper/Deepgram transcription,
+configurable OpenAI GPT-4o/Deepgram transcription,
 classifies rubric evidence with a local Ollama model, calculates scores in
 Python, and supports supervisor approval or override.
 
@@ -19,7 +22,7 @@ Python, and supports supervisor approval or override.
 
 - Python 3.10+
 - [Ollama](https://ollama.com/) with `llama3.2`
-- An OpenAI API key for the default Whisper transcription provider
+- An OpenAI API key for the default GPT-4o transcription provider
 - Node.js 20+ for the React interface
 
 ## Local setup
@@ -43,11 +46,11 @@ python security.py
 
 ### Transcription provider
 
-The worker uses OpenAI Whisper by default. Configure it in `.env`:
+The worker uses OpenAI GPT-4o transcription by default. Configure it in `.env`:
 
 ```text
 TRANSCRIPTION_PROVIDER=openai
-TRANSCRIPTION_MODEL=whisper-1
+TRANSCRIPTION_MODEL=gpt-4o-transcribe
 OPENAI_API_KEY=replace-with-your-project-key
 ENABLE_TRANSCRIPTION_FALLBACK=false
 TRANSCRIPTION_FALLBACK_PROVIDER=deepgram

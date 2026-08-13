@@ -15,8 +15,9 @@ DB_PATH = config.DB_PATH  # compatibility for tests and local overrides
 _INGESTION_GROUP_COLUMNS = {
 
     "source_linkedid": "TEXT",
-    "source_interaction": "TEXT",
+    "source_interaction_id": "TEXT",
     "source_session_id": "TEXT",
+    "source_conversation_id": "TEXT",
     "source_uniqueid": "TEXT",
 
     #multipart recording / filename-parser metadata
@@ -37,6 +38,8 @@ _INGESTION_GROUP_COLUMNS = {
     "transcription_segments_json": "TEXT",
     "transcription_language": "TEXT",
     "transcription_fallback_used": "INTEGER NOT NULL DEFAULT 0",
+    "transcription_confidence": "REAL",
+    "next_attempt_at": "TEXT",
 }
 
 
@@ -162,7 +165,8 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     qa_score INTEGER, qa_feedback TEXT, qa_summary TEXT, grading_json TEXT,
     conversion_status TEXT NOT NULL DEFAULT 'unknown', empathy_score INTEGER,
     review_status TEXT NOT NULL DEFAULT 'pending', reviewed_by TEXT,
-    reviewed_at TEXT, rubric_version TEXT, model_name TEXT
+    reviewed_at TEXT, rubric_version TEXT, model_name TEXT,
+    calibration_program TEXT, overall_status TEXT, pass_rate_credit INTEGER
 );
 CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,12 +181,13 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     source_call_id TEXT, record_id TEXT, agent_username TEXT,
     source_linkedid TEXT, source_interaction_id TEXT, source_session_id TEXT,
     source_uniqueid TEXT, source_conversation_id TEXT, call_group_id TEXT, call_ended_at TEXT,
-    parent_call_id TEXT, segment_number INTEGER, total_segments INTEGER, call_group_id TEXT, call_ended_at TEXT,
+    parent_call_id TEXT, segment_number INTEGER, total_segments INTEGER,
     normalized_caller_phone TEXT, normalized_agent_id TEXT,
     transcription_text TEXT, transcription_status TEXT,
     transcribed_at TEXT, transcription_provider TEXT, transcription_model TEXT,
     transcription_segments_json TEXT, transcription_language TEXT,
     transcription_fallback_used INTEGER NOT NULL DEFAULT 0,
+    transcription_confidence REAL, next_attempt_at TEXT,
     loan_type_hint TEXT, call_started_at TEXT, lead_phone TEXT,
     remote_size INTEGER NOT NULL, remote_modified_at INTEGER NOT NULL,
     stable_observations INTEGER NOT NULL DEFAULT 1,
@@ -276,6 +281,9 @@ def init_db():
             )
             for name, definition in {
                 "call_group_id": "TEXT",
+                "calibration_program": "TEXT",
+                "overall_status": "TEXT",
+                "pass_rate_credit": "INTEGER",
             }.items():
                 conn.execute(
                     f"ALTER TABLE CallEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -334,6 +342,9 @@ def _migrate_sqlite(conn):
         "conversion_status": "TEXT NOT NULL DEFAULT 'unknown'",
         "empathy_score": "INTEGER",
         "call_group_id": "TEXT",
+        "calibration_program": "TEXT",
+        "overall_status": "TEXT",
+        "pass_rate_credit": "INTEGER",
     }.items():
         if name not in evaluation_columns:
             conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
@@ -536,7 +547,9 @@ def observe_remote_recording(
     return conn.execute(fetch_query, (source, remote_path)).fetchone()
 
 
-def enqueue_local_recording(conn, *, queue_id, filename, local_path, size, metadata):
+def enqueue_local_recording(
+    conn, *, queue_id, filename, local_path, size, metadata, checksum=None
+):
     """Add an already-persisted upload to the same durable worker queue as SFTP."""
     now = utc_now()
 
@@ -564,11 +577,11 @@ def enqueue_local_recording(conn, *, queue_id, filename, local_path, size, metad
             agent_username, source_linkedid, source_interaction_id,
             source_session_id, source_uniqueid, source_conversation_id,
             call_group_id, loan_type_hint, call_started_at, lead_phone,
-            remote_size, remote_modified_at, stable_observations,
+            remote_size, remote_modified_at, stable_observations, checksum_sha256,
             local_path, status, metadata_json, discovered_at, updated_at)
            VALUES
            ('dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, 2, ?, 'downloaded', ?, ?, ?)""",
+            ?, ?, ?, ?, ?, 2, ?, ?, 'queued', ?, ?, ?)""",
         (
             f"upload://{queue_id}",
             filename,
@@ -586,6 +599,7 @@ def enqueue_local_recording(conn, *, queue_id, filename, local_path, size, metad
             metadata.get("lead_phone"),
             size,
             int(datetime.now(timezone.utc).timestamp()),
+            checksum,
             str(local_path),
             json.dumps(metadata),
             now,
@@ -597,8 +611,10 @@ def enqueue_local_recording(conn, *, queue_id, filename, local_path, size, metad
 
 
 ALLOWED_STATUSES = {
-    "discovered", "downloading", "downloaded", "download_failed",
-    "processing", "process_failed", "completed",
+    "discovered", "queued", "downloading", "transcribing", "grading",
+    "completed", "failed",
+    # Accepted while older rows/connectors are migrated.
+    "downloaded", "download_failed", "processing", "process_failed",
 }
 
 
@@ -610,10 +626,10 @@ def update_ingestion_status(conn, ingestion_id, status, *, checksum=None,
         """UPDATE IngestedRecordings SET status=?,
            checksum_sha256=COALESCE(?, checksum_sha256),
            local_path=COALESCE(?, local_path), last_error=?,
-           attempts=attempts + CASE WHEN ? IN ('downloading','processing') THEN 1 ELSE 0 END,
+           attempts=attempts + CASE WHEN ? IN ('downloading','transcribing','processing') THEN 1 ELSE 0 END,
            download_attempts=download_attempts + CASE WHEN ?='downloading' THEN 1 ELSE 0 END,
-           processing_attempts=processing_attempts + CASE WHEN ?='processing' THEN 1 ELSE 0 END,
-           updated_at=? WHERE ingestion_id=?""",
+           processing_attempts=processing_attempts + CASE WHEN ? IN ('transcribing','processing') THEN 1 ELSE 0 END,
+           next_attempt_at=NULL, updated_at=? WHERE ingestion_id=?""",
         (status, checksum, local_path, error, status, status, status, utc_now(), ingestion_id),
     )
     conn.commit()
@@ -622,10 +638,12 @@ def update_ingestion_status(conn, ingestion_id, status, *, checksum=None,
 def recover_stale_processing(conn, stale_minutes: int):
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
     cursor = conn.execute(
-        """UPDATE IngestedRecordings SET status='process_failed',
-           last_error='Worker lease expired; returned to queue', updated_at=?
-           WHERE status='processing' AND updated_at < ?""",
-        (utc_now(), cutoff),
+        """UPDATE IngestedRecordings SET status='queued',
+           last_error='Worker lease expired; returned to queue',
+           processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
+           next_attempt_at=?, updated_at=?
+           WHERE status IN ('transcribing','processing') AND updated_at < ?""",
+        (utc_now(), utc_now(), cutoff),
     )
     conn.commit()
     return cursor.rowcount
@@ -637,47 +655,60 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
         conn.execute("BEGIN")
         rows = conn.execute(
             """SELECT * FROM IngestedRecordings
-               WHERE status IN ('downloaded','process_failed')
+               WHERE status IN ('queued','failed','downloaded','process_failed')
                  AND processing_attempts < ?
+                 AND COALESCE(transcription_status, '') <> 'completed'
+                 AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                ORDER BY discovered_at FOR UPDATE SKIP LOCKED LIMIT ?""",
-            (max_attempts, limit),
+            (max_attempts, utc_now(), limit),
         ).fetchall()
     else:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             """SELECT * FROM IngestedRecordings
-               WHERE status IN ('downloaded','process_failed')
+               WHERE status IN ('queued','failed','downloaded','process_failed')
                  AND processing_attempts < ?
+                 AND COALESCE(transcription_status, '') <> 'completed'
+                 AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                ORDER BY discovered_at LIMIT ?""",
-            (max_attempts, limit),
+            (max_attempts, utc_now(), limit),
         ).fetchall()
     for row in rows:
         conn.execute(
-            """UPDATE IngestedRecordings SET status='processing',
+            """UPDATE IngestedRecordings SET status='transcribing',
                processing_attempts=processing_attempts+1, attempts=attempts+1,
-               last_error=NULL, updated_at=? WHERE ingestion_id=?""",
+               last_error=NULL, next_attempt_at=NULL, updated_at=? WHERE ingestion_id=?""",
             (utc_now(), row["ingestion_id"]),
         )
     conn.commit()
     return rows
 
 
+def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -> None:
+    """Return transient transcription failures to the queue without exhausting attempts."""
+    retry_at = (datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)).isoformat()
+    conn.execute(
+        """UPDATE IngestedRecordings SET status='queued', last_error=?,
+           processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
+           next_attempt_at=?, updated_at=? WHERE ingestion_id=?""",
+        (error[:1000], retry_at, utc_now(), ingestion_id),
+    )
+    conn.commit()
+
+
 def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
     agent_name = metadata.get("agent_name") or analysis.get("agent_name")
-    empathy = next(
-        (item for item in analysis.get("criteria", []) if item.get("key") == "empathy"),
-        {},
-    )
-    empathy_status = empathy.get("status")
-    empathy_score = {"pass": 100, "partial": 100, "fail": 0}.get(empathy_status)
+    # Retained only for schema compatibility; empathy is no longer graded.
+    empathy_score = None
     conn.execute(
         """INSERT INTO CallEvaluations
            (call_uuid, call_group_id, agent_name, agent_id, lead_phone, call_date,
             call_timestamp, duration_seconds, hangup_source, transfer_destination,
             detected_loan_type, category, transcription_text, qa_score,
             qa_feedback, qa_summary, grading_json, conversion_status, empathy_score,
-            review_status, rubric_version, model_name)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            review_status, rubric_version, model_name, calibration_program,
+            overall_status, pass_rate_credit)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(call_uuid) DO UPDATE SET
             call_group_id=excluded.call_group_id,
             agent_name=excluded.agent_name, agent_id=excluded.agent_id,
@@ -692,7 +723,10 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             conversion_status=excluded.conversion_status,
             empathy_score=excluded.empathy_score, review_status=excluded.review_status,
             reviewed_by=NULL, reviewed_at=NULL, rubric_version=excluded.rubric_version,
-            model_name=excluded.model_name""",
+            model_name=excluded.model_name,
+            calibration_program=excluded.calibration_program,
+            overall_status=excluded.overall_status,
+            pass_rate_credit=excluded.pass_rate_credit""",
         (call_uuid, metadata.get("call_group_id"), agent_name, metadata.get("agent_id"), metadata.get("lead_phone"),
          metadata.get("call_date"), utc_now(), metadata.get("duration"),
          metadata.get("hangup"), metadata.get("transfer_ext"), analysis.get("loan_type"),
@@ -700,7 +734,9 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          analysis.get("areas_of_improvement"), analysis.get("summary"),
          json.dumps(analysis), analysis.get("conversion_status", "unknown"), empathy_score,
          "needs_review" if analysis.get("review_required") else "pending",
-         analysis.get("rubric_version"), analysis.get("model_name")),
+         analysis.get("rubric_version"), analysis.get("model_name"),
+         analysis.get("program"), analysis.get("overall_status"),
+         None if analysis.get("pass_rate_credit") is None else int(bool(analysis.get("pass_rate_credit")))),
     )
     conn.commit()
 
@@ -813,7 +849,9 @@ def override_non_idr_classification(conn, call_group_id: str, program: str,
                                     reason: str, reviewer: str):
     program = program.strip().upper()
     reason, reviewer = reason.strip(), reviewer.strip()
-    if program not in {"DEBT", "VA", "MAGVA", "UNKNOWN_SCRIPT"}:
+    if program == "MAGVA":
+        program = "MAGNOLIA"
+    if program not in {"DEBT", "VA", "MAGNOLIA", "UNKNOWN_SCRIPT"}:
         raise ValueError("Invalid non-IDR program override.")
     if not reason or not reviewer:
         raise ValueError("Reviewer and override reason are required.")

@@ -1,0 +1,15 @@
+.git
+.github
+.agents
+.venv
+venv
+backups
+frontend/node_modules
+__pycache__
+.pytest_cache
+tests
+*.log
+qa_reports.db
+ingested_audio
+.ssh
+.env

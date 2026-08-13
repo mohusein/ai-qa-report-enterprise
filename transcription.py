@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from os import name
 from pathlib import Path
 from typing import Any, Protocol
+from threading import Lock
 
 from faster_whisper import WhisperModel
 
@@ -17,6 +18,9 @@ class TranscriptSegment:
     text: str
     start: float | None = None
     end: float | None = None
+    confidence: float | None = None
+    avg_logprob: float | None = None
+    no_speech_probability: float | None = None
 
 
 @dataclass
@@ -28,6 +32,7 @@ class TranscriptionResult:
     language: str | None = None
     duration_seconds: int | None = None
     fallback_used: bool = False
+    confidence: float | None = None
 
     def segments_as_dicts(self) -> list[dict]:
         return [asdict(segment) for segment in self.segments]
@@ -135,6 +140,169 @@ class OpenAITranscriptionProvider:
             language=str(language) if language else None,
             duration_seconds=duration_seconds,
         )
+
+
+_local_whisper_model = None
+_local_whisper_model_key = None
+_local_whisper_lock = Lock()
+
+
+class LocalWhisperTranscriptionProvider:
+    """Run Faster-Whisper fully on the application host."""
+    name = "local_whisper"
+
+    def __init__(self, model: str | None = None):
+        self.model = model or config.LOCAL_WHISPER_MODEL
+
+    def _load_model(self):
+        global _local_whisper_model, _local_whisper_model_key
+        key = (
+            self.model, config.LOCAL_WHISPER_DEVICE,
+            config.LOCAL_WHISPER_COMPUTE_TYPE, config.LOCAL_WHISPER_CPU_THREADS,
+            config.LOCAL_WHISPER_MODEL_DIR,
+        )
+        with _local_whisper_lock:
+            if _local_whisper_model is None or _local_whisper_model_key != key:
+                from faster_whisper import WhisperModel
+                _local_whisper_model = WhisperModel(
+                    self.model,
+                    device=config.LOCAL_WHISPER_DEVICE,
+                    compute_type=config.LOCAL_WHISPER_COMPUTE_TYPE,
+                    cpu_threads=config.LOCAL_WHISPER_CPU_THREADS,
+                    download_root=config.LOCAL_WHISPER_MODEL_DIR,
+                )
+                _local_whisper_model_key = key
+        return _local_whisper_model
+
+    def transcribe(self, audio_path: str) -> TranscriptionResult:
+        model = self._load_model()
+        raw_segments, info = model.transcribe(
+            audio_path,
+            language=config.TRANSCRIPTION_LANGUAGE or None,
+            beam_size=5,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+            condition_on_previous_text=False,
+            initial_prompt=config.TRANSCRIPTION_PROMPT or None,
+        )
+        segments = [
+            TranscriptSegment(
+                speaker="UNKNOWN",
+                text=str(segment.text or "").strip(),
+                start=float(segment.start),
+                end=float(segment.end),
+            )
+            for segment in raw_segments if str(segment.text or "").strip()
+        ]
+        flat_text = " ".join(segment.text for segment in segments)
+        duration = getattr(info, "duration", None)
+        if duration is None and segments:
+            duration = max(segment.end or 0 for segment in segments)
+        return TranscriptionResult(
+            text=_turn_text(segments, flat_text),
+            provider=self.name,
+            model=self.model,
+            segments=segments,
+            language=str(getattr(info, "language", None) or config.TRANSCRIPTION_LANGUAGE or "") or None,
+            duration_seconds=max(0, round(float(duration))) if duration is not None else None,
+        )
+
+
+class WhisperServiceUnavailable(RuntimeError):
+    """The replaceable remote Whisper worker cannot currently accept work."""
+
+
+class WhisperServiceError(RuntimeError):
+    """The remote Whisper worker rejected or returned invalid work."""
+
+
+class RemoteWhisperTranscriptionProvider:
+    name = "whisper_api"
+
+    def __init__(self, model: str | None = None):
+        self.model = model or config.TRANSCRIPTION_MODEL or "remote"
+
+    def health(self) -> dict:
+        if not config.WHISPER_API_URL or not config.WHISPER_API_KEY:
+            raise WhisperServiceUnavailable("Whisper service is not configured")
+        import httpx
+        try:
+            response = httpx.get(
+                f"{config.WHISPER_API_URL}/health",
+                headers={"X-API-Key": config.WHISPER_API_KEY},
+                timeout=min(config.WHISPER_TIMEOUT, 10),
+            )
+            response.raise_for_status()
+            return response.json()
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise WhisperServiceUnavailable("Whisper service is offline") from exc
+        except httpx.HTTPError as exc:
+            raise WhisperServiceError("Whisper health check failed") from exc
+
+    def transcribe(self, audio_path: str) -> TranscriptionResult:
+        if not config.WHISPER_API_URL or not config.WHISPER_API_KEY:
+            raise WhisperServiceUnavailable("Whisper service is not configured")
+        import httpx
+
+        path = Path(audio_path)
+        recording_id = path.stem
+        try:
+            with path.open("rb") as audio:
+                response = httpx.post(
+                    f"{config.WHISPER_API_URL}/v1/transcriptions",
+                    headers={
+                        "X-API-Key": config.WHISPER_API_KEY,
+                        "X-Recording-ID": recording_id,
+                    },
+                    files={"audio": (path.name, audio, "application/octet-stream")},
+                    timeout=httpx.Timeout(config.WHISPER_TIMEOUT, connect=min(10, config.WHISPER_TIMEOUT)),
+                )
+            if response.status_code >= 500:
+                raise WhisperServiceUnavailable("Whisper service failed temporarily")
+            response.raise_for_status()
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise WhisperServiceUnavailable("Whisper service is offline or timed out") from exc
+        except WhisperServiceUnavailable:
+            raise
+        except httpx.HTTPStatusError as exc:
+            raise WhisperServiceError(
+                f"Whisper service rejected the request with status {exc.response.status_code}"
+            ) from exc
+
+        try:
+            payload = response.json()
+            if payload.get("processing_status") != "completed":
+                raise ValueError("Remote job did not complete")
+            if payload.get("recording_id") != recording_id:
+                raise ValueError("Remote recording ID mismatch")
+            segments = [
+                TranscriptSegment(
+                    speaker="UNKNOWN",
+                    text=str(item.get("text") or "").strip(),
+                    start=item.get("start"),
+                    end=item.get("end"),
+                    confidence=item.get("confidence"),
+                    avg_logprob=item.get("avg_logprob"),
+                    no_speech_probability=item.get("no_speech_probability"),
+                )
+                for item in (payload.get("timestamps") or [])
+                if str(item.get("text") or "").strip()
+            ]
+            transcript = str(payload.get("transcript") or "").strip()
+            return TranscriptionResult(
+                text=_turn_text(segments, transcript),
+                provider=self.name,
+                model=str(payload.get("model") or self.model),
+                segments=segments,
+                language=payload.get("language"),
+                duration_seconds=(
+                    max(0, round(float(payload["duration_seconds"])))
+                    if payload.get("duration_seconds") is not None else None
+                ),
+                confidence=payload.get("confidence"),
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise WhisperServiceError("Whisper service returned an invalid response") from exc
 
 
 class DeepgramTranscriptionProvider:
@@ -377,6 +545,11 @@ def _provider(name: str) -> TranscriptionProvider:
         return OpenAITranscriptionProvider()
     if name == "deepgram":
         return DeepgramTranscriptionProvider()
+    if name in {"local_whisper", "faster_whisper", "whisper"}:
+        return LocalWhisperTranscriptionProvider()
+    if name in {"whisper_api", "remote_whisper"}:
+        return RemoteWhisperTranscriptionProvider()
+    raise ValueError("TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', or 'deepgram'.")
     if name == "local_whisper":
         return LocalWhisperTranscriptionProvider()
 

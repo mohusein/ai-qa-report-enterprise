@@ -156,7 +156,7 @@ class SFTPRecordingConnector:
                     os.replace(temporary, destination)
                     checksum = sha256_file(destination)
                     update_ingestion_status(
-                        conn, row["ingestion_id"], "downloaded",
+                        conn, row["ingestion_id"], "queued",
                         checksum=checksum, local_path=str(destination),
                     )
                     stats["downloaded"] += 1
