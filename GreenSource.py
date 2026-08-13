@@ -77,10 +77,10 @@ class GreenSource(RGBY_sources):
         return None
 
     def get_recording(self, call: dict) -> dict:
-       return {
-           "filename": call.get("location"),
-           "call_date": call.get("call_date"),
-       }
+        return {
+            "filename": call.get("location"),
+            "call_date": call.get("call_date"),
+        }
 
     def download(self, recording) -> str:
         """Download a recording from the Green Linux server."""
