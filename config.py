@@ -19,10 +19,10 @@ DEEPGRAM_KEY_FILE = BASE_DIR / "deepgram_key.txt"
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "")
 
 # --- Speech-to-text provider ---
-# `whisper-1` is the requested default. The same provider also supports the
-# newer OpenAI transcription models without changing the worker contract.
+# GPT-4o transcription is the default; deployments can override it with an
+# environment variable without changing the worker contract.
 TRANSCRIPTION_PROVIDER = os.getenv("TRANSCRIPTION_PROVIDER", "openai").strip().lower()
-TRANSCRIPTION_MODEL = os.getenv("TRANSCRIPTION_MODEL", "whisper-1").strip()
+TRANSCRIPTION_MODEL = os.getenv("TRANSCRIPTION_MODEL", "gpt-4o-transcribe").strip()
 TRANSCRIPTION_FALLBACK_PROVIDER = os.getenv(
     "TRANSCRIPTION_FALLBACK_PROVIDER", "deepgram"
 ).strip().lower()
@@ -35,6 +35,15 @@ TRANSCRIPTION_PROMPT = os.getenv(
     "America's Resource Center, US Home Advisors, Magnolia Bank, VA, FHA, "
     "Conventional, debt relief, equity disbursement, federal tax debt",
 ).strip()
+LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small.en").strip()
+LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "cpu").strip().lower()
+LOCAL_WHISPER_COMPUTE_TYPE = os.getenv("LOCAL_WHISPER_COMPUTE_TYPE", "int8").strip()
+LOCAL_WHISPER_CPU_THREADS = max(0, int(os.getenv("LOCAL_WHISPER_CPU_THREADS", "4")))
+LOCAL_WHISPER_MODEL_DIR = os.getenv("LOCAL_WHISPER_MODEL_DIR", "/models/faster-whisper")
+WHISPER_API_URL = os.getenv("WHISPER_API_URL", "").rstrip("/")
+WHISPER_API_KEY = os.getenv("WHISPER_API_KEY", "")
+WHISPER_TIMEOUT = max(5.0, float(os.getenv("WHISPER_TIMEOUT", "1800")))
+WHISPER_RETRY_SECONDS = max(5, int(os.getenv("WHISPER_RETRY_SECONDS", "60")))
 
 QA_PROVIDER = os.getenv("QA_PROVIDER", "ollama").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -42,7 +51,11 @@ OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 QA_MODEL = os.getenv(
     "QA_MODEL", "gpt-5.4-mini" if QA_PROVIDER == "openai" else "llama3.2"
 )
-QA_MAX_TRANSCRIPT_CHARS = int(os.getenv("QA_MAX_TRANSCRIPT_CHARS", "60000"))
+_DEFAULT_QA_MAX_TRANSCRIPT_CHARS = "160000" if QA_PROVIDER == "openai" else "60000"
+QA_MAX_TRANSCRIPT_CHARS = max(
+    10000,
+    min(200000, int(os.getenv("QA_MAX_TRANSCRIPT_CHARS", _DEFAULT_QA_MAX_TRANSCRIPT_CHARS))),
+)
 ENABLE_NON_IDR_SCRIPT_CLASSIFICATION = os.getenv(
     "ENABLE_NON_IDR_SCRIPT_CLASSIFICATION", "false"
 ).strip().lower() in {"1", "true", "yes", "on"}
@@ -167,6 +180,9 @@ INGESTION_WORKER_BATCH_SIZE = int(os.getenv("INGESTION_WORKER_BATCH_SIZE", "10")
 INGESTION_WORKER_MAX_ATTEMPTS = int(os.getenv("INGESTION_WORKER_MAX_ATTEMPTS", "3"))
 INGESTION_WORKER_STALE_MINUTES = int(os.getenv("INGESTION_WORKER_STALE_MINUTES", "30"))
 INGESTION_WORKER_POLL_SECONDS = int(os.getenv("INGESTION_WORKER_POLL_SECONDS", "5"))
+INGESTION_WORKER_CONCURRENCY = max(
+    1, int(os.getenv("INGESTION_WORKER_CONCURRENCY", "3"))
+)
 CALL_GROUP_GAP_MINUTES = max(0, int(os.getenv("CALL_GROUP_GAP_MINUTES", "5")))
 CALL_GROUP_QUIET_MINUTES = max(0, int(os.getenv("CALL_GROUP_QUIET_MINUTES", "5")))
 LOCAL_AUDIO_RETENTION_DAYS = int(os.getenv("LOCAL_AUDIO_RETENTION_DAYS", "7"))

@@ -8,9 +8,9 @@ if __name__ == "__main__":
     try:
         cursor = conn.execute(
             """UPDATE IngestedRecordings
-               SET status='downloaded', processing_attempts=0, last_error=NULL,
+               SET status='queued', processing_attempts=0, last_error=NULL,
                    updated_at=?
-               WHERE status='process_failed'""",
+               WHERE status IN ('failed','process_failed')""",
             (utc_now(),),
         )
         conn.commit()

@@ -88,14 +88,19 @@ def assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
             break
 
     now = utc_now()
-    quiet_until = (
-        datetime.now(timezone.utc) + timedelta(minutes=CALL_GROUP_QUIET_MINUTES)
-    ).isoformat()
     expected = metadata.get("total_segments")
     try:
         expected = int(expected) if expected else None
     except (TypeError, ValueError):
         expected = None
+    # Browser uploads are complete, known inputs. A standalone upload can be
+    # graded immediately, while an explicitly segmented upload becomes ready
+    # as soon as its expected member count is present. Discovery sources retain
+    # the quiet window because another call leg may still arrive later.
+    quiet_minutes = 0 if source == "dashboard_upload" else CALL_GROUP_QUIET_MINUTES
+    quiet_until = (
+        datetime.now(timezone.utc) + timedelta(minutes=quiet_minutes)
+    ).isoformat()
 
 
     segment_number = metadata.get("segment_number")
@@ -186,6 +191,7 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
     provider = getattr(transcription_result, "provider", None)
     model = getattr(transcription_result, "model", None)
     language = getattr(transcription_result, "language", None)
+    confidence = getattr(transcription_result, "confidence", None)
     fallback_used = bool(getattr(transcription_result, "fallback_used", False))
     segments = (
         transcription_result.segments_as_dicts()
@@ -196,12 +202,62 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
            transcription_status='completed', transcribed_at=?,
            transcription_provider=?, transcription_model=?,
            transcription_segments_json=?, transcription_language=?,
-           transcription_fallback_used=?, updated_at=?
+           transcription_fallback_used=?, transcription_confidence=?, updated_at=?
            WHERE ingestion_id=?""",
         (transcript, utc_now(), provider, model, json.dumps(segments), language,
-         int(fallback_used), utc_now(), ingestion_id),
+         int(fallback_used), confidence, utc_now(), ingestion_id),
     )
     conn.commit()
+
+
+def _clock(seconds) -> str:
+    try:
+        total = max(0, round(float(seconds or 0)))
+    except (TypeError, ValueError):
+        total = 0
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def _timestamped_transcript(row, offset_seconds: float) -> tuple[str, float]:
+    """Render stored Whisper segments in readable 30-second evidence windows."""
+    try:
+        segments = json.loads(row["transcription_segments_json"] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        segments = []
+    usable = [item for item in segments if isinstance(item, dict) and str(item.get("text") or "").strip()]
+    if not usable:
+        return row["transcription_text"] or "", 0
+
+    lines, words = [], []
+    window_start = None
+    active_speaker = None
+    maximum_end = 0.0
+
+    def flush():
+        if words:
+            speaker = f"Speaker {active_speaker}: " if active_speaker else ""
+            lines.append(f"[{_clock(offset_seconds + (window_start or 0))}] {speaker}{' '.join(words)}")
+
+    for item in usable:
+        try:
+            start = max(0.0, float(item.get("start") or 0))
+            end = max(start, float(item.get("end") or start))
+        except (TypeError, ValueError):
+            start, end = 0.0, 0.0
+        maximum_end = max(maximum_end, end)
+        speaker = str(item.get("speaker") or "UNKNOWN").strip()
+        if words and (speaker != active_speaker or start - (window_start or 0) >= 30):
+            flush()
+            words = []
+            window_start = None
+        if window_start is None:
+            window_start = start
+            active_speaker = speaker
+        words.append(str(item["text"]).strip())
+    flush()
+    return "\n".join(lines), maximum_end
 
 
 def claim_ready_groups(conn, limit: int) -> list:
@@ -272,27 +328,47 @@ def claim_ready_groups(conn, limit: int) -> list:
     return rows
 
 
+def recover_stale_grading(conn, stale_minutes: int) -> int:
+    """Return grading leases abandoned by an interrupted worker to retry state."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+    cursor = conn.execute(
+        """UPDATE CallGroups SET group_status='grade_failed',
+           last_error='Grading lease expired; returned to queue', updated_at=?
+           WHERE group_status='grading' AND updated_at < ?""",
+        (utc_now(), cutoff),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
 def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict]:
     rows = conn.execute(
         """SELECT r.*, m.segment_order FROM CallGroupRecordings m
            JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id
            WHERE m.call_group_id=?
-           ORDER BY CASE WHEN r.call_started_at IS NULL THEN 1 ELSE 0 END,
+           ORDER BY CASE WHEN r.segment_number IS NULL THEN 1 ELSE 0 END,
+                    r.segment_number,
+                    CASE WHEN r.call_started_at IS NULL THEN 1 ELSE 0 END,
                     r.call_started_at, r.ingestion_id""",
         (call_group_id,),
     ).fetchall()
     sections = []
+    recording_offset = 0.0
     for index, row in enumerate(rows, 1):
         recording_id = row["record_id"] or row["ingestion_id"]
+        segment_number = row["segment_number"] or index
+        rendered, segment_duration = _timestamped_transcript(row, recording_offset)
         sections.append(
-            f"--- Segment {index} | recording_id={recording_id} | "
+            f"--- Segment {segment_number} | recording_id={recording_id} | "
+            f"agent={row['agent_username'] or 'unknown'} | "
             f"started={row['call_started_at'] or 'unknown'} ---\n"
-            f"{row['transcription_text'] or ''}"
+            f"{rendered}"
         )
         conn.execute(
             "UPDATE CallGroupRecordings SET segment_order=? WHERE ingestion_id=?",
             (index, row["ingestion_id"]),
         )
+        recording_offset += segment_duration
     def row_duration(row) -> int:
         started = parse_timestamp(row["call_started_at"])
         ended = parse_timestamp(row["call_ended_at"])
@@ -311,6 +387,20 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
             return {}
 
     final_segment_metadata = row_metadata(rows[-1]) if rows else {}
+    agent_usernames = list(dict.fromkeys(
+        str(row["agent_username"]).strip()
+        for row in rows if row["agent_username"]
+    ))
+    transfer_destinations = list(dict.fromkeys(
+        str(value).strip() for row in rows
+        for value in (row_metadata(row).get("transfer_ext"),)
+        if value not in (None, "")
+    ))
+    transfer_received = any(bool(row_metadata(row).get("transfer_received")) for row in rows)
+    is_transfer = len(rows) > 1 or len(agent_usernames) > 1 or bool(transfer_destinations) or transfer_received
+    # A platform-confirmed inbound transfer is still a normal customer/IDR
+    # conversation. It is not automatically a two-agent handoff.
+    two_agent_conversation = len(rows) > 1 or len(agent_usernames) > 1
     metadata = {
         "call_group_id": call_group_id,
         "uuid": call_group_id,
@@ -319,11 +409,42 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "call_date": next(((r["call_started_at"] or "")[:10] for r in rows if r["call_started_at"]), None),
         "duration": sum(row_duration(row) for row in rows),
         "recording_ids": [r["record_id"] or str(r["ingestion_id"]) for r in rows],
+        "recording_segment_count": len(rows),
+        "agent_usernames": agent_usernames,
+        "is_transfer": is_transfer,
+        "two_agent_conversation": two_agent_conversation,
+        "transfer_context": (
+            "This is a transferred call. Two agents may speak to each other during "
+            "the handoff; do not treat agent-to-agent statements as customer answers."
+            if two_agent_conversation else (
+                "Ytel confirmed that the IDR agent received this inbound transfer."
+                if transfer_received else None
+            )
+        ),
+        "transfer_ext": (
+            transfer_destinations[-1] if transfer_destinations else
+            ("Transferred call; two agents speaking during handoff" if is_transfer else None)
+        ),
         "source_program": next(
             (row_metadata(row).get("source_program") for row in rows
              if row_metadata(row).get("source_program")), None,
         ),
+        "call_direction": final_segment_metadata.get("call_direction"),
+        "inbound_call": bool(final_segment_metadata.get("inbound_call")),
+        "inbound_answered": bool(final_segment_metadata.get("inbound_answered")),
+        "transfer_received": transfer_received,
+        "transfer_evidence": final_segment_metadata.get("transfer_evidence"),
     }
+    for key in (
+        "database_program", "program", "campaign", "campaign_id", "list_id",
+        "script_name", "recording_source", "filename_loan_hint", "loan_hint_reliable",
+    ):
+        value = next(
+            (row_metadata(row).get(key) for row in rows
+             if row_metadata(row).get(key) not in (None, "")), None,
+        )
+        if value not in (None, ""):
+            metadata[key] = value
     for key in (
         "hangup_disposition", "hangup_cause", "termination_reason",
         "call_status", "disconnected_by", "hangup_party", "hangup_source",
@@ -346,5 +467,12 @@ def finish_group(conn, call_group_id: str, error: str | None = None) -> None:
     conn.execute(
         "UPDATE CallGroups SET group_status=?, last_error=?, updated_at=? WHERE call_group_id=?",
         ("grade_failed" if error else "completed", error, utc_now(), call_group_id),
+    )
+    conn.execute(
+        """UPDATE IngestedRecordings SET status=?, last_error=?, updated_at=?
+           WHERE ingestion_id IN (
+               SELECT ingestion_id FROM CallGroupRecordings WHERE call_group_id=?
+           )""",
+        ("failed" if error else "completed", error, utc_now(), call_group_id),
     )
     conn.commit()

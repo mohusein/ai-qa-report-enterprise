@@ -302,7 +302,7 @@ class VicidialRecordingConnector:
                     update_ingestion_status(
                         qa_conn,
                         row["ingestion_id"],
-                        "downloaded",
+                        "queued",
                         checksum=_sha256(destination),
                         local_path=str(destination),
                     )

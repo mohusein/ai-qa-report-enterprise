@@ -3,10 +3,64 @@ import re
 
 from config import (
     DEEPGRAM_KEY_FILE, LOCAL_AI_BASE_URL, OPENAI_API_KEY, OPENAI_BASE_URL,
-    QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER, load_key,
+    QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER, YTEL_IDR_AGENTS, load_key,
 )
 from rubric import PROMPT_VERSION, evidence_is_verifiable, rubric_prompt, score_criteria, _normalize
-from transcription import transcribe_audio as run_transcription
+
+
+INBOUND_TRANSFER_EXEMPT_CRITERIA = {
+    "recording_disclosure",
+    "client_verification",
+}
+
+
+def transcript_confirms_inbound_transfer(result: object, transcript: str) -> tuple[bool, str]:
+    """Accept transcript recognition only with an exact, verifiable quote."""
+    if not isinstance(result, dict) or not bool(result.get("inbound_transfer_received")):
+        return False, ""
+    evidence = str(result.get("inbound_transfer_evidence") or "").strip()
+    if not evidence_is_verifiable(evidence, transcript):
+        return False, ""
+    return True, evidence
+
+
+def apply_inbound_transfer_exemptions(raw_results: object, metadata: dict) -> object:
+    """Make IDR inbound-transfer exemptions deterministic, not model-dependent."""
+    is_inbound_transfer = bool(metadata.get("recognized_inbound_transfer")) or (
+        bool(metadata.get("transfer_received")) and (
+            bool(metadata.get("inbound_call"))
+            or str(metadata.get("call_direction") or "").strip().lower() == "inbound"
+        )
+    )
+    if (
+        not is_inbound_transfer
+        or not bool(metadata.get("is_idr_agent"))
+        or not isinstance(raw_results, list)
+    ):
+        return raw_results
+
+    reason = (
+        "Not required: the IDR agent received a confirmed inbound transfer, "
+        "so customer-name verification and recording disclosure are exempt."
+    )
+    normalized = []
+    seen = set()
+    for raw_item in raw_results:
+        item = dict(raw_item) if isinstance(raw_item, dict) else {}
+        key = str(item.get("key") or "").strip()
+        if key in INBOUND_TRANSFER_EXEMPT_CRITERIA:
+            item.update(status="not_applicable", evidence="", rationale=reason)
+            seen.add(key)
+        normalized.append(item)
+    for key in INBOUND_TRANSFER_EXEMPT_CRITERIA - seen:
+        normalized.append({
+            "key": key,
+            "status": "not_applicable",
+            "evidence": "",
+            "rationale": reason,
+        })
+    return normalized
+from transcription import TranscriptSegment, TranscriptionResult, transcribe_audio as run_transcription
 from pathlib import Path
 from ingestion.Audio_Chunker import Audio_Chunker
 
@@ -27,6 +81,68 @@ ICONIC_CALIBRATION_AGENTS = {
     "kevin morgan", "jose alvarez", "ronnie camacho", "ray mendoza",
     "maribel gomez", "vivian lira",
 }
+
+
+def verified_idr_agent(metadata: dict, result: object, transcript: str) -> bool:
+    """Identify an IDR agent from trusted routing data or verified identity evidence."""
+    metadata = metadata or {}
+    if str(metadata.get("source_program") or "").strip().casefold() == "idr":
+        return True
+    username = str(metadata.get("agent_username") or "").strip().casefold()
+    if username and username in YTEL_IDR_AGENTS:
+        return True
+    if not isinstance(result, dict):
+        return False
+    name = _normalized_person_name(str(result.get("agent_name") or ""))
+    if name in ICONIC_CALIBRATION_AGENTS:
+        return True
+    company_evidence = str(result.get("agent_company_evidence") or "").strip()
+    return bool(
+        evidence_is_verifiable(company_evidence, transcript)
+        and re.search(r"\biconic\s+debt\s+relief\b", company_evidence, re.IGNORECASE)
+    )
+
+
+def combine_transcription_results(results: list[TranscriptionResult]) -> TranscriptionResult:
+    """Combine chunk results without discarding provider/model audit metadata."""
+    if not results:
+        raise ValueError("At least one transcription result is required")
+
+    combined_segments = []
+    elapsed = 0.0
+    for result in results:
+        for segment in result.segments:
+            combined_segments.append(TranscriptSegment(
+                speaker=segment.speaker,
+                text=segment.text,
+                start=None if segment.start is None else segment.start + elapsed,
+                end=None if segment.end is None else segment.end + elapsed,
+                confidence=segment.confidence,
+                avg_logprob=segment.avg_logprob,
+                no_speech_probability=segment.no_speech_probability,
+            ))
+        if result.duration_seconds is not None:
+            elapsed += result.duration_seconds
+        elif result.segments:
+            elapsed += max((segment.end or 0) for segment in result.segments)
+
+    providers = list(dict.fromkeys(result.provider for result in results if result.provider))
+    models = list(dict.fromkeys(result.model for result in results if result.model))
+    durations = [result.duration_seconds for result in results if result.duration_seconds is not None]
+    return TranscriptionResult(
+        text="\n\n".join(result.text.strip() for result in results if result.text and result.text.strip()),
+        provider=" + ".join(providers) or "unknown",
+        model=" + ".join(models) or "unknown",
+        segments=combined_segments,
+        language=next((result.language for result in results if result.language), None),
+        duration_seconds=sum(durations) if durations else None,
+        fallback_used=any(result.fallback_used for result in results),
+        confidence=(
+            sum(result.confidence for result in results if result.confidence is not None)
+            / len([result for result in results if result.confidence is not None])
+            if any(result.confidence is not None for result in results) else None
+        ),
+    )
 
 
 def _normalized_person_name(value: str | None) -> str:
@@ -77,18 +193,56 @@ def calibration_eligibility(
     )
 
 
+def completed_transfer_evidence(transcript: str) -> str:
+    """Return exact evidence for an already-connected agent handoff."""
+    patterns = (
+        r"\b(?:hey,?\s*)?i(?:'ve| have)? got a client for you\b[^.!?\n]{0,160}",
+        r"\bi(?:'ve| have) got [^.!?\n]{1,100} on the line for you\b[^.!?\n]{0,100}",
+        # Common warm-transfer handoff: the first agent introduces the client
+        # directly to the newly connected specialist. "Here" is often emitted
+        # instead of "for you" by transcription models.
+        r"\b(?:hi|hey),?\s+(?:specialist|advisor|agent)\b[^.!?\n]{0,80}\bi(?:'ve| have)? got [^.!?\n]{1,100} on the line(?: here| for you)?\b[^.!?\n]{0,160}",
+        r"\blet me introduce you to (?:him|her|the client|the customer)\b[^.!?\n]{0,100}",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, transcript or "", re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
+def announced_transfer_evidence(transcript: str) -> str:
+    """Return exact evidence that the agent told the customer about a transfer."""
+    patterns = (
+        r"\b(?:i(?:'m| am)|we(?:'re| are)) (?:going to )?transfer(?:ring)? you\b[^.!?\n]{0,160}",
+        r"\b(?:my|the) next (?:step|process) is to bring (?:a|the) (?:specialist|advisor|agent) (?:on|onto the line)\b[^.!?\n]{0,160}",
+        r"\bi(?:'ll| will|'m going to| am going to) (?:get|bring|connect) (?:a|the|you with) (?:specialist|advisor|agent) (?:on|onto the line)?\b[^.!?\n]{0,160}",
+        r"\bi(?:'ll| will|'m going to| am going to) connect you (?:to|with) [^.!?\n]{1,100}",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, transcript or "", re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
 def standard_transfer_scoring(
     rubric_scoring: dict,
     transfer_completed: bool,
     transfer_evidence: str,
     transcript: str,
 ) -> dict:
-    """Build the equal-weight three-item grade used for non-Iconic calls."""
+    """Build the equal-weight transfer/program grade used for non-Iconic calls."""
     source = {item["key"]: item for item in rubric_scoring["criteria"]}
     results = []
     transfer_verified = (
         transfer_completed and evidence_is_verifiable(transfer_evidence, transcript)
     )
+    if not transfer_verified:
+        deterministic_evidence = completed_transfer_evidence(transcript)
+        if deterministic_evidence:
+            transfer_evidence = deterministic_evidence
+            transfer_verified = True
     results.append({
         "key": "transfer_completed",
         "name": "Successful transfer",
@@ -105,10 +259,7 @@ def standard_transfer_scoring(
         ),
         "critical": False,
     })
-    for key, name in (
-        ("program_overview", "Program explanation"),
-        ("empathy", "Agent empathy"),
-    ):
+    for key, name in (("program_overview", "Program explanation"),):
         item = dict(source.get(key) or {})
         passed = item.get("status") == "pass" and item.get("evidence_verified")
         item.update({
@@ -124,11 +275,11 @@ def standard_transfer_scoring(
     earned = sum(item["points_earned"] for item in results)
     return {
         "criteria": results,
-        "score": round(earned / 3 * 100),
+        "score": round(earned / 2 * 100),
         "points_earned": earned,
-        "points_available": 3,
+        "points_available": 2,
         "critical_failure": False,
-        "rubric_version": "2026.1-standard-transfer-program-empathy",
+        "rubric_version": "2026.2-standard-transfer-program",
     }
 
 CATEGORY_BY_LOAN_TYPE = {
@@ -435,24 +586,17 @@ class QAEngine:
         if not chunks:
             raise RuntimeError(f"No audio chunks were created for {audio_path}")
 
-        transcripts = []
-        durations = []
+        results = []
 
         for chunk in chunks:
             result = run_transcription(str(chunk))
-            transcripts.append(result.text)
+            results.append(result)
 
-            if result.duration_seconds is not None:
-                durations.append(result.duration_seconds)
+        combined_result = combine_transcription_results(results)
+        self.last_transcription_result = combined_result
+        self.last_audio_duration_seconds = combined_result.duration_seconds
 
-        combined_text = "\n\n".join(
-            text.strip() for text in transcripts if text and text.strip()
-        )
-
-        self.last_transcription_result = None
-        self.last_audio_duration_seconds = sum(durations) if durations else None
-
-        return combined_text
+        return combined_result.text
 
 
 
@@ -584,6 +728,8 @@ Return ONLY a JSON object:
           - Agent username from filename, if any: {metadata.get('agent_username')}
           - Loan hint from filename/dialer, if any: {metadata.get('loan_hint')}
           - Rule-based loan hint: {rule_loan.get('loan_type')} with evidence: {rule_loan.get('evidence')}
+          - Inbound call: {bool(metadata.get('inbound_call'))}
+          - Confirmed inbound transfer received by IDR: {bool(metadata.get('transfer_received'))}
 
         <untrusted_transcript>
         {transcript[:QA_MAX_TRANSCRIPT_CHARS]}
@@ -606,6 +752,13 @@ Return ONLY a JSON object:
            Determine whether a transfer was actually completed. Include an
            exact transcript quote proving the completed transfer; intent or a
            proposed transfer alone is not enough.
+           Separately determine whether this recording STARTED as an inbound
+           transfer received by the IDR agent from another agent, queue, or
+           department. Do not confuse that with the IDR agent transferring the
+           customer somewhere else later. Set inbound_transfer_received true
+           only when the transcript contains direct handoff/transfer context,
+           and return the exact quote proving it. Otherwise return false and
+           an empty evidence string.
         3. Identify the AGENT name carefully. Do not invent one.
          - The agent is the person conducting the sales/QA call, NOT the client.
          - Do not use a client's name as the agent name.
@@ -640,6 +793,11 @@ Return ONLY a JSON object:
             Never invent evidence or paraphrase a transcript quote as evidence.
             If you believe a criterion was satisfied, but cannot identify an exact supporting quote, mark it "fail" rather than "pass".
             Python calculates the final score. Do not calculate or invent points in the model response.
+            ONLY for a confirmed inbound transfer received by an IDR agent, mark
+            recording_disclosure and client_verification as "not_applicable".
+            The IDR agent does not need to repeat the recording disclosure or
+            verify the customer's first and last name on that transferred call.
+            Do not apply these exemptions to any non-IDR agent.
         5. Provide a brief summary and specific areas of improvement.
         6. Build an evidence-backed client profile:
            - Identify the client's full name only when the client states or
@@ -679,6 +837,8 @@ Return ONLY a JSON object:
           - "agent_company_evidence": exact transcript quote or empty string
           - "transfer_completed": boolean
           - "transfer_evidence": exact transcript quote or empty string
+          - "inbound_transfer_received": boolean
+          - "inbound_transfer_evidence": exact transcript quote or empty string
           - "category": one of: referral, cold call, follow up, no evaluation
           - "summary": string
           - "areas_of_improvement": string
@@ -767,7 +927,18 @@ Return ONLY a JSON object:
             if loan_type == "Unknown" or rule_loan["confidence"] >= 75:
                 loan_type = rule_loan["loan_type"]
 
-        scoring = score_criteria(result.get("criteria"), transcript)
+        transcript_recognized_inbound_transfer, inbound_transfer_evidence = (
+            transcript_confirms_inbound_transfer(result, transcript)
+        )
+        scoring_metadata = dict(metadata)
+        idr_agent_verified = verified_idr_agent(metadata, result, transcript)
+        scoring_metadata["is_idr_agent"] = idr_agent_verified
+        if transcript_recognized_inbound_transfer:
+            scoring_metadata["recognized_inbound_transfer"] = True
+        criteria_results = apply_inbound_transfer_exemptions(
+            result.get("criteria"), scoring_metadata
+        )
+        scoring = score_criteria(criteria_results, transcript)
         score = scoring["score"]
 
         reasoning = result.get("reasoning", "")
@@ -860,6 +1031,16 @@ Return ONLY a JSON object:
             "detected_issue": result.get("detected_issue", "None"),
             "conversion_status": conversion_status,
             "conversion_evidence": conversion_evidence,
+            "inbound_transfer_received": (
+                transcript_recognized_inbound_transfer
+                or bool(metadata.get("transfer_received"))
+            ),
+            "inbound_transfer_evidence": (
+                inbound_transfer_evidence
+                if transcript_recognized_inbound_transfer
+                else str(metadata.get("transfer_evidence") or "")
+            ),
+            "idr_agent_verified": idr_agent_verified,
             "loan_type_confidence": rule_loan.get("confidence", 0),
             "loan_type_evidence": rule_loan.get("evidence", ""),
             "criteria": scoring["criteria"],

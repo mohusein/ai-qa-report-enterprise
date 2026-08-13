@@ -34,6 +34,33 @@ def test_confirmed_customer_hangup_is_not_gradable():
     )
 
 
+def test_customer_hangup_after_minimum_steps_is_still_not_gradable():
+    original = scoring(5, 100)
+    outcome = determine_non_idr_outcome(
+        "DEBT", "Agent: We covered every question.\nCustomer: Goodbye.", {},
+        call_end("CUSTOMER_HANGUP"), original,
+    )
+    updated = apply_outcome_reachability(original, outcome)
+    assert outcome["qa_outcome"] == "NOT_GRADABLE"
+    assert outcome["non_gradable_reason"] == "CUSTOMER_HANGUP"
+    assert outcome["gradable"] is False
+    assert updated["score"] is None
+    assert updated["points_earned"] is None
+    assert updated["points_available"] is None
+
+
+def test_two_agent_transfer_is_not_gradable_regardless_of_score():
+    original = scoring(5, 100)
+    outcome = determine_non_idr_outcome(
+        "VA", "Agent: Sending you the call.\nAgent: I have it.",
+        {"two_agent_conversation": True}, call_end(), original,
+    )
+    updated = apply_outcome_reachability(original, outcome)
+    assert outcome["qa_outcome"] == "NOT_GRADABLE"
+    assert outcome["non_gradable_reason"] == "TWO_AGENT_CONVERSATION"
+    assert updated["score"] is None
+
+
 def test_short_unknown_termination_needs_review():
     result = determine_non_idr_outcome(
         "VA", "Agent: Hello\nCustomer: Yes", {},

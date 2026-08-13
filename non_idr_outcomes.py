@@ -11,7 +11,7 @@ NON_GRADABLE_REASONS = {
     "CUSTOMER_HANGUP", "EARLY_TERMINATION", "TECHNICAL_DISCONNECTION",
     "NO_CUSTOMER_CONNECTION", "VOICEMAIL_OR_ANSWERING_MACHINE", "WRONG_NUMBER",
     "LANGUAGE_BARRIER", "UNUSABLE_AUDIO", "INSUFFICIENT_CONVERSATION",
-    "DUPLICATE_RECORDING", "UNKNOWN_TERMINATION",
+    "DUPLICATE_RECORDING", "TWO_AGENT_CONVERSATION", "UNKNOWN_TERMINATION",
 }
 
 
@@ -78,7 +78,10 @@ def determine_non_idr_outcome(program: str, transcript: str, metadata: dict,
     duplicate = metadata.get("duplicate_recording") is True
     technical = call_end.get("call_end_reason") == "DISCONNECTED"
 
-    if duplicate:
+    if metadata.get("two_agent_conversation") is True:
+        reason, confidence = "TWO_AGENT_CONVERSATION", 0.99
+        evidence.append("intake metadata identifies a transferred two-agent conversation")
+    elif duplicate:
         reason, confidence = "DUPLICATE_RECORDING", 0.99
         evidence.append("recording metadata marks this item as a duplicate")
     elif voicemail:
@@ -109,10 +112,10 @@ def determine_non_idr_outcome(program: str, transcript: str, metadata: dict,
         outcome = "NOT_GRADABLE"
     elif program not in MINIMUM_GRADABLE_SCRIPT_STEPS:
         outcome, reason = "NEEDS_REVIEW", "UNKNOWN_TERMINATION"
-    elif reached_minimum:
-        outcome = "PASS" if int(scoring.get("score") or 0) >= 80 else "FAIL"
     elif confirmed_customer_hangup:
         outcome, reason = "NOT_GRADABLE", "CUSTOMER_HANGUP"
+    elif reached_minimum:
+        outcome = "PASS" if int(scoring.get("score") or 0) >= 80 else "FAIL"
     elif completed_call and meaningful_engagement:
         # A completed, substantive conversation gave the agent a reasonable
         # opportunity even when few script requirements were satisfied.
