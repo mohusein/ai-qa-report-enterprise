@@ -144,7 +144,7 @@ class HTTPArchiveConnector:
                         update_ingestion_status(
                             conn,
                             row["ingestion_id"],
-                            "downloaded",
+                            "queued",
                             checksum=sha256_file(destination),
                             local_path=str(destination),
                         )

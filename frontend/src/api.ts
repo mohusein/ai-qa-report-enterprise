@@ -48,6 +48,7 @@ export async function uploadRecording(
   metadata: UploadMetadata,
   onProgress: (percent: number) => void,
 ): Promise<UploadResponse> {
+  const params = new URLSearchParams({ filename: file.name });
   const params = new URLSearchParams();
 
 // get the metadata from the phone call
@@ -56,6 +57,36 @@ export async function uploadRecording(
   if (metadata.duration) params.set("duration", metadata.duration);
   if (metadata.hangup) params.set("hangup", metadata.hangup);
   if (metadata.transferExt) params.set("transfer_ext", metadata.transferExt);
+  if (metadata.interactionId) params.set("interaction_id", metadata.interactionId);
+  if (metadata.segmentNumber) params.set("segment_number", String(metadata.segmentNumber));
+  if (metadata.totalSegments) params.set("total_segments", String(metadata.totalSegments));
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `${API_BASE}/api/v1/recordings/upload?${params}`);
+    request.withCredentials = true;
+    request.timeout = 10 * 60 * 1000;
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.upload.onprogress = event => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(99, Math.round(event.loaded / event.total * 100)));
+      }
+    };
+    request.onload = () => {
+      let payload: { detail?: string; status?: string; ingestion_id?: number; filename?: string; size?: number } = {};
+      try { payload = JSON.parse(request.responseText || "{}"); } catch { /* handled below */ }
+      if (request.status < 200 || request.status >= 300) {
+        reject(new ApiError(request.status, payload.detail || "Upload failed"));
+        return;
+      }
+      onProgress(100);
+      resolve(payload as { status: string; ingestion_id: number; filename: string; size: number });
+    };
+    request.onerror = () => reject(new Error("Upload failed. Check the network connection and try again."));
+    request.ontimeout = () => reject(new Error("Upload timed out. Check the network connection and try again."));
+    request.onabort = () => reject(new Error("Upload was canceled."));
+    onProgress(0);
+    request.send(file);
+  });
 
   const formData = new FormData();
   formData.append("files", file);
@@ -180,6 +211,8 @@ export async function uploadMultipleRecordings(
   // UPLOAD
   const results: UploadResponse[] = [];
 
+  for (let segmentIndex = 0; segmentIndex < totalSegments; segmentIndex++) {
+    const file = files[segmentIndex];
   i = 0;
 
   // pretest the segmented file count
@@ -194,12 +227,15 @@ export async function uploadMultipleRecordings(
       file,
       {
         ...metadata,
+        interactionId:
+          metadata.interactionId || `multipart-${crypto.randomUUID()}`,
+        segmentNumber: segmentIndex + 1,
         segmentNumber: i + 1,
         totalSegments,
       },
       segmentProgress => {
         const overallProgress =
-          ((i * 100) + segmentProgress) / totalSegments;
+          ((segmentIndex * 100) + segmentProgress) / totalSegments;
 
         onProgress(Math.round(overallProgress));
       },

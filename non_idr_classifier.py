@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-PROGRAMS = ("DEBT", "VA", "MAGVA")
+PROGRAMS = ("DEBT", "VA", "MAGNOLIA")
 
 # Company introductions and script-unique questions intentionally outweigh
 # phrases shared by the VA and Magnolia mortgage scripts.
@@ -29,7 +29,7 @@ INDICATORS = {
         (2, r"what type of loan are you in", "loan-type question"),
         (1, r"are you a veteran", "veteran question"),
     ),
-    "MAGVA": (
+    "MAGNOLIA": (
         (8, r"magnolia bank", "Magnolia Bank"),
         (8, r"1[-\s]?833[-\s]?800[-\s]?1440", "unique callback number"),
         (5, r"made\s+6\s+payments?", "made 6 payments"),
@@ -42,23 +42,32 @@ INDICATORS = {
 }
 
 METADATA_PROGRAMS = {
-    "debt": "DEBT", "va": "VA", "magnolia": "MAGVA", "magva": "MAGVA",
+    "debt": "DEBT", "debt relief": "DEBT", "america's resource center": "DEBT",
+    "va": "VA", "us home advisors": "VA", "iconic outsourced 12-1-25": "VA",
+    "magnolia": "MAGNOLIA", "magva": "MAGNOLIA", "magnolia bank": "MAGNOLIA",
+    "ir_mag": "MAGNOLIA", "ir_mag handout 10-22-25": "MAGNOLIA",
 }
 
 
 def _normalized_metadata_program(metadata: dict) -> str | None:
-    for key in ("database_program", "source_program", "primary_program", "program"):
+    for key in (
+        "database_program", "source_program", "primary_program", "program",
+        "campaign", "campaign_id", "list_id", "script_name", "recording_source",
+    ):
         value = str(metadata.get(key) or "").strip().casefold()
         if value in METADATA_PROGRAMS:
             return METADATA_PROGRAMS[value]
+        for label, program in METADATA_PROGRAMS.items():
+            if len(label) >= 4 and label in value:
+                return program
     if metadata.get("loan_hint_reliable") is True:
-        value = str(metadata.get("loan_hint") or "").strip().casefold()
+        value = str(metadata.get("loan_hint") or metadata.get("filename_loan_hint") or "").strip().casefold()
         return METADATA_PROGRAMS.get(value)
     return None
 
 
 def _transition_detected(program: str, transcript: str) -> bool:
-    if program != "MAGVA":
+    if program != "MAGNOLIA":
         return False
     below_600 = bool(re.search(
         r"(?:credit|score).{0,40}(?:below|under|less than)\s*600|"

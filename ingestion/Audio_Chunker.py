@@ -1,26 +1,35 @@
-""""
-  -  Audio chunker -
+"""Split audio into provider-sized chunks with the local FFmpeg executable."""
 
-  purpose:
-  needed to split up the mp3 audio files,
-  since the AI can only accept files over 100 to 500 MB
-
-  """
-
+import os
 from pathlib import Path
+import shutil
 import subprocess
 
 
 class Audio_Chunker:
 
-    #constructor
-    def __init__(self, chunk_minutes=5):   # chunk audio down to 5 minutes
+    def __init__(self, chunk_minutes=5, ffmpeg_path=None):
         self.chunk_minutes = chunk_minutes
 
-        #ffmpeg inside of the project
-        project_root = Path(__file__).resolve().parent.parent
-        self.ffmpeg_path = project_root /"ffmpeg" / "bin" / "ffmpeg.exe"
+        configured = ffmpeg_path or os.getenv("FFMPEG_BINARY")
+        bundled = (
+            Path(__file__).resolve().parent.parent
+            / "ffmpeg"
+            / "bin"
+            / "ffmpeg.exe"
+        )
+        discovered = shutil.which("ffmpeg")
 
+        if configured:
+            self.ffmpeg_path = Path(configured)
+        elif discovered:
+            self.ffmpeg_path = Path(discovered)
+        elif bundled.is_file():
+            self.ffmpeg_path = bundled
+        else:
+            raise FileNotFoundError(
+                "FFmpeg was not found. Install ffmpeg or set FFMPEG_BINARY."
+            )
 
     def chunk_file(self, audio_path, output_dir):
         """
@@ -55,7 +64,7 @@ class Audio_Chunker:
         subprocess.run(
             command,
             check=True,
-            #capture_output=True,
+            capture_output=True,
             text=True,
         )
 
