@@ -24,18 +24,25 @@ def test_two_agent_result_has_no_score_and_is_not_applicable():
 
 def test_reliable_non_idr_metadata_routes_before_generic_engine(monkeypatch):
     class Engine:
+        def extract_agent_name(self, *_):
+            return {"agent_name": "Trogers", "confidence": 35, "evidence": "username fallback"}
         def evaluate_call(self, *_):
             raise AssertionError("generic engine must not run")
     expected = {"program": "MAGNOLIA"}
     monkeypatch.setattr("ingestion.worker.grade_program_call", lambda *_: expected)
-    assert evaluate_routed_call(Engine(), "ambiguous transcript", {
+    metadata = {
         "database_program": "MAGNOLIA",
-    }) is expected
+        "agent_username": "trogers",
+    }
+    assert evaluate_routed_call(Engine(), "ambiguous transcript", metadata) is expected
+    assert metadata["agent_name"] == "Trogers"
 
 
 def test_existing_idr_result_is_preserved(monkeypatch):
     expected = {"loan_type": "IDR", "grading_track": "iconic_calibration"}
     class Engine:
+        def extract_agent_name(self, *_):
+            return {"agent_name": None, "confidence": 0, "evidence": ""}
         def evaluate_call(self, *_):
             return expected
     monkeypatch.setattr(

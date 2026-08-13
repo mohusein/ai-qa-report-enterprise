@@ -7,7 +7,10 @@ import re
 
 from calibration_profiles import PROFILES
 from config import QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER
-from engine import QAEngine, get_openai_client
+from engine import (
+    QAEngine, announced_transfer_evidence, completed_transfer_evidence,
+    get_openai_client,
+)
 from non_idr_classifier import classify_non_idr
 from non_idr_hangup import detect_non_idr_call_end
 from rubric import evidence_is_verifiable
@@ -23,13 +26,25 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
     lower = (transcript or "").casefold()
     if metadata.get("audio_usable") is False or metadata.get("recording_incomplete") is True:
         return "INCOMPLETE_RECORDING"
-    if re.search(r"\b(?:leave (?:a|your) message|after the (?:tone|beep)|mailbox is full|voicemail)\b", lower):
+    # System voicemail prompts occur at the opening. Searching the entire call
+    # misclassifies real calls when an agent later says "leave me a voicemail."
+    opening = lower[:1500]
+    if re.search(r"\b(?:leave (?:a|your) message|after the (?:tone|beep)|mailbox is full)\b", opening):
         return "VOICEMAIL"
     if re.search(r"\b(?:wrong number|you have the wrong|doesn'?t live here)\b", lower):
         return "WRONG_NUMBER"
     if len(re.findall(r"[a-z']+", lower)) < 3 or re.fullmatch(r"\s*\[(?:silence|dead air|no audio)[^]]*]\s*", transcript or "", re.I):
         return "DEAD_AIR"
-    if re.search(r"\b(?:call me back|callback|call back later)\b", lower):
+    # A completed warm transfer outranks incidental callback wording such as
+    # "if the call drops, my callback number is ...".
+    transfer_evidence = (
+        completed_transfer_evidence(transcript)
+        or announced_transfer_evidence(transcript)
+    )
+    transfer_completed = bool(transfer_evidence) or bool(
+        metadata.get("transfer_completed") or metadata.get("is_transfer")
+    )
+    if re.search(r"\b(?:call me back|callback|call back later)\b", lower) and not transfer_completed:
         return "CALLBACK_REQUEST"
     reason = str(call_end.get("call_end_reason") or "").upper()
     party = str(call_end.get("hangup_party") or "").upper()
@@ -82,6 +97,15 @@ Return strict JSON with a criteria array and a short summary."""
 
 
 def grade_program_call(transcript: str, metadata: dict) -> dict:
+    metadata = dict(metadata or {})
+    deterministic_transfer = completed_transfer_evidence(transcript)
+    transfer_announcement = announced_transfer_evidence(transcript)
+    if deterministic_transfer:
+        metadata["transfer_completed"] = True
+        metadata["transfer_evidence"] = deterministic_transfer
+    if transfer_announcement:
+        metadata["transfer_announced"] = True
+        metadata["transfer_announcement_evidence"] = transfer_announcement
     classification = classify_non_idr(transcript, metadata)
     program = classification["primary_program"]
     program = "MAGNOLIA" if program == "MAGVA" else program
@@ -117,6 +141,12 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         if status not in {"pass", "fail", "partial", "not_applicable", "review_required"}:
             status = "review_required"
         evidence = str(item.get("evidence") or "").strip()
+        if criterion.criterion_id in {"DEBT_TRANSFER_CONSENT", "VA_TRANSFER_CONSENT"} and transfer_announcement:
+            status = "pass"
+            evidence = transfer_announcement
+            item["rationale"] = (
+                "The agent clearly informed the customer that the call was being transferred."
+            )
         verified = bool(evidence) and evidence_is_verifiable(evidence, transcript)
         if evidence and not verified:
             status, evidence = "review_required", ""

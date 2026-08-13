@@ -6,7 +6,7 @@ PROFILE = Profile("VA", "Iconic Outsourced 12-1-25", "VA-ICONIC-2025-12-01-v1", 
     critical("VA_CALLBACK_NUMBER", "Callback number", "Agent must provide the required callback number."),
     critical("VA_QUALIFICATION_COMPLETE", "Required qualification questions", "Agent must ask every required qualification question."),
     critical("VA_QUALIFICATION_ACCURACY", "Qualification information accuracy", "Agent must not inflate, change, or invent qualification information."),
-    critical("VA_TRANSFER_CONSENT", "Definite transfer consent", "Agent must obtain a definite yes before transfer."),
+    critical("VA_TRANSFER_CONSENT", "Transfer disclosed or accepted", "Agent must tell the homeowner that the call is being transferred, or obtain a definite yes before transfer."),
     critical("VA_CUSTOM_INTRO", "Required custom introduction", "Agent must deliver the required custom introduction without material changes."),
     critical("VA_SPECIALIST_INTRO", "Homeowner introduced to specialist", "Agent must introduce the homeowner to the specialist."),
     critical("VA_WARM_HANDOFF", "Agent remains through live handoff", "Agent must remain until homeowner and specialist begin speaking."),
@@ -27,4 +27,3 @@ PROFILE = Profile("VA", "Iconic Outsourced 12-1-25", "VA-ICONIC-2025-12-01-v1", 
     coaching("VA_TRANSFER_DISPOSITION", "Incorrect transfer disposition", "Use the correct transfer disposition."),
     coaching("VA_DEVALUING_LANGUAGE", "Devaluing language", "Avoid language such as just information, no obligation, or for the future."),
 ))
-

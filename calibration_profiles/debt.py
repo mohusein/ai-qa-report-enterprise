@@ -10,7 +10,7 @@ PROFILE = Profile("DEBT", "Debt Relief Handout 8.6.26", "DEBT-RELIEF-2026-08-06-
     critical("DEBT_NO_BANKRUPTCY_TRANSFER", "Current bankruptcy disqualifier", "Do not transfer someone currently going through bankruptcy."),
     critical("DEBT_NO_CALLBACK_TRANSFER", "Callback request not transferred", "Do not transfer someone who requested a callback."),
     critical("DEBT_PROGRAM_STATEMENT", "Required program statement", "Deliver the required program statement without material changes."),
-    critical("DEBT_TRANSFER_CONSENT", "Definite transfer consent", "Obtain a definite yes before transfer."),
+    critical("DEBT_TRANSFER_CONSENT", "Transfer disclosed or accepted", "Tell the prospect that the call is being transferred, or obtain a definite yes before transfer."),
     critical("DEBT_TRANSFER_INTRO", "Required prospect introduction", "Introduce the prospect with the required transfer script."),
     critical("DEBT_WARM_HANDOFF", "Agent remains through live handoff", "Remain until prospect and specialist begin speaking."),
     critical("DEBT_PROGRAM_ACCURACY", "Program information is materially accurate", "Do not give materially false program information."),
@@ -26,4 +26,3 @@ PROFILE = Profile("DEBT", "Debt Relief Handout 8.6.26", "DEBT-RELIEF-2026-08-06-
     coaching("DEBT_TRANSFER_DISPOSITION", "Incorrect transfer disposition", "Use the correct transfer disposition."),
     coaching("DEBT_DEVALUING_LANGUAGE", "Devaluing language", "Avoid language that diminishes the program's value."),
 ))
-

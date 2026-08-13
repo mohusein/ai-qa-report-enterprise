@@ -210,6 +210,56 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
     conn.commit()
 
 
+def _clock(seconds) -> str:
+    try:
+        total = max(0, round(float(seconds or 0)))
+    except (TypeError, ValueError):
+        total = 0
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def _timestamped_transcript(row, offset_seconds: float) -> tuple[str, float]:
+    """Render stored Whisper segments in readable 30-second evidence windows."""
+    try:
+        segments = json.loads(row["transcription_segments_json"] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        segments = []
+    usable = [item for item in segments if isinstance(item, dict) and str(item.get("text") or "").strip()]
+    if not usable:
+        return row["transcription_text"] or "", 0
+
+    lines, words = [], []
+    window_start = None
+    active_speaker = None
+    maximum_end = 0.0
+
+    def flush():
+        if words:
+            speaker = f"Speaker {active_speaker}: " if active_speaker else ""
+            lines.append(f"[{_clock(offset_seconds + (window_start or 0))}] {speaker}{' '.join(words)}")
+
+    for item in usable:
+        try:
+            start = max(0.0, float(item.get("start") or 0))
+            end = max(start, float(item.get("end") or start))
+        except (TypeError, ValueError):
+            start, end = 0.0, 0.0
+        maximum_end = max(maximum_end, end)
+        speaker = str(item.get("speaker") or "UNKNOWN").strip()
+        if words and (speaker != active_speaker or start - (window_start or 0) >= 30):
+            flush()
+            words = []
+            window_start = None
+        if window_start is None:
+            window_start = start
+            active_speaker = speaker
+        words.append(str(item["text"]).strip())
+    flush()
+    return "\n".join(lines), maximum_end
+
+
 def claim_ready_groups(conn, limit: int) -> list:
     now = utc_now()
 
@@ -296,23 +346,29 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         """SELECT r.*, m.segment_order FROM CallGroupRecordings m
            JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id
            WHERE m.call_group_id=?
-           ORDER BY CASE WHEN r.call_started_at IS NULL THEN 1 ELSE 0 END,
+           ORDER BY CASE WHEN r.segment_number IS NULL THEN 1 ELSE 0 END,
+                    r.segment_number,
+                    CASE WHEN r.call_started_at IS NULL THEN 1 ELSE 0 END,
                     r.call_started_at, r.ingestion_id""",
         (call_group_id,),
     ).fetchall()
     sections = []
+    recording_offset = 0.0
     for index, row in enumerate(rows, 1):
         recording_id = row["record_id"] or row["ingestion_id"]
+        segment_number = row["segment_number"] or index
+        rendered, segment_duration = _timestamped_transcript(row, recording_offset)
         sections.append(
-            f"--- Segment {index} | recording_id={recording_id} | "
+            f"--- Segment {segment_number} | recording_id={recording_id} | "
             f"agent={row['agent_username'] or 'unknown'} | "
             f"started={row['call_started_at'] or 'unknown'} ---\n"
-            f"{row['transcription_text'] or ''}"
+            f"{rendered}"
         )
         conn.execute(
             "UPDATE CallGroupRecordings SET segment_order=? WHERE ingestion_id=?",
             (index, row["ingestion_id"]),
         )
+        recording_offset += segment_duration
     def row_duration(row) -> int:
         started = parse_timestamp(row["call_started_at"])
         ended = parse_timestamp(row["call_ended_at"])

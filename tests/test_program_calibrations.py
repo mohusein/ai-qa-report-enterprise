@@ -7,6 +7,15 @@ from calibration_profiles import PROFILES
 import program_calibration as calibration
 
 
+def test_incidental_voicemail_wording_late_in_call_is_not_voicemail():
+    transcript = (
+        "Agent: Thanks for calling. "
+        + "We discussed the accounts and completed enrollment. " * 80
+        + "Agent: If I am on another call, leave me a voicemail. Customer: Thank you."
+    )
+    assert calibration.classify_call_type(transcript, {}, {}) == "COMPLETE_CALL"
+
+
 def response_for(profile, *, fail=None, partial=None):
     criteria = []
     for item in profile.criteria:
@@ -89,6 +98,50 @@ def test_non_gradeable_call_types_do_not_invoke_model(monkeypatch, text, call_ty
     assert result["call_type"] == call_type
     assert result["overall_status"] == "NOT_APPLICABLE"
     assert result["score"] is None
+
+
+def test_completed_transfer_outranks_callback_contingency(monkeypatch):
+    install_response(monkeypatch, response_for(PROFILES["DEBT"]))
+    transcript = (
+        "If the call drops, my callback number is 555-0100. "
+        "Hi specialist, I got Christine on the line here. "
+        "Hey Christine, can you hear me? My name is Pete. "
+        "complete connected customer conversation"
+    )
+    result = calibration.grade_program_call(transcript, metadata("DEBT"))
+    assert result["call_type"] == "COMPLETE_CALL"
+    assert result["overall_status"] == "PASS"
+
+
+def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch):
+    monkeypatch.setattr(calibration, "get_openai_client", lambda: pytest.fail("model called"))
+    result = calibration.grade_program_call(
+        "Please call me back later about the debt relief program.", metadata("DEBT")
+    )
+    assert result["call_type"] == "CALLBACK_REQUEST"
+    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["score"] is None
+
+
+@pytest.mark.parametrize("program,criterion_id", [
+    ("DEBT", "DEBT_TRANSFER_CONSENT"),
+    ("VA", "VA_TRANSFER_CONSENT"),
+])
+def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program, criterion_id):
+    response = response_for(PROFILES[program])
+    payload = json.loads(response.choices[0].message.content)
+    item = next(x for x in payload["criteria"] if x["criterion_id"] == criterion_id)
+    item.update(status="review_required", evidence="", rationale="No explicit yes")
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(
+        "My next step is to bring the specialist on to go over your options. "
+        "complete connected customer conversation",
+        metadata(program),
+    )
+    consent = next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)
+    assert consent["status"] == "pass"
+    assert consent["evidence_verified"] is True
 
 
 def test_unresolved_uncertain_answer_requires_review(monkeypatch):
