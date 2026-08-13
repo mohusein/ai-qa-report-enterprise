@@ -113,24 +113,24 @@ HTTP_ARCHIVE_MAX_DOWNLOADS_PER_RUN = int(
 )
 HTTP_ARCHIVE_TIMEOUT_SECONDS = int(os.getenv("HTTP_ARCHIVE_TIMEOUT_SECONDS", "30"))
 
-# --- Ytel CCaaS recording ingestion ---
-ENABLE_YTEL_INGESTION = os.getenv("ENABLE_YTEL_INGESTION", "false").casefold() == "true"
-YTEL_API_BASE_URL = os.getenv("YTEL_API_BASE_URL", "https://api.ytel.com").rstrip("/")
-YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
-YTEL_SOURCE_NAME = os.getenv("YTEL_SOURCE_NAME", "ytel_ccaas_recordings")
-YTEL_IDR_AGENTS = tuple(
-    value.strip().casefold()
-    for value in os.getenv("YTEL_IDR_AGENTS", "").split(",")
-    if value.strip()
-)
-YTEL_LOOKBACK_DAYS = max(1, int(os.getenv("YTEL_LOOKBACK_DAYS", "2")))
-YTEL_MAX_DOWNLOADS_PER_RUN = max(1, int(os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")))
-YTEL_MAX_ATTEMPTS = max(1, int(os.getenv("YTEL_MAX_ATTEMPTS", "3")))
-YTEL_HTTP_TIMEOUT_SECONDS = max(5, int(os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")))
-YTEL_SYNC_INTERVAL_SECONDS = max(30, int(os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")))
-YTEL_SYNC_TIMEZONE = os.getenv("YTEL_SYNC_TIMEZONE", "America/Phoenix")
-YTEL_SYNC_HOUR = min(23, max(0, int(os.getenv("YTEL_SYNC_HOUR", "3"))))
-YTEL_SYNC_MINUTE = min(59, max(0, int(os.getenv("YTEL_SYNC_MINUTE", "0"))))
+# --- RGBY source recording server information ---
+GREEN_DB_HOST = os.getenv("GREEN_DB_HOST", "")
+GREEN_DB_PORT = int(os.getenv("GREEN_DB_PORT", "22"))
+GREEN_DB_NAME = os.getenv("GREEN_DB_NAME", "")
+GREEN_DB_USER = os.getenv("GREEN_DB_USER", "")
+GREEN_DB_PASSWORD = os.getenv("GREEN_DB_PASSWORD", "")
+
+BLUE_DB_HOST = os.getenv("BLUE_DB_HOST", "")
+BLUE_DB_PORT = int(os.getenv("BLUE_DB_PORT", "22"))
+BLUE_DB_NAME = os.getenv("BLUE_DB_NAME", "")
+BLUE_DB_USER = os.getenv("BLUE_DB_USER", "")
+BLUE_DB_PASSWORD = os.getenv("BLUE_DB_PASSWORD", "")
+
+RED_DB_HOST = os.getenv("RED_DB_HOST", "")
+RED_DB_PORT = int(os.getenv("RED_DB_PORT", "22"))
+RED_DB_NAME = os.getenv("RED_DB_NAME", "")
+RED_DB_USER = os.getenv("RED_DB_USER", "")
+RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
 
 # --- VICIdial database recording ingestion ---
 VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")
