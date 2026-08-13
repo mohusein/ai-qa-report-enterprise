@@ -198,7 +198,26 @@ def completed_transfer_evidence(transcript: str) -> str:
     patterns = (
         r"\b(?:hey,?\s*)?i(?:'ve| have)? got a client for you\b[^.!?\n]{0,160}",
         r"\bi(?:'ve| have) got [^.!?\n]{1,100} on the line for you\b[^.!?\n]{0,100}",
+        # Common warm-transfer handoff: the first agent introduces the client
+        # directly to the newly connected specialist. "Here" is often emitted
+        # instead of "for you" by transcription models.
+        r"\b(?:hi|hey),?\s+(?:specialist|advisor|agent)\b[^.!?\n]{0,80}\bi(?:'ve| have)? got [^.!?\n]{1,100} on the line(?: here| for you)?\b[^.!?\n]{0,160}",
         r"\blet me introduce you to (?:him|her|the client|the customer)\b[^.!?\n]{0,100}",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, transcript or "", re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
+def announced_transfer_evidence(transcript: str) -> str:
+    """Return exact evidence that the agent told the customer about a transfer."""
+    patterns = (
+        r"\b(?:i(?:'m| am)|we(?:'re| are)) (?:going to )?transfer(?:ring)? you\b[^.!?\n]{0,160}",
+        r"\b(?:my|the) next (?:step|process) is to bring (?:a|the) (?:specialist|advisor|agent) (?:on|onto the line)\b[^.!?\n]{0,160}",
+        r"\bi(?:'ll| will|'m going to| am going to) (?:get|bring|connect) (?:a|the|you with) (?:specialist|advisor|agent) (?:on|onto the line)?\b[^.!?\n]{0,160}",
+        r"\bi(?:'ll| will|'m going to| am going to) connect you (?:to|with) [^.!?\n]{1,100}",
     )
     for pattern in patterns:
         match = re.search(pattern, transcript or "", re.IGNORECASE)

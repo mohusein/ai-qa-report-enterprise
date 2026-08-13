@@ -62,6 +62,12 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
 
 def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
     """Route reliable non-IDR metadata first while preserving the IDR engine."""
+    if not metadata.get("agent_name"):
+        identity = engine.extract_agent_name(transcript, metadata)
+        if identity.get("agent_name"):
+            metadata["agent_name"] = identity["agent_name"]
+            metadata["agent_name_confidence"] = identity.get("confidence")
+            metadata["agent_name_evidence"] = identity.get("evidence")
     routed = classify_non_idr(transcript, metadata)
     reliable_non_idr = (
         routed.get("classification_method") == "reliable_metadata"

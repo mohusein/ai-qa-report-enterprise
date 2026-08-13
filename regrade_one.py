@@ -6,6 +6,7 @@ import json
 
 from db import get_connection, init_db, save_evaluation
 from engine import QAEngine
+from ingestion.worker import evaluate_routed_call
 from non_idr_service import run_non_idr_shadow
 
 
@@ -31,8 +32,12 @@ def regrade_one(evaluation_id: int) -> dict:
             "lead_phone": row["lead_phone"],
             "call_date": row["call_date"],
             "loan_hint": row["detected_loan_type"],
+            "database_program": row["calibration_program"],
         }
-        analysis = QAEngine().evaluate_call(transcript, metadata)
+        # Release the read transaction before the comparatively slow model
+        # request so worker schema checks cannot deadlock with the later upsert.
+        conn.commit()
+        analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
         save_evaluation(conn, row["call_uuid"], metadata, transcript, analysis)
         refreshed = conn.execute(
             "SELECT evaluation_id FROM CallEvaluations WHERE call_uuid=?",

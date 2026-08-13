@@ -51,7 +51,11 @@ OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 QA_MODEL = os.getenv(
     "QA_MODEL", "gpt-5.4-mini" if QA_PROVIDER == "openai" else "llama3.2"
 )
-QA_MAX_TRANSCRIPT_CHARS = int(os.getenv("QA_MAX_TRANSCRIPT_CHARS", "60000"))
+_DEFAULT_QA_MAX_TRANSCRIPT_CHARS = "160000" if QA_PROVIDER == "openai" else "60000"
+QA_MAX_TRANSCRIPT_CHARS = max(
+    10000,
+    min(200000, int(os.getenv("QA_MAX_TRANSCRIPT_CHARS", _DEFAULT_QA_MAX_TRANSCRIPT_CHARS))),
+)
 ENABLE_NON_IDR_SCRIPT_CLASSIFICATION = os.getenv(
     "ENABLE_NON_IDR_SCRIPT_CLASSIFICATION", "false"
 ).strip().lower() in {"1", "true", "yes", "on"}
