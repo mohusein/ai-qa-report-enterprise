@@ -100,6 +100,25 @@ HTTP_ARCHIVE_MAX_DOWNLOADS_PER_RUN = int(
 )
 HTTP_ARCHIVE_TIMEOUT_SECONDS = int(os.getenv("HTTP_ARCHIVE_TIMEOUT_SECONDS", "30"))
 
+# --- RGBY source recording server information ---
+GREEN_DB_HOST = os.getenv("GREEN_DB_HOST", "")
+GREEN_DB_PORT = int(os.getenv("GREEN_DB_PORT", "22"))
+GREEN_DB_NAME = os.getenv("GREEN_DB_NAME", "")
+GREEN_DB_USER = os.getenv("GREEN_DB_USER", "")
+GREEN_DB_PASSWORD = os.getenv("GREEN_DB_PASSWORD", "")
+
+BLUE_DB_HOST = os.getenv("BLUE_DB_HOST", "")
+BLUE_DB_PORT = int(os.getenv("BLUE_DB_PORT", "22"))
+BLUE_DB_NAME = os.getenv("BLUE_DB_NAME", "")
+BLUE_DB_USER = os.getenv("BLUE_DB_USER", "")
+BLUE_DB_PASSWORD = os.getenv("BLUE_DB_PASSWORD", "")
+
+RED_DB_HOST = os.getenv("RED_DB_HOST", "")
+RED_DB_PORT = int(os.getenv("RED_DB_PORT", "22"))
+RED_DB_NAME = os.getenv("RED_DB_NAME", "")
+RED_DB_USER = os.getenv("RED_DB_USER", "")
+RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
+
 # --- VICIdial database recording ingestion ---
 VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")
 VICIDIAL_DB_PORT = int(os.getenv("VICIDIAL_DB_PORT", "3306"))

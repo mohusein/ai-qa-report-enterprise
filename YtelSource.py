@@ -45,11 +45,11 @@ class YtelSource(RecordingSource):
         """Return the current Ytel access token."""
         return self._access_token
 
-    def get_recording(self, call):
+    def get_recording(self, call: dict):
         raise NotImplementedError
 
     #download the calls from the Ytel api
-    def download(self) -> str:
+    def download(self, recording) -> str:
         """Return the local path to the downloaded recording."""
         raise NotImplementedError
 

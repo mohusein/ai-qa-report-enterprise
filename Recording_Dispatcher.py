@@ -1,28 +1,28 @@
+from sources import RecordingSource
+
+
 class Recording_dispatcher:
 
-    def __init__(self, source: str):
-        self._source = source.lower().strip()
+    def __init__(self, source: RecordingSource):
+        self._source = source
 
-
-    def get_source(self) -> str:
+    def get_source(self) -> RecordingSource:
         return self._source
 
-    def get_calls(self):
+    def get_calls(self) -> list[dict]:
+        return self._source.get_calls()
 
-        if self._source == "green":
-            return self._get_green_calls()
+    def get_call(self, call_id: str) -> dict | None:
+        return self._source.get_call(call_id)
 
-        if self._source == "blue":
-            return self._get_blue_calls()
+    def get_recording(self, call: dict):
+        return self._source.get_recording(call)
 
-        if self._source == "red":
-            return self._get_red_calls()
+    def download(self, recording) -> str:
+        return self._source.download(recording)
 
-        if self._source == "ytel":
-            return self._get_ytel_calls()
-
-        raise ValueError(f"unknown source: {self._source}")
-
+    def metadata(self, call: dict) -> dict:
+        return self._source.metadata(call)
 
     def get_call(self, call_id: str) -> dict | None:
         """Retrieve once call by ID from the selected source"""
