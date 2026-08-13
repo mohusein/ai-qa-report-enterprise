@@ -1,6 +1,8 @@
 """FastAPI service for calls, evaluations, reviews, and pipeline health."""
 from __future__ import annotations
 
+import json
+import hashlib
 import secrets
 import uuid
 from pathlib import Path
@@ -9,13 +11,11 @@ from fastapi import (
     Cookie,
     Depends,
     FastAPI,
-    File,
     Header,
     HTTPException,
     Query,
     Request,
     Response,
-    UploadFile,
 )
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,6 +36,10 @@ from file_parser import parse_filename
 from security import (
     create_session_token, dashboard_credentials, mask_phone,
     verify_password, verify_session_token,
+)
+from transcription import (
+    RemoteWhisperTranscriptionProvider, WhisperServiceError,
+    WhisperServiceUnavailable,
 )
 
 
@@ -148,6 +152,14 @@ def health():
         raise HTTPException(status_code=503, detail="Database unavailable")
 
 
+@app.get("/api/v1/whisper/health", dependencies=[Depends(require_api_key)])
+def whisper_health():
+    try:
+        return RemoteWhisperTranscriptionProvider().health()
+    except (WhisperServiceUnavailable, WhisperServiceError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.get("/api/v1/metrics", dependencies=[Depends(require_api_key)])
 def metrics():
     ingestion = fetch_rows(
@@ -158,9 +170,9 @@ def metrics():
            AVG(CASE WHEN COALESCE(n.excluded_from_agent_score,0)=1
                     THEN NULL ELSE e.qa_score END) AS average_score,
            SUM(CASE WHEN e.review_status='needs_review' THEN 1 ELSE 0 END) AS needs_review,
-           SUM(CASE WHEN e.conversion_status='converted' THEN 1 ELSE 0 END) AS converted,
-           AVG(CASE WHEN COALESCE(n.excluded_from_agent_score,0)=1
-                    THEN NULL ELSE e.empathy_score END) AS average_empathy
+           AVG(CASE WHEN e.pass_rate_credit IS NULL THEN NULL
+                    ELSE e.pass_rate_credit * 100.0 END) AS pass_rate,
+           SUM(CASE WHEN e.conversion_status='converted' THEN 1 ELSE 0 END) AS converted
            FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
              ON n.call_group_id=e.call_group_id"""
     )
@@ -191,172 +203,98 @@ def ingestions(
         )
     return {"items": rows, "limit": limit, "offset": offset}
 
-# this should allow multiple recordings
-@app.post("/api/v1/upload", dependencies=[Depends(require_api_key)])
+@app.post("/api/v1/recordings/upload", dependencies=[Depends(require_api_key)])
 async def upload_recording(
-    files: list[UploadFile] = File(...),
+    request: Request,
+    filename: str = Query(min_length=1, max_length=255),
     agent_name: str | None = Query(default=None, max_length=200),
     call_date: str | None = Query(default=None, max_length=40),
     duration: int | None = Query(default=None, ge=1, le=86400),
     hangup: str | None = Query(default=None, max_length=40),
     transfer_ext: str | None = Query(default=None, max_length=100),
+    interaction_id: str | None = Query(default=None, max_length=200),
+    segment_number: int | None = Query(default=None, ge=1, le=1000),
+    total_segments: int | None = Query(default=None, ge=1, le=1000),
 ):
-    """
-    Upload multiple already-segmented recordings in one request.
-
-    Every uploaded file gets its own durable ingestion record, while files
-    belonging to the same multipart call retain their parsed parent/segment
-    information.
-    """
-
-    if not files:
-        raise HTTPException(
-            status_code=400,
-            detail="No files were uploaded",
-        )
+    """Stream one browser upload into the durable ingestion queue."""
+    safe_filename = Path(filename).name
+    suffix = Path(safe_filename).suffix.lower()
+    if safe_filename != filename or suffix not in ALLOWED_AUDIO_SUFFIXES:
+        raise HTTPException(status_code=400, detail="Only MP3 and WAV files are supported")
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File exceeds the {MAX_UPLOAD_MB} MB upload limit",
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
 
     INGEST_DIR.mkdir(parents=True, exist_ok=True)
-
-    # One ID identifies this browser upload batch.
-    batch_id = f"upload-batch-{uuid.uuid4().hex}"
-
-    results = []
-
-    conn = get_connection()
-
+    queue_id = uuid.uuid4().hex
+    destination = INGEST_DIR / f"{queue_id}{suffix}"
+    size = 0
+    digest = hashlib.sha256()
     try:
-        for uploaded_file in files:
-            safe_filename = Path(uploaded_file.filename or "").name
-            suffix = Path(safe_filename).suffix.lower()
+        # A large userspace buffer substantially reduces filesystem write calls
+        # for LAN uploads while retaining the one-pass streaming memory bound.
+        with destination.open("xb", buffering=4 * 1024 * 1024) as output:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_UPLOAD_MB} MB upload limit")
+                digest.update(chunk)
+                output.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty")
 
-            if not safe_filename:
-                raise HTTPException(
-                    status_code=400,
-                    detail="One uploaded file has no filename",
-                )
-
-            if suffix not in ALLOWED_AUDIO_SUFFIXES:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Unsupported file type: {safe_filename}. "
-                        "Only MP3 and WAV files are supported."
-                    ),
-                )
-
-            queue_id = uuid.uuid4().hex
-            destination = INGEST_DIR / f"{queue_id}{suffix}"
-
-            size = 0
-
-            try:
-                with destination.open("xb") as output:
-                    while True:
-                        chunk = await uploaded_file.read(1024 * 1024)
-
-                        if not chunk:
-                            break
-
-                        size += len(chunk)
-
-                        if size > MAX_UPLOAD_BYTES:
-                            raise HTTPException(
-                                status_code=413,
-                                detail=(
-                                    f"{safe_filename} exceeds the "
-                                    f"{MAX_UPLOAD_MB} MB upload limit"
-                                ),
-                            )
-
-                        output.write(chunk)
-
-                if size == 0:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"{safe_filename} is empty",
-                    )
-
-                parsed = parse_filename(safe_filename)
-
-                metadata = {
-                    **parsed,
-
-                    # Explicit upload metadata overrides filename metadata.
-                    "agent_name": (
-                        agent_name
-                        or parsed.get("agent_name")
-                    ),
-                    "call_date": (
-                        call_date
-                        or parsed.get("call_date")
-                    ),
-                    "duration": duration,
-                    "hangup": hangup,
-                    "transfer_ext": transfer_ext,
-
-                    "original_filename": safe_filename,
-
-                    # Same batch ID for every file uploaded together.
-                    "interaction_id": batch_id,
-
-                    # Preserve the values extracted from:
-                    # "1 of 6", "2 of 6", etc.
-                    "segment_number": parsed.get("segment_number"),
-                    "total_segments": parsed.get("total_segments"),
-
-                    "upload_batch_id": batch_id,
-                }
-
-                enqueue_local_recording(
-                    conn,
-                    queue_id=queue_id,
-                    filename=safe_filename,
-                    local_path=destination,
-                    size=size,
-                    metadata=metadata,
-                )
-
-                row = conn.execute(
-                    """
-                    SELECT ingestion_id
-                    FROM IngestedRecordings
-                    WHERE remote_path = ?
-                    """,
-                    (f"upload://{queue_id}",),
-                ).fetchone()
-
-                if row is None:
-                    raise RuntimeError(
-                        f"Database record was not created for {safe_filename}"
-                    )
-
-                results.append(
-                    {
-                        "ingestion_id": row["ingestion_id"],
-                        "filename": safe_filename,
-                        "size": size,
-                        "segment_number": parsed.get("segment_number"),
-                        "total_segments": parsed.get("total_segments"),
-                        "parent_call_id": parsed.get("parent_call_id"),
-                        "status": "queued",
-                    }
-                )
-
-            except Exception:
+        parsed = parse_filename(safe_filename)
+        metadata = {
+            **parsed,
+            "agent_name": agent_name or parsed.get("agent_name"),
+            "call_date": call_date or parsed.get("call_date"),
+            "duration": duration,
+            "hangup": hangup,
+            "transfer_ext": transfer_ext,
+            "original_filename": safe_filename,
+            "interaction_id": interaction_id or parsed.get("parent_call_id"),
+            "segment_number": segment_number or parsed.get("segment_number"),
+            "total_segments": total_segments or parsed.get("total_segments"),
+        }
+        conn = get_connection()
+        try:
+            checksum = digest.hexdigest()
+            duplicate = conn.execute(
+                """SELECT ingestion_id, status FROM IngestedRecordings
+                   WHERE checksum_sha256=? ORDER BY ingestion_id LIMIT 1""",
+                (checksum,),
+            ).fetchone()
+            if duplicate:
                 destination.unlink(missing_ok=True)
-                raise
-
-            finally:
-                await uploaded_file.close()
-
-    finally:
-        conn.close()
-
+                return {
+                    "status": "duplicate", "ingestion_id": duplicate["ingestion_id"],
+                    "filename": safe_filename, "size": size,
+                    "detail": "This recording is already in the queue.",
+                }
+            enqueue_local_recording(
+                conn, queue_id=queue_id, filename=safe_filename,
+                local_path=destination, size=size, metadata=metadata,
+                checksum=checksum,
+            )
+            ingestion_id = conn.execute(
+                "SELECT ingestion_id FROM IngestedRecordings WHERE remote_path=?",
+                (f"upload://{queue_id}",),
+            ).fetchone()["ingestion_id"]
+        finally:
+            conn.close()
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
     return {
-        "status": "queued",
-        "batch_id": batch_id,
-        "file_count": len(results),
-        "files": results,
+        "status": "queued", "ingestion_id": ingestion_id,
+        "filename": safe_filename, "size": size,
     }
 
 
@@ -368,7 +306,10 @@ def calls(
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
-           e.category, e.qa_score, e.review_status, e.call_timestamp,
+           e.category, e.calibration_program, e.overall_status, e.pass_rate_credit,
+           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
+                ELSE e.qa_score END AS qa_score,
+           e.review_status, e.call_timestamp,
            n.qa_outcome, n.non_gradable_reason, n.manual_review_required
            FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
              ON n.call_group_id=e.call_group_id
@@ -384,16 +325,32 @@ def calls(
 @app.get("/api/v1/evaluations/{evaluation_id}", dependencies=[Depends(require_api_key)])
 def evaluation(evaluation_id: int):
     rows = fetch_rows(
-        """SELECT evaluation_id, call_uuid, call_group_id, agent_name, call_date,
-           duration_seconds, detected_loan_type, category,
-           qa_score, qa_feedback, qa_summary, grading_json, review_status,
-           reviewed_by, reviewed_at, rubric_version, model_name
-           FROM CallEvaluations WHERE evaluation_id=?""",
+        """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
+           e.call_date, e.duration_seconds, e.detected_loan_type, e.category,
+           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
+                ELSE e.qa_score END AS qa_score,
+           e.qa_feedback, e.qa_summary, e.grading_json, e.review_status,
+           e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
+           e.calibration_program, e.overall_status, e.pass_rate_credit,
+           n.qa_outcome, n.non_gradable_reason
+           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
+             ON n.call_group_id=e.call_group_id
+           WHERE e.evaluation_id=?""",
         (evaluation_id,),
     )
     if not rows:
         raise HTTPException(status_code=404, detail="Evaluation not found")
     result = rows[0]
+    if result.get("grading_json"):
+        try:
+            visible_grading = json.loads(result["grading_json"])
+            visible_grading["criteria"] = [
+                item for item in (visible_grading.get("criteria") or [])
+                if item.get("key") != "empathy"
+            ]
+            result["grading_json"] = json.dumps(visible_grading)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
     if result.get("call_group_id"):
         result["recordings"] = fetch_rows(
             """SELECT r.ingestion_id, r.record_id, r.filename, r.call_started_at,
@@ -476,7 +433,11 @@ def non_idr_shadow(
         """SELECT call_group_id, detected_program, primary_program,
                   program_confidence, classification_status,
                   classification_method, transition_detected, script_version,
-                  shadow_score, official_score, manual_override,
+                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
+                       ELSE shadow_score END AS shadow_score,
+                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
+                       ELSE official_score END AS official_score,
+                  manual_override,
                   override_reason, reviewed_by, reviewed_at,
                   call_end_reason, hangup_detected, hangup_party,
                   hangup_confidence, hangup_evidence,

@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import db
 from ingestion.call_grouping import (
-    assign_recording_to_group, combined_group_transcript, store_segment_transcript,
+    assign_recording_to_group, combined_group_transcript, parse_timestamp,
+    store_segment_transcript,
 )
 
 
@@ -86,8 +88,17 @@ def test_transferred_agents_group_with_reliable_linkedid(tmp_path, monkeypatch):
     second, meta2 = _recording(
         conn, 2, start=BASE + timedelta(hours=1), agent="closer", linkedid="transfer-1"
     )
-    assert assign_recording_to_group(conn, first, meta1)[0] == \
-        assign_recording_to_group(conn, second, meta2)[0]
+    group_id = assign_recording_to_group(conn, first, meta1)[0]
+    assert group_id == assign_recording_to_group(conn, second, meta2)[0]
+    store_segment_transcript(conn, first["ingestion_id"], "Agent: Sending the call over.")
+    store_segment_transcript(conn, second["ingestion_id"], "Agent: I have the call now.")
+    transcript, _, metadata = combined_group_transcript(conn, group_id)
+    assert metadata["is_transfer"] is True
+    assert metadata["two_agent_conversation"] is True
+    assert metadata["agent_usernames"] == ["sales", "closer"]
+    assert metadata["transfer_ext"] == "Transferred call; two agents speaking during handoff"
+    assert "agent=sales" in transcript
+    assert "agent=closer" in transcript
     conn.close()
 
 
@@ -130,4 +141,56 @@ def test_missing_fallback_values_are_isolated(tmp_path, monkeypatch):
     second_group = assign_recording_to_group(conn, second, meta2)[0]
     assert first_group != second_group
     assert "missing" in reason
+    conn.close()
+
+
+def test_standalone_dashboard_upload_is_ready_immediately(tmp_path, monkeypatch):
+    conn = _database(tmp_path, monkeypatch)
+    recording = tmp_path / "upload.mp3"
+    recording.write_bytes(b"audio")
+    db.enqueue_local_recording(
+        conn, queue_id="upload-1", filename="upload.mp3",
+        local_path=recording, size=5, metadata={},
+    )
+    row = conn.execute(
+        "SELECT * FROM IngestedRecordings WHERE source_call_id=?", ("upload-1",)
+    ).fetchone()
+    group_id = assign_recording_to_group(conn, row, {})[0]
+    ready_after = conn.execute(
+        "SELECT ready_after FROM CallGroups WHERE call_group_id=?", (group_id,)
+    ).fetchone()[0]
+    assert parse_timestamp(ready_after) <= datetime.now(timezone.utc)
+    conn.close()
+
+
+def test_multipart_segments_use_declared_order_and_whisper_timestamps(tmp_path, monkeypatch):
+    conn = _database(tmp_path, monkeypatch)
+    group_id = None
+    for number in (3, 1, 2):
+        row, metadata = _recording(conn, number, start=None, linkedid="multipart-1")
+        conn.execute(
+            "UPDATE IngestedRecordings SET segment_number=?, total_segments=3 WHERE ingestion_id=?",
+            (number, row["ingestion_id"]),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM IngestedRecordings WHERE ingestion_id=?", (row["ingestion_id"],)).fetchone()
+        current_group = assign_recording_to_group(conn, row, metadata)[0]
+        group_id = group_id or current_group
+        assert current_group == group_id
+        result = SimpleNamespace(
+            provider="whisper_api", model="small.en", language="en", confidence=None,
+            fallback_used=False,
+            segments_as_dicts=lambda n=number: [
+                {"speaker": "A", "text": f"declared segment {n}", "start": 0, "end": 5}
+            ],
+        )
+        store_segment_transcript(conn, row["ingestion_id"], f"declared segment {number}", result)
+
+    transcript, rows, _ = combined_group_transcript(conn, group_id)
+    assert [row["segment_number"] for row in rows] == [1, 2, 3]
+    assert transcript.index("declared segment 1") < transcript.index("declared segment 2")
+    assert transcript.index("declared segment 2") < transcript.index("declared segment 3")
+    assert "[00:00:00] Speaker A: declared segment 1" in transcript
+    assert "[00:00:05] Speaker A: declared segment 2" in transcript
+    assert "[00:00:10] Speaker A: declared segment 3" in transcript
     conn.close()

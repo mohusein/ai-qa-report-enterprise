@@ -28,7 +28,7 @@ def test_clear_magva_call_selects_magva():
         "You made 6 payments and our callback is 1-833-800-1440. "
         "Is the loan balance above $100,000?"
     )
-    assert result["primary_program"] == "MAGVA"
+    assert result["primary_program"] == "MAGNOLIA"
     assert result["program_confidence"] >= 0.85
 
 
@@ -38,7 +38,7 @@ def test_magva_debt_transition_remains_magva():
         "Your credit score is 550, which could potentially hold you back. "
         "We do have a debt relief program. Do you have $10,000 or more in credit card debt?"
     )
-    assert result["primary_program"] == "MAGVA"
+    assert result["primary_program"] == "MAGNOLIA"
     assert result["transition_detected"] is True
 
 
@@ -60,6 +60,6 @@ def test_low_confidence_is_unknown_and_never_idr():
 
 def test_reliable_metadata_is_used_first():
     result = classify_non_idr("Ambiguous transcript", {"database_program": "Magnolia"})
-    assert result["primary_program"] == "MAGVA"
+    assert result["primary_program"] == "MAGNOLIA"
     assert result["classification_method"] == "reliable_metadata"
     assert result["program_confidence"] == 0.99

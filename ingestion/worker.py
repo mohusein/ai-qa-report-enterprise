@@ -9,23 +9,77 @@ from config import (
     INGESTION_WORKER_BATCH_SIZE,
     INGESTION_WORKER_MAX_ATTEMPTS,
     INGESTION_WORKER_STALE_MINUTES,
+    WHISPER_RETRY_SECONDS,
 )
 from db import (
     claim_ingestion_batch,
     get_connection,
     init_db,
     recover_stale_processing,
+    requeue_ingestion,
     save_evaluation,
     update_ingestion_status,
 )
+from transcription import WhisperServiceUnavailable
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
-    finish_group, store_segment_transcript,
+    finish_group, recover_stale_grading, store_segment_transcript,
 )
 from non_idr_service import run_non_idr_shadow
+from non_idr_service import is_existing_idr_result
+from non_idr_classifier import classify_non_idr
+from program_calibration import grade_program_call
 
 
-#uses concurrency to upload multiple files, instead of one file at a time
+def two_agent_not_applicable_result(metadata: dict) -> dict:
+    """Create an auditable no-score result without invoking a grading model."""
+    return {
+        "program": "UNKNOWN",
+        "call_type": "HANGUP_DURING_TRANSFER",
+        "overall_status": "NOT_APPLICABLE",
+        "pass_rate_credit": None,
+        "confidence": 0.99,
+        "critical_failures": [],
+        "passed_requirements": [],
+        "coaching_issues": [],
+        "not_applicable_requirements": [],
+        "review_flags": [],
+        "score": None,
+        "loan_type": "TWO_AGENT_CONVERSATION",
+        "category": "Not Applicable",
+        "summary": "Not applicable: this transferred recording contains two agents speaking.",
+        "areas_of_improvement": None,
+        "criteria": [],
+        "grading_track": "not_applicable_two_agent",
+        "calibration_eligible": False,
+        "rubric_version": "not-applicable-two-agent-v1",
+        "model_name": None,
+        "review_required": False,
+        "qa_outcome": "NOT_GRADABLE",
+        "non_gradable_reason": "TWO_AGENT_CONVERSATION",
+    }
+
+
+def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
+    """Route reliable non-IDR metadata first while preserving the IDR engine."""
+    if not metadata.get("agent_name"):
+        identity = engine.extract_agent_name(transcript, metadata)
+        if identity.get("agent_name"):
+            metadata["agent_name"] = identity["agent_name"]
+            metadata["agent_name_confidence"] = identity.get("confidence")
+            metadata["agent_name_evidence"] = identity.get("evidence")
+    routed = classify_non_idr(transcript, metadata)
+    reliable_non_idr = (
+        routed.get("classification_method") == "reliable_metadata"
+        and routed.get("primary_program") in {"VA", "DEBT", "MAGNOLIA"}
+    )
+    if reliable_non_idr:
+        return grade_program_call(transcript, metadata)
+    analysis = engine.evaluate_call(transcript, metadata)
+    return analysis if is_existing_idr_result(analysis) else grade_program_call(transcript, metadata)
+
+
+# Uses concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
     limit: int = INGESTION_WORKER_BATCH_SIZE,
 ) -> dict:
@@ -35,6 +89,10 @@ def process_downloaded_batch(
     conn = get_connection()
 
     recovered = recover_stale_processing(
+        conn,
+        INGESTION_WORKER_STALE_MINUTES,
+    )
+    recovered_grading = recover_stale_grading(
         conn,
         INGESTION_WORKER_STALE_MINUTES,
     )
@@ -49,9 +107,11 @@ def process_downloaded_batch(
         "selected": len(rows),
         "completed": 0,
         "failed": 0,
+        "requeued": 0,
         "groups_graded": 0,
         "groups_failed": 0,
         "recovered_stale": recovered,
+        "recovered_stale_grading": recovered_grading,
     }
 
     def process_one_record(row):
@@ -127,6 +187,12 @@ def process_downloaded_batch(
                 metadata,
             )
 
+            update_ingestion_status(
+                worker_conn,
+                ingestion_id,
+                "grading",
+            )
+
             print(
                 f"Grouped recording_id="
                 f"{row['record_id'] or ingestion_id} "
@@ -134,16 +200,29 @@ def process_downloaded_batch(
                 flush=True,
             )
 
-            update_ingestion_status(
-                worker_conn,
-                ingestion_id,
-                "completed",
-            )
-
             return {
                 "success": True,
                 "group_id": group_id,
                 "ingestion_id": ingestion_id,
+            }
+
+        except WhisperServiceUnavailable as exc:
+            print(
+                f"Whisper unavailable; recording requeued ingestion_id={ingestion_id}",
+                flush=True,
+            )
+            requeue_ingestion(
+                worker_conn,
+                ingestion_id,
+                "Whisper worker unavailable; retry scheduled",
+                WHISPER_RETRY_SECONDS,
+            )
+            return {
+                "success": False,
+                "requeued": True,
+                "group_id": None,
+                "ingestion_id": ingestion_id,
+                "error": str(exc),
             }
 
         except Exception as exc:
@@ -157,12 +236,13 @@ def process_downloaded_batch(
             update_ingestion_status(
                 worker_conn,
                 ingestion_id,
-                "process_failed",
+                "failed",
                 error=str(exc)[:1000],
             )
 
             return {
                 "success": False,
+                "requeued": False,
                 "group_id": None,
                 "ingestion_id": ingestion_id,
                 "error": str(exc),
@@ -205,6 +285,8 @@ def process_downloaded_batch(
 
                     if result["success"]:
                         stats["completed"] += 1
+                    elif result.get("requeued"):
+                        stats["requeued"] += 1
                     else:
                         stats["failed"] += 1
 
@@ -236,11 +318,15 @@ def process_downloaded_batch(
                     f"{metadata['recording_ids']}",
                     flush=True,
                 )
-
-                analysis = engine.evaluate_call(
-                    transcript,
-                    metadata,
-                )
+                if metadata.get("two_agent_conversation") is True:
+                    print(
+                        f"Skipping grade for call_group_id={group_id}: "
+                        "two-agent transfer conversation is not applicable",
+                        flush=True,
+                    )
+                    analysis = two_agent_not_applicable_result(metadata)
+                else:
+                    analysis = evaluate_routed_call(engine, transcript, metadata)
 
                 if analysis.get("agent_name"):
                     metadata["agent_name"] = (

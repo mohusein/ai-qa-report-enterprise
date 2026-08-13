@@ -17,7 +17,7 @@ class ScriptCriterion:
 SCRIPT_VERSIONS = {
     "DEBT": "DEBT-2025-12-18",
     "VA": "VA-2026-05-26",
-    "MAGVA": "MAGVA-2026-03-20",
+    "MAGNOLIA": "MAGNOLIA-IR-MAG-2025-10-22-v1",
 }
 
 RUBRICS = {
@@ -53,7 +53,7 @@ RUBRICS = {
         ScriptCriterion("bankruptcy", "Bankruptcy or foreclosure", "Ask about bankruptcy or foreclosure during the last two years."),
         ScriptCriterion("email", "Email address", "Request an email for future reference."),
     ),
-    "MAGVA": (
+    "MAGNOLIA": (
         ScriptCriterion("intro", "Introduction and recorded line", "Verify client name; identify agent and Magnolia Bank; disclose recorded line and mortgage-benefit purpose."),
         ScriptCriterion("loan_type", "Loan type", "Ask whether the loan is VA, FHA, or Conventional."),
         ScriptCriterion("military_service", "Military service", "Ask whether the client or spouse served in the military."),
@@ -78,6 +78,11 @@ RUBRICS = {
         ScriptCriterion("email", "Email address", "Request an email for future reference."),
     ),
 }
+
+# Read-only compatibility for historical rows and regrade tooling. New routing
+# and persisted results always use MAGNOLIA.
+SCRIPT_VERSIONS["MAGVA"] = SCRIPT_VERSIONS["MAGNOLIA"]
+RUBRICS["MAGVA"] = RUBRICS["MAGNOLIA"]
 
 
 def rubric_prompt(program: str) -> str:

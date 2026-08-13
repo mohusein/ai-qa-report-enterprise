@@ -3,6 +3,7 @@ import json
 import engine
 from engine import (
     QAEngine, agent_name_from_recording_title, calibration_eligibility,
+    completed_transfer_evidence,
     standard_transfer_scoring,
 )
 from rubric import CRITERIA
@@ -120,26 +121,40 @@ def test_calibration_requires_approved_agent_and_iconic_company_quote():
     )[0] is False
 
 
-def test_standard_grade_uses_transfer_program_and_empathy_equally():
+def test_standard_grade_uses_transfer_and_program_equally():
     scoring = {
         "criteria": [
             {
                 "key": "program_overview", "status": "pass",
                 "evidence_verified": True, "evidence": "program evidence",
             },
-            {
-                "key": "empathy", "status": "fail",
-                "evidence_verified": False, "evidence": "",
-            },
         ]
     }
     result = standard_transfer_scoring(
         scoring, True, "I will transfer you now", "Agent: I will transfer you now"
     )
-    assert result["score"] == 67
-    assert [item["status"] for item in result["criteria"]] == [
-        "pass", "pass", "fail"
-    ]
+    assert result["score"] == 100
+    assert [item["status"] for item in result["criteria"]] == ["pass", "pass"]
+
+
+def test_explicit_agent_handoff_is_deterministic_transfer_evidence():
+    transcript = (
+        "Agent: Hey, I got a client for you, her phone number is 801-557-4782. "
+        "Agent: Let me introduce you to her."
+    )
+    evidence = completed_transfer_evidence(transcript)
+    assert evidence in transcript
+    scoring = {"criteria": [{
+        "key": "program_overview", "status": "fail",
+        "evidence_verified": False, "evidence": "",
+    }]}
+    result = standard_transfer_scoring(scoring, False, "", transcript)
+    assert result["criteria"][0]["status"] == "pass"
+    assert result["criteria"][0]["evidence"] == evidence
+
+
+def test_proposed_transfer_alone_is_not_completed_transfer():
+    assert completed_transfer_evidence("Agent: I am going to transfer you now.") == ""
 
 
 def test_approved_agent_can_be_recovered_from_recording_title():
