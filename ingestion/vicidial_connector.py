@@ -16,11 +16,11 @@ import config
 from config import (
     INGEST_DIR,
     VICIDIAL_DB_CONNECT_TIMEOUT,
-    VICIDIAL_DB_HOST,
-    VICIDIAL_DB_NAME,
-    VICIDIAL_DB_PASSWORD,
-    VICIDIAL_DB_PORT,
-    VICIDIAL_DB_USER,
+    VICIDIAL_sftp_server,
+    VICIDIAL_sftp_name,
+    VICIDIAL_sftp_password,
+    VICIDIAL_sftp_port,
+    VICIDIAL_sftp_user,
     VICIDIAL_HTTP_TIMEOUT,
     VICIDIAL_LOOKBACK_DAYS,
     VICIDIAL_MAX_ATTEMPTS,
@@ -108,19 +108,19 @@ class VicidialRecordingConnector:
         self.source_name = source_name
 
     def connect_source(self):
-        if not all((VICIDIAL_DB_HOST, VICIDIAL_DB_USER, VICIDIAL_DB_PASSWORD)):
+        if not all((VICIDIAL_sftp_server, VICIDIAL_sftp_user, VICIDIAL_sftp_password)):
             raise RuntimeError(
-                "VICIDIAL_DB_HOST, VICIDIAL_DB_USER, and "
-                "VICIDIAL_DB_PASSWORD must be configured."
+                "VICIDIAL_sftp_server, VICIDIAL_sftp_user, and "
+                "VICIDIAL_sftp_password must be configured."
             )
         import pymysql
 
         return pymysql.connect(
-            host=VICIDIAL_DB_HOST,
-            port=VICIDIAL_DB_PORT,
-            user=VICIDIAL_DB_USER,
-            password=VICIDIAL_DB_PASSWORD,
-            database=VICIDIAL_DB_NAME,
+            host=VICIDIAL_sftp_server,
+            port=VICIDIAL_sftp_port,
+            user=VICIDIAL_sftp_user,
+            password=VICIDIAL_sftp_password,
+            database=VICIDIAL_sftp_name,
             connect_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
             read_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
             cursorclass=pymysql.cursors.DictCursor,
