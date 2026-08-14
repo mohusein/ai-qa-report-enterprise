@@ -4,11 +4,11 @@ from pathlib import Path
 
 # get the host data from the config file
 from config import (
-    RED_DB_HOST,
-    RED_DB_NAME,
-    RED_DB_PORT,
-    RED_DB_USER,
-    RED_DB_PASSWORD,
+    RED_SFTP_SERVER,
+    RED_SFTP_NAME,
+    RED_SFTP_PORT,
+    RED_SFTP_USER,
+    RED_SFTP_PASSWORD,
     INGEST_DIR,
 )
 
@@ -17,18 +17,18 @@ class RedSource(RGBY_sources):
 
     def __init__(
             self,
-            db_host: str,
-            db_port: int = 22,
-            db_name: str | None = None,
-            db_user: str | None = None,
-            db_password: str | None = None,
+            sftp_server: str,
+            sftp_port: int = 22,
+            sftp_name: str | None = None,
+            sftp_user: str | None = None,
+            sftp_password: str | None = None,
     ):
         super().__init__(
-            db_host,
-            db_port,
-            db_name,
-            db_user,
-            db_password,
+            sftp_server,
+            sftp_port,
+            sftp_name,
+            sftp_user,
+            sftp_password,
         )
 
     def download(self, recording) -> str:
@@ -41,13 +41,13 @@ class RedSource(RGBY_sources):
         local_path = INGEST_DIR / filename
 
         transport = paramiko.Transport(
-            (RED_DB_HOST, 22)
+            (RED_sftp_server, 22)
         )
 
         try:
             transport.connect(
-                username=RED_DB_USER,
-                password=RED_DB_PASSWORD,
+                username=RED_SFTP_NAME,
+                password=RED_SFTP_PASSWORD,
             )
 
             sftp = paramiko.SFTPClient.from_transport(transport)
