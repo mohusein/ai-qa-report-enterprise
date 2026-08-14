@@ -41,7 +41,7 @@ class RedSource(RGBY_sources):
         local_path = INGEST_DIR / filename
 
         transport = paramiko.Transport(
-            (RED_sftp_server, 22)
+            (RED_SFTP_PORT, 22)
         )
 
         try:
