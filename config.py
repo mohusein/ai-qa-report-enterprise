@@ -192,3 +192,58 @@ FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").rstrip("
 QA_SESSION_SECRET = os.getenv("QA_SESSION_SECRET", "")
 QA_SESSION_TTL_SECONDS = max(300, int(os.getenv("QA_SESSION_TTL_SECONDS", "28800")))
 MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "1024")))
+
+
+# --- Ytel CCaaS recording ingestion ---
+ENABLE_YTEL_INGESTION = os.getenv(
+    "ENABLE_YTEL_INGESTION", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
+
+YTEL_API_BASE_URL = os.getenv(
+    "YTEL_API_BASE_URL", "https://api.ytel.com"
+).rstrip("/")
+
+YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
+
+YTEL_IDR_AGENTS = [
+    agent.strip()
+    for agent in os.getenv("YTEL_IDR_AGENTS", "").split(",")
+    if agent.strip()
+]
+
+YTEL_SOURCE_NAME = os.getenv(
+    "YTEL_SOURCE_NAME", "ytel_ccaas_recordings"
+)
+
+YTEL_LOOKBACK_DAYS = int(
+    os.getenv("YTEL_LOOKBACK_DAYS", "2")
+)
+
+YTEL_MAX_DOWNLOADS_PER_RUN = int(
+    os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")
+)
+
+YTEL_MAX_ATTEMPTS = int(
+    os.getenv("YTEL_MAX_ATTEMPTS", "3")
+)
+
+YTEL_HTTP_TIMEOUT_SECONDS = int(
+    os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")
+)
+
+YTEL_SYNC_INTERVAL_SECONDS = int(
+    os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")
+)
+
+YTEL_SYNC_TIMEZONE = os.getenv(
+    "YTEL_SYNC_TIMEZONE", "America/Phoenix"
+)
+
+YTEL_SYNC_HOUR = int(
+    os.getenv("YTEL_SYNC_HOUR", "3")
+)
+
+YTEL_SYNC_MINUTE = int(
+    os.getenv("YTEL_SYNC_MINUTE", "0")
+)
+

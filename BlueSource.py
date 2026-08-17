@@ -1,3 +1,9 @@
+"""
+concrete class for blue VICIdial server
+
+"""
+
+
 from RGBY_sources import RGBY_sources
 import paramiko
 from pathlib import Path
