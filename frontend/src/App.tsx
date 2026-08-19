@@ -351,30 +351,24 @@ function IntakePage() {
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState("");
 
-  const syncNow = async () => {
-  if (syncing) return;
+  const load = async () => {
+    try {
+      const timestamp = Date.now();
 
-  setSyncing(true);
-  setLoadError("");
-  setSyncMessage("");
+      const [system, health] = await Promise.all([
+        api<SystemStatus>(`/api/v1/system/status?t=${timestamp}`),
+        api<ConnectorHealth>(`/api/v1/connectors/health?t=${timestamp}`),
+      ]);
 
-  try {
-    await api("/api/v1/connectors/sync", {
-      method: "POST",
-      body: JSON.stringify({ limit: 5 }),
-    });
-
-    await load();
-    setSyncMessage("Synced");
-  } catch (e) {
-    setLoadError(
-      e instanceof Error ? e.message : "Sync failed"
-    );
-  } finally {
-    setSyncing(false);
-  }
-};
-
+      setStatus(system);
+      setConnectors(health);
+      setLoadError("");
+    } catch (e) {
+      setLoadError(
+        e instanceof Error ? e.message : "Status unavailable"
+      );
+    }
+  };
 
   useEffect(() => {
     load();
@@ -385,6 +379,7 @@ function IntakePage() {
 
     setSyncing(true);
     setLoadError("");
+    setSyncMessage("");
 
     try {
       await api("/api/v1/connectors/sync", {
@@ -393,16 +388,19 @@ function IntakePage() {
       });
 
       await load();
+
+      setSyncMessage("Synced");
     } catch (e) {
       setLoadError(
         e instanceof Error ? e.message : "Sync failed"
       );
+      setSyncMessage("");
     } finally {
       setSyncing(false);
     }
   };
 
-    const count = (names: string[]) =>
+  const count = (names: string[]) =>
     status?.queue
       .filter((x) => names.includes(x.status))
       .reduce((sum, x) => sum + x.count, 0) || 0;
@@ -416,24 +414,28 @@ function IntakePage() {
       />
 
       <div className={`pipeline-note ${loadError ? "pipeline-error" : ""}`}>
-        <b>{loadError ? "Connection unavailable." : "Connected and syncing."}</b>{" "}
+        <b>
+          {loadError
+            ? "Connection unavailable."
+            : syncing
+              ? "Syncing..."
+              : syncMessage || "Connected and syncing."}
+        </b>{" "}
+
         {loadError ||
           "Eligible transfer calls are continuously discovered, matched, transcribed, and evaluated."}
       </div>
 
-     <div className="connector-heading">
-  <h3>Connector health</h3>
+      <div className="connector-heading">
+        <h3>Connector health</h3>
 
-  <div>
-    <button onClick={syncNow} disabled={syncing}>
-      {syncing ? "Syncing..." : "Sync now"}
-    </button>
+        <div>
+          <button onClick={syncNow} disabled={syncing}>
+            {syncing ? "Syncing..." : "Sync now"}
+          </button>
+        </div>
+      </div>
 
-    {syncMessage && (
-      <span className="success-text">{syncMessage}</span>
-    )}
-  </div>
-</div>
       <div className="pipeline-steps">
         {[
           [
@@ -454,10 +456,12 @@ function IntakePage() {
         ].map(([n, title, copy]) => (
           <div key={n}>
             <span>{n}</span>
+
             <p>
               <b>{title}</b>
               <small>{copy}</small>
             </p>
+
             <strong>{loadError ? "CHECK" : "ACTIVE"}</strong>
           </div>
         ))}
@@ -469,17 +473,22 @@ function IntakePage() {
           value={String(status?.active || 0)}
           detail=""
         />
+
         <Metric
           label="Downloaded"
-          value={String(count(["downloaded", "completed", "graded"]))}
+          value={String(
+            count(["downloaded", "completed", "graded"])
+          )}
           detail=""
         />
+
         <Metric
           label="Needs retry"
           value={String(status?.failed || 0)}
           detail=""
           tone="negative"
         />
+
         <Metric
           label="Stale"
           value={String(status?.stale || 0)}
