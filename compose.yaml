@@ -40,8 +40,8 @@ services:
       web:
         condition: service_healthy
 
-  sftp-sync:
-    container_name: qa-sftp-sync
+  vicidial-sync:
+    container_name: qa-vicidial-sync
     image: qa-report:latest
     network_mode: host
     env_file: .env.docker
@@ -49,8 +49,7 @@ services:
       INGEST_DIR: /app/ingested_audio
     volumes:
       - ./ingested_audio:/app/ingested_audio
-      - ./.ssh:/home/jason/qa-report/.ssh:ro
-    command: ["/bin/sh", "-c", "while true; do python sftp_sync.py; sleep $${SFTP_SYNC_INTERVAL_SECONDS:-120}; done"]
+    command: ["python", "vicidial_db_sync.py", "--scheduled"]
     restart: unless-stopped
     init: true
     depends_on:

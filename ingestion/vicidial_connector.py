@@ -5,9 +5,10 @@ import hashlib
 import json
 import os
 import re
+from ftplib import FTP, FTP_TLS
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -23,6 +24,7 @@ from config import (
     VICIDIAL_DB_PORT,
     VICIDIAL_DB_USER,
     VICIDIAL_HTTP_TIMEOUT,
+    VICIDIAL_FTP_TIMEOUT,
     VICIDIAL_LOOKBACK_DAYS,
     VICIDIAL_MAX_ATTEMPTS,
     VICIDIAL_MAX_DOWNLOADS_PER_RUN,
@@ -62,6 +64,37 @@ class VicidialRecording:
     user_group: str | None = None
     transfer_status: str | None = None
     source_table: str | None = None
+    list_id: str | None = None
+
+
+def source_route(source: str) -> dict | None:
+    """Return one administrator-defined route; never infer from a filename."""
+    return config.VICIDIAL_SOURCE_ROUTES.get((source or "").strip().casefold())
+
+
+def build_ftp_path(route: dict, call_date: datetime, filename: str) -> str:
+    """Build and validate a source-owned FTP path from database metadata."""
+    if not call_date:
+        raise ValueError("Recording call date is missing.")
+    if not filename or filename != Path(filename).name or ".." in filename:
+        raise ValueError("Recording filename is unsafe.")
+    root = PurePosixPath(str(route["ftp_root"]))
+    template = str(route["ftp_path_template"])
+    try:
+        rendered = template.format(
+            date=call_date.strftime(str(route["ftp_date_format"])),
+            filename=filename,
+        )
+    except (KeyError, ValueError) as exc:
+        raise ValueError("FTP path template is invalid.") from exc
+    candidate = PurePosixPath(rendered)
+    if ".." in candidate.parts or not candidate.is_absolute():
+        raise ValueError("FTP path is unsafe.")
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("FTP path is outside the configured source root.") from exc
+    return candidate.as_posix()
 
 
 def _sql_identifier(value: str, *, required: bool = False) -> str | None:
@@ -126,23 +159,31 @@ def _sha256(path: Path) -> str:
 
 
 class VicidialRecordingConnector:
-    def __init__(self, source_name: str = VICIDIAL_SOURCE_NAME):
-        self.source_name = source_name
+    def __init__(self, source_name: str = VICIDIAL_SOURCE_NAME, route: dict | None = None):
+        self.route = route
+        self.source_color = str(route.get("color")) if route else None
+        self.source_name = (
+            f"vicidial_{self.source_color.casefold()}" if self.source_color else source_name
+        )
 
     def connect_source(self):
-        if not all((VICIDIAL_DB_HOST, VICIDIAL_DB_USER, VICIDIAL_DB_PASSWORD)):
+        host = self.route.get("db_host") if self.route else VICIDIAL_DB_HOST
+        port = self.route.get("db_port") if self.route else VICIDIAL_DB_PORT
+        name = self.route.get("db_name") if self.route else VICIDIAL_DB_NAME
+        user = self.route.get("db_user") if self.route else VICIDIAL_DB_USER
+        password = self.route.get("db_password") if self.route else VICIDIAL_DB_PASSWORD
+        if not all((host, user, password)):
             raise RuntimeError(
-                "VICIDIAL_DB_HOST, VICIDIAL_DB_USER, and "
-                "VICIDIAL_DB_PASSWORD must be configured."
+                f"{self.source_color or 'VICIdial'} database credentials are not configured."
             )
         import pymysql
 
         return pymysql.connect(
-            host=VICIDIAL_DB_HOST,
-            port=VICIDIAL_DB_PORT,
-            user=VICIDIAL_DB_USER,
-            password=VICIDIAL_DB_PASSWORD,
-            database=VICIDIAL_DB_NAME,
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            database=name,
             connect_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
             read_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
             cursorclass=pymysql.cursors.DictCursor,
@@ -256,7 +297,7 @@ class VicidialRecordingConnector:
         transfers: dict[tuple[str, str], dict] = {}
         for table, date_column, close_column in tables:
             close_select = f", {close_column} AS closecallid" if close_column else ", NULL AS closecallid"
-            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, status,
+            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, list_id, status,
                        {date_column} AS call_date{close_select}
                        FROM {table}
                        WHERE {date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
@@ -300,6 +341,7 @@ class VicidialRecordingConnector:
                 user_group=call.get("user_group"),
                 transfer_status=call.get("status"),
                 source_table=call.get("source_table"),
+                list_id=str(call["list_id"]) if call.get("list_id") is not None else None,
             ))
         return recordings[: max(1, config.VICIDIAL_MAX_DOWNLOADS_PER_RUN * 5)]
 
@@ -332,6 +374,38 @@ class VicidialRecordingConnector:
             raise IOError("Recording server returned an empty file.")
         return total
 
+    def _download_ftp(self, remote_path: str, destination: Path) -> int:
+        route = self.route
+        if not route:
+            raise RuntimeError("Unmapped Source")
+        if not all((route.get("ftp_host"), route.get("ftp_username"), route.get("ftp_password"))):
+            raise RuntimeError(f"{self.source_color} FTP credentials are not configured.")
+        client_class = FTP_TLS if route.get("ftp_tls") else FTP
+        client = client_class()
+        total = 0
+        try:
+            client.connect(route["ftp_host"], int(route["ftp_port"]), timeout=VICIDIAL_FTP_TIMEOUT)
+            client.login(route["ftp_username"], route["ftp_password"])
+            client.set_pasv(bool(route.get("ftp_passive", True)))
+            if route.get("ftp_tls"):
+                client.prot_p()
+            with destination.open("wb") as handle:
+                def write(chunk: bytes):
+                    nonlocal total
+                    handle.write(chunk)
+                    total += len(chunk)
+                client.retrbinary(f"RETR {remote_path}", write)
+        except Exception as exc:
+            raise IOError(f"{self.source_color} FTP transfer failed ({type(exc).__name__}).") from exc
+        finally:
+            try:
+                client.quit()
+            except Exception:
+                client.close()
+        if total == 0:
+            raise IOError(f"{self.source_color} FTP returned an empty file.")
+        return total
+
     def sync_once(self) -> dict:
         init_db()
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
@@ -349,6 +423,17 @@ class VicidialRecordingConnector:
                     ended = ended.replace(tzinfo=ZoneInfo(VICIDIAL_SOURCE_TIMEZONE))
                 modified = int(
                     (started or datetime.now(timezone.utc)).timestamp()
+                )
+                use_ftp = bool(config.ENABLE_VICIDIAL_FTP_RECORDINGS)
+                routing_reason = (
+                    f"Database source {self.source_color} mapped to {self.source_color} FTP"
+                    if use_ftp and self.route else
+                    "Unmapped Source" if use_ftp else
+                    "Legacy HTTP archive route"
+                )
+                remote_path = (
+                    build_ftp_path(self.route, started, remote.filename)
+                    if use_ftp and self.route else remote.location
                 )
                 metadata = {
                     "source_call_id": remote.vicidial_id or remote.recording_id,
@@ -373,16 +458,32 @@ class VicidialRecordingConnector:
                     "answered_status": remote.answered_status,
                     "voicemail_detected": remote.voicemail_detected,
                     "vicidial_system": self.source_name,
+                    "dialer_source": self.source_name,
+                    "source_color": self.source_color,
+                    "ftp_server": self.route.get("ftp_host") if use_ftp and self.route else None,
+                    "ftp_protocol": ("ftps" if self.route.get("ftp_tls") else "ftp") if use_ftp and self.route else None,
+                    "remote_path": remote_path,
+                    "recording_id": remote.recording_id,
                     "campaign_id": remote.campaign_id,
                     "user_group": remote.user_group,
                     "transfer_status": remote.transfer_status,
                     "source_table": remote.source_table,
+                    "list_id": remote.list_id,
                     "source_identity": f"{self.source_name}:{remote.lead_id}:{remote.uniqueid}",
+                    "recording_identity": f"{self.source_name}:{remote.recording_id}",
+                    "routing_reason": routing_reason,
                 }
+                duplicate = qa_conn.execute(
+                    "SELECT ingestion_id, status FROM IngestedRecordings WHERE source=? AND record_id=? LIMIT 1",
+                    (self.source_name, remote.recording_id),
+                ).fetchone()
+                if duplicate:
+                    stats["skipped"] += 1
+                    continue
                 row = observe_remote_recording(
                     qa_conn,
                     source=self.source_name,
-                    remote_path=remote.location,
+                    remote_path=remote_path,
                     filename=remote.filename,
                     remote_size=max(remote.length_in_sec, 0),
                     remote_modified_at=modified,
@@ -406,7 +507,10 @@ class VicidialRecordingConnector:
                     update_ingestion_status(
                         qa_conn, row["ingestion_id"], "downloading"
                     )
-                    size = self._download(remote.location, temporary)
+                    size = (
+                        self._download_ftp(remote_path, temporary)
+                        if use_ftp else self._download(remote.location, temporary)
+                    )
                     os.replace(temporary, destination)
                     update_ingestion_status(
                         qa_conn,
