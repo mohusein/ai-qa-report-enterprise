@@ -172,7 +172,7 @@ class TransferCursor:
                  "status": "XFER", "call_date": datetime(2026, 8, 19),
                  "closecallid": None},
                 {"lead_id": 11, "uniqueid": "call-11", "user": "agent",
-                 "user_group": "team", "campaign_id": "IDR", "list_id": 5,
+                 "user_group": "team", "campaign_id": "EXCLUDED", "list_id": 5,
                  "status": "XFER", "call_date": datetime(2026, 8, 19),
                  "closecallid": None},
             ]
@@ -194,9 +194,9 @@ class TransferConnection:
     def cursor(self): return TransferCursor(self)
 
 
-def test_transfer_selection_is_xfer_only_and_excludes_phase_one_idr(monkeypatch):
+def test_transfer_selection_is_xfer_only_and_honors_campaign_exclusions(monkeypatch):
     monkeypatch.setattr(connector_module.config, "VICIDIAL_TRANSFER_STATUSES", ("XFER",))
-    monkeypatch.setattr(connector_module.config, "VICIDIAL_EXCLUDED_CAMPAIGNS", ("IDR", "IDRDEBT"))
+    monkeypatch.setattr(connector_module.config, "VICIDIAL_EXCLUDED_CAMPAIGNS", ("EXCLUDED",))
     monkeypatch.setattr(connector_module.config, "VICIDIAL_ENABLED_CAMPAIGNS", ())
     connection = TransferConnection()
     rows = VicidialRecordingConnector("red", source_route("red"))._discover_transferred_recordings(connection)

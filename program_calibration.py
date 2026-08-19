@@ -1,4 +1,4 @@
-"""Official structured grading for non-IDR calibration profiles."""
+"""Official structured grading for active calibration profiles."""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -11,8 +11,8 @@ from engine import (
     QAEngine, announced_transfer_evidence, completed_transfer_evidence,
     get_openai_client,
 )
-from non_idr_classifier import classify_non_idr
-from non_idr_hangup import detect_non_idr_call_end
+from program_classifier import classify_program
+from call_end_detection import detect_call_end
 from rubric import evidence_is_verifiable
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
@@ -98,11 +98,6 @@ Return strict JSON with a criteria array and a short summary."""
 
 def grade_program_call(transcript: str, metadata: dict) -> dict:
     metadata = dict(metadata or {})
-    # Phase 1 is additive. Existing IDR calibration and grading stay untouched.
-    campaign = str(metadata.get("campaign_id") or metadata.get("source_program") or "").upper()
-    if campaign in {"IDR", "IDRDEBT"}:
-        return _terminal_result("UNKNOWN", "COMPLETE_CALL", "REVIEW_REQUIRED",
-                                "IDR is excluded from the Phase 1 program calibration path.")
     deterministic_transfer = completed_transfer_evidence(transcript)
     transfer_announcement = announced_transfer_evidence(transcript)
     if deterministic_transfer:
@@ -111,10 +106,10 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
     if transfer_announcement:
         metadata["transfer_announced"] = True
         metadata["transfer_announcement_evidence"] = transfer_announcement
-    classification = classify_non_idr(transcript, metadata)
+    classification = classify_program(transcript, metadata)
     program = classification["primary_program"]
     program = "MAGNOLIA" if program == "MAGVA" else program
-    call_end = detect_non_idr_call_end(transcript, metadata)
+    call_end = detect_call_end(transcript, metadata)
     call_type = classify_call_type(transcript, metadata, call_end)
     confidence = float(classification.get("program_confidence") or 0)
     if program not in PROFILES or classification.get("classification_status") == "manual_review":

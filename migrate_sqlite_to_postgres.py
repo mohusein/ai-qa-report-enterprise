@@ -18,13 +18,11 @@ TABLES = (
     "CallEvaluations",
     "CallGroupRecordings",
     "EvaluationReviews",
-    "NonIDRScriptEvaluations",
 )
 SEQUENCES = {
     "CallEvaluations": "evaluation_id",
     "IngestedRecordings": "ingestion_id",
     "EvaluationReviews": "review_id",
-    "NonIDRScriptEvaluations": "non_idr_evaluation_id",
 }
 
 

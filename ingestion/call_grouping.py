@@ -398,8 +398,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
     ))
     transfer_received = any(bool(row_metadata(row).get("transfer_received")) for row in rows)
     is_transfer = len(rows) > 1 or len(agent_usernames) > 1 or bool(transfer_destinations) or transfer_received
-    # A platform-confirmed inbound transfer is still a normal customer/IDR
-    # conversation. It is not automatically a two-agent handoff.
+    # A platform-confirmed inbound transfer is not automatically a two-agent handoff.
     two_agent_conversation = len(rows) > 1 or len(agent_usernames) > 1
     metadata = {
         "call_group_id": call_group_id,
@@ -417,7 +416,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
             "This is a transferred call. Two agents may speak to each other during "
             "the handoff; do not treat agent-to-agent statements as customer answers."
             if two_agent_conversation else (
-                "Ytel confirmed that the IDR agent received this inbound transfer."
+                "The dialer confirmed that the agent received this inbound transfer."
                 if transfer_received else None
             )
         ),

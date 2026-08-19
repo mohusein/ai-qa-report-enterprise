@@ -33,7 +33,7 @@ def install_response(monkeypatch, response):
     create = lambda **kwargs: response
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     monkeypatch.setattr(calibration, "get_openai_client", lambda: client)
-    monkeypatch.setattr(calibration, "detect_non_idr_call_end", lambda *_: {
+    monkeypatch.setattr(calibration, "detect_call_end", lambda *_: {
         "call_end_reason": "COMPLETED", "hangup_party": None,
     })
 

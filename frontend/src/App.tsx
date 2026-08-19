@@ -63,7 +63,7 @@ const sampleDashboard: Dashboard = {
   ],
   by_client: [
     { label: "Consumer Relief Group", count: 420 },
-    { label: "VA / ICONIC", count: 384 },
+    { label: "US Home Advisors", count: 384 },
     { label: "Magnolia", count: 366 },
   ],
   by_campaign: [
@@ -73,7 +73,7 @@ const sampleDashboard: Dashboard = {
   ],
   by_dialer: [
     { label: "VICIdial", count: 760 },
-    { label: "Ytel", count: 488 },
+    { label: "VICIdial Blue", count: 488 },
   ],
   by_agent: [
     { label: "Sample agent A", count: 98 },
@@ -86,7 +86,7 @@ const sampleDashboard: Dashboard = {
   ],
   by_calibration: [
     { label: "Debt", count: 420 },
-    { label: "VA / ICONIC", count: 384 },
+    { label: "VA", count: 384 },
     { label: "Magnolia", count: 366 },
   ],
 };
@@ -271,7 +271,7 @@ function Filters({
         <button onClick={() => setFilters(emptyFilters)}>Clear</button>
       </div>
       {select("client", "Client", options.clients)}
-      {select("dialer", "Dialer", [...VALID_DIALERS])}          // unknown dialer is from the ytel api. will leave this alone for now
+      {select("dialer", "Dialer", [...VALID_DIALERS])}
       {select("campaign", "Campaign", options.campaigns)}
       {select("agent", "Agent", options.agents)}
       {select("team", "Team", options.teams)}

@@ -118,7 +118,7 @@ set +a
 curl --fail --silent --show-error \
   -H "X-API-Key: ${WHISPER_API_KEY}" \
   "${WHISPER_API_URL}/health"
-docker compose up -d --build --force-recreate web worker ytel-sync
+docker compose up -d --build --force-recreate web worker vicidial-sync
 docker compose ps
 docker compose logs --tail=100 web worker
 curl --fail http://127.0.0.1:8502/health
