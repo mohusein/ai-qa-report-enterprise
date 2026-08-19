@@ -13,8 +13,10 @@ from config import (
     INGEST_DIR, SFTP_HOST, SFTP_KNOWN_HOSTS_FILE, SFTP_LOOKBACK_DAYS,
     SFTP_MAX_ATTEMPTS, SFTP_MAX_DOWNLOADS_PER_RUN, SFTP_MIN_FILE_AGE_SECONDS,
     SFTP_PORT, SFTP_PRIVATE_KEY_FILE, SFTP_ROOT, SFTP_USERNAME,
-    SFTP_SOURCE_NAME, SFTP_SOURCE_TIMEZONE,
+    SFTP_SOURCE_NAME, SFTP_SOURCE_TIMEZONE, DIALER_SERVERS
 )
+
+
 from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
 from file_parser import parse_filename
 from ingestion.metadata_client import MetadataClient, NullMetadataClient
@@ -38,39 +40,67 @@ def sha256_file(path: Path) -> str:
 
 class SFTPRecordingConnector:
     def __init__(
-        self,
-        metadata_client: MetadataClient | None = None,
-        source_name: str = SFTP_SOURCE_NAME,
+            self,
+            dialer: str,
+            metadata_client: MetadataClient | None = None,
     ):
         self.metadata_client = metadata_client or NullMetadataClient()
-        self.source_name = source_name
+
+        if dialer not in DIALER_SERVERS:
+            raise ValueError(
+                f"Unknown dialer: {dialer}. "
+                f"Available dialers: {', '.join(DIALER_SERVERS)}"
+            )
+
+        self.dialer = dialer
+        self.server = DIALER_SERVERS[dialer]
+
+        self.source_name = self.server["name"] or dialer
         self.ssh = None
         self.sftp = None
 
     def connect(self):
-        if not all((SFTP_HOST, SFTP_USERNAME, SFTP_PRIVATE_KEY_FILE, SFTP_KNOWN_HOSTS_FILE)):
+        if not all(
+                (
+                        self.server["host"],
+                        self.server["username"],
+                        self.server["password"],
+                )
+        ):
             raise RuntimeError(
-                "SFTP_HOST, SFTP_USERNAME, SFTP_PRIVATE_KEY_FILE, and "
-                "SFTP_KNOWN_HOSTS_FILE must be configured."
+                f"{self.dialer} is missing SFTP host, username, or password."
             )
+
         import paramiko
 
         ssh = paramiko.SSHClient()
-        ssh.load_host_keys(SFTP_KNOWN_HOSTS_FILE)
-        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+
+        # We still verify the server host key when a known-hosts file is
+        # configured. Otherwise, fail rather than silently trusting an unknown
+        # server.
+        if SFTP_KNOWN_HOSTS_FILE:
+            ssh.load_host_keys(SFTP_KNOWN_HOSTS_FILE)
+            ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+        else:
+            raise RuntimeError(
+                "SFTP_KNOWN_HOSTS_FILE must be configured for secure SFTP connections."
+            )
+
         ssh.connect(
-            hostname=SFTP_HOST,
-            port=SFTP_PORT,
-            username=SFTP_USERNAME,
-            key_filename=SFTP_PRIVATE_KEY_FILE,
+            hostname=self.server["host"],
+            port=self.server["port"],
+            username=self.server["username"],
+            password=self.server["password"],
             look_for_keys=False,
             allow_agent=False,
             timeout=20,
             banner_timeout=20,
             auth_timeout=20,
         )
+
         self.ssh = ssh
         self.sftp = ssh.open_sftp()
+
         return self
 
     def close(self):

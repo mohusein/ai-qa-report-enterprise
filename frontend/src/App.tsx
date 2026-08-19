@@ -23,6 +23,14 @@ type Filters = {
   date_to: string;
   q: string;
 };
+
+// stops the "unknown dialer" option from popping up in menu
+const VALID_DIALERS = [
+  "Red Vici",
+  "Blue Vici",
+  "Green Vici",
+] as const;
+
 const emptyFilters: Filters = {
   dialer: "all",
   campaign: "all",
@@ -260,7 +268,7 @@ function Filters({
         <button onClick={() => setFilters(emptyFilters)}>Clear</button>
       </div>
       {select("client", "Client", options.clients)}
-      {select("dialer", "Dialer", options.dialers)}
+      {select("dialer", "Dialer", [...VALID_DIALERS])}
       {select("campaign", "Campaign", options.campaigns)}
       {select("agent", "Agent", options.agents)}
       {select("team", "Team", options.teams)}
@@ -314,7 +322,7 @@ function Calls({
                   <small>{call.lead_id || call.call_uuid}</small>
                 </td>
                 <td>
-                  {call.vicidial_system || "Unknown"}
+                  {call.vicidial_system && <i>{call.vicidial_system}</i>}
                   <small>{call.campaign_id || "Unknown campaign"}</small>
                 </td>
                 <td>
