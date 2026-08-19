@@ -9,7 +9,7 @@ from ftplib import FTP, FTP_TLS
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlunparse
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -65,6 +65,10 @@ class VicidialRecording:
     transfer_status: str | None = None
     source_table: str | None = None
     list_id: str | None = None
+    source_id: str | None = None
+    vendor_lead_code: str | None = None
+    campaign_name: str | None = None
+    agent_name: str | None = None
 
 
 def source_route(source: str) -> dict | None:
@@ -95,6 +99,30 @@ def build_ftp_path(route: dict, call_date: datetime, filename: str) -> str:
     except ValueError as exc:
         raise ValueError("FTP path is outside the configured source root.") from exc
     return candidate.as_posix()
+
+
+def resolve_source_metadata(metadata: dict, route: dict) -> dict:
+    """Resolve client/program through administrator-owned DB metadata mappings."""
+    try:
+        mappings = json.loads(config.VICIDIAL_CLIENT_MAPPING_JSON or "{}")
+    except json.JSONDecodeError:
+        mappings = {}
+    if not isinstance(mappings, dict):
+        mappings = {}
+    keys = (
+        ("campaign_id", metadata.get("campaign_id")),
+        ("list_id", metadata.get("list_id")),
+        ("source_id", metadata.get("source_id")),
+        ("vendor_lead_code", metadata.get("vendor_lead_code")),
+    )
+    for kind, value in keys:
+        result = mappings.get(kind, {}).get(str(value)) if value not in (None, "") else None
+        if isinstance(result, dict):
+            return {**result, "client_resolution_method": kind}
+    return {
+        "calibration_hint": route.get("fallback_calibration"),
+        "client_resolution_method": "configured_dialer_fallback",
+    }
 
 
 def _sql_identifier(value: str, *, required: bool = False) -> str | None:
@@ -159,12 +187,14 @@ def _sha256(path: Path) -> str:
 
 
 class VicidialRecordingConnector:
-    def __init__(self, source_name: str = VICIDIAL_SOURCE_NAME, route: dict | None = None):
+    def __init__(self, source_name: str = VICIDIAL_SOURCE_NAME, route: dict | None = None,
+                 max_downloads: int | None = None):
         self.route = route
         self.source_color = str(route.get("color")) if route else None
         self.source_name = (
             f"vicidial_{self.source_color.casefold()}" if self.source_color else source_name
         )
+        self.max_downloads = max(1, max_downloads or VICIDIAL_MAX_DOWNLOADS_PER_RUN)
 
     def connect_source(self):
         host = self.route.get("db_host") if self.route else VICIDIAL_DB_HOST
@@ -235,7 +265,7 @@ class VicidialRecordingConnector:
                 sql,
                 (
                     max(1, VICIDIAL_LOOKBACK_DAYS),
-                    max(1, VICIDIAL_MAX_DOWNLOADS_PER_RUN * 5),
+                    self.max_downloads * 5,
                 ),
             )
             rows = cursor.fetchall()
@@ -318,12 +348,13 @@ class VicidialRecordingConnector:
 
         recordings: list[VicidialRecording] = []
         for (lead_id, uniqueid), call in transfers.items():
-            recording = self._find_recording(source_conn, lead_id, uniqueid)
+            recording = self._find_recording(source_conn, uniqueid)
             if recording is None and call.get("closecallid"):
-                recording = self._find_recording(source_conn, lead_id, str(call["closecallid"]))
+                recording = self._find_recording(source_conn, str(call["closecallid"]))
             if recording is None:
                 continue
-            location = str(recording["location"])
+            enrichment = self._enrich_call(source_conn, lead_id, call)
+            location = str(recording.get("location") or recording.get("filename") or "")
             recordings.append(VicidialRecording(
                 recording_id=str(recording["recording_id"]),
                 filename=str(recording.get("filename") or Path(urlparse(location).path).name),
@@ -342,22 +373,42 @@ class VicidialRecordingConnector:
                 transfer_status=call.get("status"),
                 source_table=call.get("source_table"),
                 list_id=str(call["list_id"]) if call.get("list_id") is not None else None,
+                source_id=enrichment.get("source_id"),
+                vendor_lead_code=enrichment.get("vendor_lead_code"),
+                campaign_name=enrichment.get("campaign_name"),
+                agent_name=enrichment.get("agent_name"),
             ))
-        return recordings[: max(1, config.VICIDIAL_MAX_DOWNLOADS_PER_RUN * 5)]
+        return recordings[: self.max_downloads * 5]
 
     @staticmethod
-    def _find_recording(source_conn, lead_id: str, vicidial_id: str):
+    def _find_recording(source_conn, vicidial_id: str):
         with source_conn.cursor() as cursor:
             cursor.execute(
                 """SELECT recording_id, filename, location, user, start_time,
                           end_time, length_in_sec
                    FROM recording_log
-                   WHERE lead_id=%s AND vicidial_id=%s
-                     AND location IS NOT NULL AND location<>''
+                   WHERE vicidial_id=%s
                    ORDER BY start_time DESC LIMIT 1""",
-                (lead_id, vicidial_id),
+                (vicidial_id,),
             )
             return cursor.fetchone()
+
+    @staticmethod
+    def _enrich_call(source_conn, lead_id: str, call: dict) -> dict:
+        result = {}
+        lookups = (
+            ("SELECT source_id, vendor_lead_code, list_id FROM vicidial_list WHERE lead_id=%s LIMIT 1", (lead_id,)),
+            ("SELECT campaign_name FROM vicidial_campaigns WHERE campaign_id=%s LIMIT 1", (call.get("campaign_id"),)),
+            ("SELECT full_name AS agent_name FROM vicidial_users WHERE user=%s LIMIT 1", (call.get("user"),)),
+        )
+        for sql, params in lookups:
+            try:
+                with source_conn.cursor() as cursor:
+                    cursor.execute(sql, params)
+                    result.update(cursor.fetchone() or {})
+            except Exception:
+                continue
+        return result
 
     def _download(self, location: str, destination: Path) -> int:
         url = _safe_recording_url(location)
@@ -406,6 +457,71 @@ class VicidialRecordingConnector:
             raise IOError(f"{self.source_color} FTP returned an empty file.")
         return total
 
+    def _source_http_url(self, location: str) -> str | None:
+        candidate = urlparse(location or "")
+        if candidate.scheme not in {"http", "https"} or not candidate.hostname:
+            return None
+        if candidate.username or candidate.password or candidate.query or candidate.fragment:
+            raise ValueError("Recording URL contains unsupported components.")
+        if ".." in unquote(candidate.path).split("/"):
+            raise ValueError("Recording URL contains an unsafe path.")
+        rewrites = self.route.get("http_rewrites", {}) if self.route else {}
+        target_host = rewrites.get(candidate.hostname, candidate.hostname)
+        allowed_hosts = set(rewrites.values()) | set(rewrites.keys())
+        if allowed_hosts and target_host not in allowed_hosts:
+            raise ValueError(f"{self.source_color} recording URL host is not configured.")
+        port = f":{candidate.port}" if candidate.port else ""
+        return urlunparse(candidate._replace(netloc=f"{target_host}{port}"))
+
+    @staticmethod
+    def _validate_audio(path: Path) -> None:
+        if not path.exists() or path.stat().st_size == 0:
+            raise IOError("Recording server returned an empty file.")
+        prefix = path.read_bytes()[:64].lstrip().lower()
+        if prefix.startswith((b"<html", b"<!doctype", b"<?xml")):
+            raise IOError("Recording server returned a non-audio response.")
+
+    @staticmethod
+    def _ftp_filenames(filename: str) -> list[str]:
+        safe = Path(filename).name
+        if not safe or safe != filename or ".." in safe:
+            raise ValueError("Recording filename is unsafe.")
+        return [safe] if Path(safe).suffix else [safe + ext for ext in (".mp3", ".wav", ".gsm")]
+
+    def _retrieve(self, remote: VicidialRecording, started: datetime, destination: Path):
+        errors = []
+        http_url = self._source_http_url(remote.location)
+        if http_url:
+            try:
+                size = self._download_url(http_url, destination)
+                self._validate_audio(destination)
+                return size, "HTTP", http_url
+            except Exception as exc:
+                destination.unlink(missing_ok=True)
+                errors.append(type(exc).__name__)
+        for filename in self._ftp_filenames(remote.filename):
+            ftp_path = build_ftp_path(self.route, started, filename)
+            try:
+                size = self._download_ftp(ftp_path, destination)
+                self._validate_audio(destination)
+                return size, "FTPS" if self.route.get("ftp_tls") else "FTP", ftp_path
+            except Exception as exc:
+                destination.unlink(missing_ok=True)
+                errors.append(type(exc).__name__)
+        raise IOError(f"{self.source_color} recording retrieval failed ({', '.join(errors)}).")
+
+    def _download_url(self, url: str, destination: Path) -> int:
+        request = Request(url, headers={"User-Agent": "AI-QA-Ingestion/1.0"})
+        total = 0
+        with urlopen(request, timeout=VICIDIAL_HTTP_TIMEOUT) as response:
+            if getattr(response, "status", 200) != 200:
+                raise IOError(f"Recording server returned HTTP {response.status}.")
+            with destination.open("wb") as handle:
+                while chunk := response.read(1024 * 1024):
+                    handle.write(chunk)
+                    total += len(chunk)
+        return total
+
     def sync_once(self) -> dict:
         init_db()
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
@@ -432,7 +548,7 @@ class VicidialRecordingConnector:
                     "Legacy HTTP archive route"
                 )
                 remote_path = (
-                    build_ftp_path(self.route, started, remote.filename)
+                    f"vicidial://{self.source_color.casefold()}/{remote.recording_id}"
                     if use_ftp and self.route else remote.location
                 )
                 metadata = {
@@ -469,10 +585,16 @@ class VicidialRecordingConnector:
                     "transfer_status": remote.transfer_status,
                     "source_table": remote.source_table,
                     "list_id": remote.list_id,
+                    "source_id": remote.source_id,
+                    "vendor_lead_code": remote.vendor_lead_code,
+                    "campaign_name": remote.campaign_name,
+                    "agent_name": remote.agent_name,
                     "source_identity": f"{self.source_name}:{remote.lead_id}:{remote.uniqueid}",
                     "recording_identity": f"{self.source_name}:{remote.recording_id}",
                     "routing_reason": routing_reason,
                 }
+                if use_ftp and self.route:
+                    metadata.update(resolve_source_metadata(metadata, self.route))
                 duplicate = qa_conn.execute(
                     "SELECT ingestion_id, status FROM IngestedRecordings WHERE source=? AND record_id=? LIMIT 1",
                     (self.source_name, remote.recording_id),
@@ -492,7 +614,7 @@ class VicidialRecordingConnector:
                 eligible = (
                     row["status"] in {"discovered", "download_failed"}
                     and row["download_attempts"] < VICIDIAL_MAX_ATTEMPTS
-                    and stats["downloaded"] < VICIDIAL_MAX_DOWNLOADS_PER_RUN
+                    and stats["downloaded"] < self.max_downloads
                 )
                 if not eligible:
                     stats["skipped"] += 1
@@ -507,11 +629,16 @@ class VicidialRecordingConnector:
                     update_ingestion_status(
                         qa_conn, row["ingestion_id"], "downloading"
                     )
-                    size = (
-                        self._download_ftp(remote_path, temporary)
-                        if use_ftp else self._download(remote.location, temporary)
-                    )
+                    if use_ftp:
+                        size, retrieval_method, retrieval_path = self._retrieve(
+                            remote, started, temporary
+                        )
+                    else:
+                        size = self._download(remote.location, temporary)
+                        retrieval_method, retrieval_path = "HTTP", remote.location
                     os.replace(temporary, destination)
+                    metadata["retrieval_method"] = retrieval_method
+                    metadata["remote_path"] = retrieval_path
                     update_ingestion_status(
                         qa_conn,
                         row["ingestion_id"],
@@ -521,9 +648,9 @@ class VicidialRecordingConnector:
                     )
                     # Store the actual byte size after the HTTP download.
                     qa_conn.execute(
-                        "UPDATE IngestedRecordings SET remote_size=? "
+                        "UPDATE IngestedRecordings SET remote_size=?, metadata_json=? "
                         "WHERE ingestion_id=?",
-                        (size, row["ingestion_id"]),
+                        (size, json.dumps(metadata), row["ingestion_id"]),
                     )
                     qa_conn.commit()
                     stats["downloaded"] += 1

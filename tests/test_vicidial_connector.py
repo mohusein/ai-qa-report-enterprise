@@ -204,3 +204,44 @@ def test_transfer_selection_is_xfer_only_and_excludes_phase_one_idr(monkeypatch)
     transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(status)" in sql]
     assert transfer_queries
     assert all(params[1:] == ("XFER",) for _, params in transfer_queries)
+
+
+def test_recording_match_uses_uniqueid_even_when_lead_id_is_zero():
+    connection = TransferConnection()
+    row = VicidialRecordingConnector._find_recording(connection, "call-10")
+    assert row["recording_id"] == 99
+    sql, params = next((q for q in connection.queries if "FROM recording_log" in q[0]))
+    assert "lead_id" not in sql.split("WHERE", 1)[1]
+    assert params == ("call-10",)
+
+
+def test_http_is_attempted_before_ftp_fallback(tmp_path, monkeypatch):
+    route = {**source_route("green"), "ftp_username": "reader", "ftp_password": "secret"}
+    connector = VicidialRecordingConnector("green", route)
+    attempts = []
+    def fail_http(url, destination):
+        attempts.append(("http", url))
+        raise TimeoutError()
+    def pass_ftp(path, destination):
+        attempts.append(("ftp", path))
+        destination.write_bytes(b"ID3audio")
+        return 8
+    monkeypatch.setattr(connector, "_download_url", fail_http)
+    monkeypatch.setattr(connector, "_download_ftp", pass_ftp)
+    recording = VicidialRecording(
+        recording_id="1", filename="call", location="http://192.168.0.25/archive/call",
+        start_time=datetime(2026, 8, 19), length_in_sec=10, lead_id="0",
+        agent_username="agent", vicidial_id="call-10",
+    )
+    size, method, path = connector._retrieve(recording, recording.start_time, tmp_path / "x.part")
+    assert size == 8 and method == "FTP"
+    assert attempts[0] == ("http", "http://67.132.250.181/archive/call")
+    assert attempts[1][1] == "/recordings/2026-08-19/call.mp3"
+    assert path.endswith("call.mp3")
+
+
+def test_html_response_is_rejected_as_non_audio(tmp_path):
+    path = tmp_path / "bad.mp3"
+    path.write_bytes(b"<!doctype html><title>not found</title>")
+    with pytest.raises(IOError):
+        VicidialRecordingConnector._validate_audio(path)

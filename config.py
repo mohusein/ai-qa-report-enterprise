@@ -160,10 +160,12 @@ ENABLE_VICIDIAL_FTP_RECORDINGS = os.getenv(
 VICIDIAL_FTP_TIMEOUT = max(5, int(os.getenv("VICIDIAL_FTP_TIMEOUT", "60")))
 
 
-def _ftp_route(color: str, default_host: str, default_root: str) -> dict:
+def _ftp_route(color: str, default_host: str, default_root: str, rewrites: dict) -> dict:
     prefix = color.upper()
     return {
         "color": color.title(),
+        "enabled": os.getenv(f"{prefix}_VICIDIAL_ENABLED", "true").lower()
+        in {"1", "true", "yes", "on"},
         "db_host": os.getenv(f"{prefix}_DB_HOST", ""),
         "db_port": int(os.getenv(f"{prefix}_DB_PORT", "3306")),
         "db_name": os.getenv(f"{prefix}_DB_NAME", "asterisk"),
@@ -173,7 +175,9 @@ def _ftp_route(color: str, default_host: str, default_root: str) -> dict:
         "ftp_port": int(os.getenv(f"{prefix}_FTP_PORT", "21")),
         "ftp_username": os.getenv(f"{prefix}_FTP_USERNAME", ""),
         "ftp_password": os.getenv(f"{prefix}_FTP_PASSWORD", ""),
-        "ftp_root": os.getenv(f"{prefix}_FTP_ROOT", default_root),
+        "ftp_root": os.getenv(
+            f"{prefix}_FTP_BASE_PATH", os.getenv(f"{prefix}_FTP_ROOT", default_root)
+        ),
         "ftp_path_template": os.getenv(
             f"{prefix}_FTP_PATH_TEMPLATE", f"{default_root}/{{date}}/{{filename}}"
         ),
@@ -182,14 +186,24 @@ def _ftp_route(color: str, default_host: str, default_root: str) -> dict:
         in {"1", "true", "yes", "on"},
         "ftp_tls": os.getenv(f"{prefix}_FTP_TLS", "false").lower()
         in {"1", "true", "yes", "on"},
+        "http_rewrites": rewrites,
+        "fallback_calibration": {"RED": "VA", "GREEN": "MAGNOLIA", "BLUE": "DEBT"}[prefix],
     }
 
 
 VICIDIAL_SOURCE_ROUTES = {
-    "red": _ftp_route("red", "206.80.213.21", "/RecordingsVA"),
-    "green": _ftp_route("green", "206.80.213.23", "/recordings"),
-    "blue": _ftp_route("blue", "192.168.8.54", "/recordings"),
+    "red": _ftp_route("red", "206.80.213.21", "/RecordingsVA", {
+        "192.168.0.28": "206.80.213.28", "192.168.0.27": "206.80.213.27",
+        "192.168.0.29": "206.80.213.29",
+    }),
+    "green": _ftp_route("green", "206.80.213.23", "/recordings", {
+        "192.168.0.25": "67.132.250.181",
+    }),
+    "blue": _ftp_route("blue", "192.168.8.54", "/recordings", {
+        "192.168.9.29": "65.132.159.78",
+    }),
 }
+VICIDIAL_CLIENT_MAPPING_JSON = os.getenv("VICIDIAL_CLIENT_MAPPING_JSON", "{}")
 VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")
 VICIDIAL_DB_PORT = int(os.getenv("VICIDIAL_DB_PORT", "3306"))
 VICIDIAL_DB_NAME = os.getenv("VICIDIAL_DB_NAME", "asterisk")
@@ -199,7 +213,7 @@ ENABLE_VICIDIAL_DB_INGESTION = os.getenv(
     "ENABLE_VICIDIAL_DB_INGESTION", "true"
 ).lower() in {"1", "true", "yes", "on"}
 VICIDIAL_SYNC_INTERVAL_SECONDS = max(
-    30, int(os.getenv("VICIDIAL_SYNC_INTERVAL_SECONDS", "120"))
+    30, int(os.getenv("VICIDIAL_SYNC_INTERVAL_SECONDS", "300"))
 )
 VICIDIAL_DB_CONNECT_TIMEOUT = int(os.getenv("VICIDIAL_DB_CONNECT_TIMEOUT", "10"))
 VICIDIAL_SOURCE_TIMEZONE = os.getenv("VICIDIAL_SOURCE_TIMEZONE", "UTC")
