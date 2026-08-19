@@ -27,9 +27,9 @@ type Filters = {
 
 // only print the valid dialers
 const VALID_DIALERS = [
-  "Red Vici",
-  "Blue Vici",
-  "Green Vici",
+  "Red Vici (VA) ",
+  "Blue Vici (Debt)",
+  "Green Vici (Mortgage)",
 ] as const;
 
 const emptyFilters: Filters = {
