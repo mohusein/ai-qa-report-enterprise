@@ -33,7 +33,9 @@ TRANSCRIPTION_LANGUAGE = os.getenv("TRANSCRIPTION_LANGUAGE", "en").strip()
 TRANSCRIPTION_PROMPT = os.getenv(
     "TRANSCRIPTION_PROMPT",
     "America's Resource Center, US Home Advisors, Magnolia Bank, VA, FHA, "
-    "Conventional, debt relief, equity disbursement, federal tax debt",
+    "Conventional, Consumer Relief Group, debt relief, Freedom, Accredited, "
+    "National Debt Relief, Pacific Debt, New Era, Turnbull, Achieve, GRT, "
+    "equity disbursement, federal tax debt, unsecured personal loans",
 ).strip()
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small.en").strip()
 LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "cpu").strip().lower()
@@ -65,7 +67,7 @@ NON_IDR_SCRIPT_CLASSIFICATION_MODE = os.getenv(
 MINIMUM_GRADABLE_SCRIPT_STEPS = {
     "DEBT": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_DEBT", "3"))),
     "VA": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_VA", "3"))),
-    "MAGVA": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_MAGVA", "3"))),
+    "MAGNOLIA": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_MAGNOLIA", "3"))),
 }
 LOCAL_AI_BASE_URL = os.getenv("LOCAL_AI_BASE_URL", "http://localhost:11434/v1")
 
@@ -100,6 +102,25 @@ SFTP_LOOKBACK_DAYS = int(os.getenv("SFTP_LOOKBACK_DAYS", "2"))
 SFTP_MIN_FILE_AGE_SECONDS = int(os.getenv("SFTP_MIN_FILE_AGE_SECONDS", "120"))
 SFTP_MAX_DOWNLOADS_PER_RUN = int(os.getenv("SFTP_MAX_DOWNLOADS_PER_RUN", "100"))
 SFTP_MAX_ATTEMPTS = int(os.getenv("SFTP_MAX_ATTEMPTS", "3"))
+
+# --- Ytel CCaaS recording ingestion ---
+ENABLE_YTEL_INGESTION = os.getenv("ENABLE_YTEL_INGESTION", "false").casefold() == "true"
+YTEL_API_BASE_URL = os.getenv("YTEL_API_BASE_URL", "https://api.ytel.com").rstrip("/")
+YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
+YTEL_SOURCE_NAME = os.getenv("YTEL_SOURCE_NAME", "ytel_ccaas_recordings")
+YTEL_IDR_AGENTS = tuple(
+    value.strip()
+    for value in os.getenv("YTEL_IDR_AGENTS", "").split(",")
+    if value.strip()
+)
+YTEL_LOOKBACK_DAYS = max(1, int(os.getenv("YTEL_LOOKBACK_DAYS", "2")))
+YTEL_MAX_DOWNLOADS_PER_RUN = max(1, int(os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")))
+YTEL_MAX_ATTEMPTS = max(1, int(os.getenv("YTEL_MAX_ATTEMPTS", "3")))
+YTEL_HTTP_TIMEOUT_SECONDS = max(5, int(os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")))
+YTEL_SYNC_INTERVAL_SECONDS = max(30, int(os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")))
+YTEL_SYNC_TIMEZONE = os.getenv("YTEL_SYNC_TIMEZONE", "America/Phoenix")
+YTEL_SYNC_HOUR = min(23, max(0, int(os.getenv("YTEL_SYNC_HOUR", "3"))))
+YTEL_SYNC_MINUTE = min(59, max(0, int(os.getenv("YTEL_SYNC_MINUTE", "0"))))
 # --- HTTP recording archive ingestion ---
 HTTP_ARCHIVE_SOURCE_NAME = os.getenv("HTTP_ARCHIVE_SOURCE_NAME", "archive_192_168_9_29")
 HTTP_ARCHIVE_BASE_URL = os.getenv(
@@ -114,30 +135,36 @@ HTTP_ARCHIVE_MAX_DOWNLOADS_PER_RUN = int(
 HTTP_ARCHIVE_TIMEOUT_SECONDS = int(os.getenv("HTTP_ARCHIVE_TIMEOUT_SECONDS", "30"))
 
 # --- RGBY source recording server information ---
-GREEN_SFTP_SERVER = os.getenv("GREEN_sftp_server", "")
-GREEN_SFTP_PORT = int(os.getenv("GREEN_sftp_port", "22"))
-GREEN_SFTP_NAME = os.getenv("GREEN_sftp_name", "")
-GREEN_SFTP_USER = os.getenv("GREEN_sftp_user", "")
-GREEN_SFTP_PASSWORD = os.getenv("GREEN_sftp_password", "")
+GREEN_DB_HOST = os.getenv("GREEN_DB_HOST", "")
+GREEN_DB_PORT = int(os.getenv("GREEN_DB_PORT", "22"))
+GREEN_DB_NAME = os.getenv("GREEN_DB_NAME", "")
+GREEN_DB_USER = os.getenv("GREEN_DB_USER", "")
+GREEN_DB_PASSWORD = os.getenv("GREEN_DB_PASSWORD", "")
 
-BLUE_SFTP_SERVER = os.getenv("BLUE_sftp_server", "")
-BLUE_SFTP_PORT = int(os.getenv("BLUE_sftp_port", "22"))
-BLUE_SFTP_NAME = os.getenv("BLUE_sftp_name", "")
-BLUE_SFTP_USER = os.getenv("BLUE_sftp_user", "")
-BLUE_SFTP_PASSWORD = os.getenv("BLUE_sftp_password", "")
+BLUE_DB_HOST = os.getenv("BLUE_DB_HOST", "")
+BLUE_DB_PORT = int(os.getenv("BLUE_DB_PORT", "22"))
+BLUE_DB_NAME = os.getenv("BLUE_DB_NAME", "")
+BLUE_DB_USER = os.getenv("BLUE_DB_USER", "")
+BLUE_DB_PASSWORD = os.getenv("BLUE_DB_PASSWORD", "")
 
-RED_SFTP_SERVER = os.getenv("RED_sftp_server", "")
-RED_SFTP_PORT = int(os.getenv("RED_sftp_port", "22"))
-RED_SFTP_NAME = os.getenv("RED_sftp_name", "")
-RED_SFTP_USER = os.getenv("RED_sftp_user", "")
-RED_SFTP_PASSWORD = os.getenv("RED_sftp_password", "")
+RED_DB_HOST = os.getenv("RED_DB_HOST", "")
+RED_DB_PORT = int(os.getenv("RED_DB_PORT", "22"))
+RED_DB_NAME = os.getenv("RED_DB_NAME", "")
+RED_DB_USER = os.getenv("RED_DB_USER", "")
+RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
 
 # --- VICIdial database recording ingestion ---
-VICIDIAL_SFTP_SERVER = os.getenv("VICIDIAL_sftp_server", "")
-VICIDIAL_SFTP_PORT = int(os.getenv("VICIDIAL_sftp_port", "3306"))
-VICIDIAL_SFTP_NAME = os.getenv("VICIDIAL_sftp_name", "asterisk")
-VICIDIAL_SFTP_USER = os.getenv("VICIDIAL_sftp_user", "")
-VICIDIAL_SFTP_PASSWORD = os.getenv("VICIDIAL_sftp_password", "")
+VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")
+VICIDIAL_DB_PORT = int(os.getenv("VICIDIAL_DB_PORT", "3306"))
+VICIDIAL_DB_NAME = os.getenv("VICIDIAL_DB_NAME", "asterisk")
+VICIDIAL_DB_USER = os.getenv("VICIDIAL_DB_USER", "")
+VICIDIAL_DB_PASSWORD = os.getenv("VICIDIAL_DB_PASSWORD", "")
+ENABLE_VICIDIAL_DB_INGESTION = os.getenv(
+    "ENABLE_VICIDIAL_DB_INGESTION", "true"
+).lower() in {"1", "true", "yes", "on"}
+VICIDIAL_SYNC_INTERVAL_SECONDS = max(
+    30, int(os.getenv("VICIDIAL_SYNC_INTERVAL_SECONDS", "120"))
+)
 VICIDIAL_DB_CONNECT_TIMEOUT = int(os.getenv("VICIDIAL_DB_CONNECT_TIMEOUT", "10"))
 VICIDIAL_SOURCE_TIMEZONE = os.getenv("VICIDIAL_SOURCE_TIMEZONE", "UTC")
 VICIDIAL_SOURCE_NAME = os.getenv("VICIDIAL_SOURCE_NAME", "vicidial_recording_log")
@@ -150,6 +177,30 @@ VICIDIAL_RECORDING_BASE_URL = os.getenv(
     "VICIDIAL_RECORDING_BASE_URL", "http://192.168.9.29/archive/"
 )
 VICIDIAL_HTTP_TIMEOUT = int(os.getenv("VICIDIAL_HTTP_TIMEOUT", "60"))
+VICIDIAL_TRANSFER_ONLY = os.getenv("VICIDIAL_TRANSFER_ONLY", "true").lower() in {
+    "1", "true", "yes", "on"
+}
+VICIDIAL_TRANSFER_STATUSES = tuple(
+    value.strip().upper()
+    for value in os.getenv("VICIDIAL_TRANSFER_STATUSES", "XFER,XFRENA").split(",")
+    if value.strip()
+)
+VICIDIAL_ENABLED_CAMPAIGNS = tuple(
+    value.strip().upper()
+    for value in os.getenv("VICIDIAL_ENABLED_CAMPAIGNS", "").split(",")
+    if value.strip()
+)
+# Phase One keeps the legacy IDR engine available for later reactivation but
+# excludes IDR campaigns from automatic grading by default.
+ENABLE_PHASE_ONE_IDR = os.getenv("ENABLE_PHASE_ONE_IDR", "false").lower() in {
+    "1", "true", "yes", "on"
+}
+VICIDIAL_EXCLUDED_CAMPAIGNS = tuple(
+    value.strip().upper()
+    for value in os.getenv("VICIDIAL_EXCLUDED_CAMPAIGNS", "IDR,IDRDEBT").split(",")
+    if value.strip()
+)
+VICIDIAL_URL_REWRITE_RULES = os.getenv("VICIDIAL_URL_REWRITE_RULES", "{}")
 # Source-schema mappings. Optional fields may be left blank; grouping then
 # falls back safely instead of assuming that a call-leg ID is a conversation.
 VICIDIAL_RECORDING_TABLE = os.getenv("VICIDIAL_RECORDING_TABLE", "recording_log")
@@ -187,63 +238,14 @@ CALL_GROUP_GAP_MINUTES = max(0, int(os.getenv("CALL_GROUP_GAP_MINUTES", "5")))
 CALL_GROUP_QUIET_MINUTES = max(0, int(os.getenv("CALL_GROUP_QUIET_MINUTES", "5")))
 LOCAL_AUDIO_RETENTION_DAYS = int(os.getenv("LOCAL_AUDIO_RETENTION_DAYS", "7"))
 FAILED_AUDIO_RETENTION_DAYS = int(os.getenv("FAILED_AUDIO_RETENTION_DAYS", "14"))
+ENABLE_RETENTION_CLEANUP = os.getenv("ENABLE_RETENTION_CLEANUP", "false").lower() in {
+    "1", "true", "yes", "on"
+}
 API_KEY = os.getenv("QA_API_KEY", "")
 FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").rstrip("/")
 QA_SESSION_SECRET = os.getenv("QA_SESSION_SECRET", "")
 QA_SESSION_TTL_SECONDS = max(300, int(os.getenv("QA_SESSION_TTL_SECONDS", "28800")))
 MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "1024")))
-
-
-# --- Ytel CCaaS recording ingestion ---
-ENABLE_YTEL_INGESTION = os.getenv(
-    "ENABLE_YTEL_INGESTION", "false"
-).strip().lower() in {"1", "true", "yes", "on"}
-
-YTEL_API_BASE_URL = os.getenv(
-    "YTEL_API_BASE_URL", "https://api.ytel.com"
-).rstrip("/")
-
-YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
-
-YTEL_IDR_AGENTS = [
-    agent.strip()
-    for agent in os.getenv("YTEL_IDR_AGENTS", "").split(",")
-    if agent.strip()
-]
-
-YTEL_SOURCE_NAME = os.getenv(
-    "YTEL_SOURCE_NAME", "ytel_ccaas_recordings"
-)
-
-YTEL_LOOKBACK_DAYS = int(
-    os.getenv("YTEL_LOOKBACK_DAYS", "2")
-)
-
-YTEL_MAX_DOWNLOADS_PER_RUN = int(
-    os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")
-)
-
-YTEL_MAX_ATTEMPTS = int(
-    os.getenv("YTEL_MAX_ATTEMPTS", "3")
-)
-
-YTEL_HTTP_TIMEOUT_SECONDS = int(
-    os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")
-)
-
-YTEL_SYNC_INTERVAL_SECONDS = int(
-    os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")
-)
-
-YTEL_SYNC_TIMEZONE = os.getenv(
-    "YTEL_SYNC_TIMEZONE", "America/Phoenix"
-)
-
-YTEL_SYNC_HOUR = int(
-    os.getenv("YTEL_SYNC_HOUR", "3")
-)
-
-YTEL_SYNC_MINUTE = int(
-    os.getenv("YTEL_SYNC_MINUTE", "0")
-)
-
+ALLOW_MANUAL_UPLOAD = os.getenv("ALLOW_MANUAL_UPLOAD", "false").lower() in {
+    "1", "true", "yes", "on"
+}

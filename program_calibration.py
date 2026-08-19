@@ -98,6 +98,11 @@ Return strict JSON with a criteria array and a short summary."""
 
 def grade_program_call(transcript: str, metadata: dict) -> dict:
     metadata = dict(metadata or {})
+    # Phase 1 is additive. Existing IDR calibration and grading stay untouched.
+    campaign = str(metadata.get("campaign_id") or metadata.get("source_program") or "").upper()
+    if campaign in {"IDR", "IDRDEBT"}:
+        return _terminal_result("UNKNOWN", "COMPLETE_CALL", "REVIEW_REQUIRED",
+                                "IDR is excluded from the Phase 1 program calibration path.")
     deterministic_transfer = completed_transfer_evidence(transcript)
     transfer_announcement = announced_transfer_evidence(transcript)
     if deterministic_transfer:
@@ -173,7 +178,8 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
                         "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
                         "program_rule": "Uncertain qualification answers must be clarified before proceeding."})
         if overall == "PASS": overall = "REVIEW_REQUIRED"
-    score = 100 if overall == "PASS" else 75 if overall == "PARTIAL_PASS" else 0 if overall == "FAIL" else None
+    # The approved Phase 1 policy is categorical; no unapproved numeric weights.
+    score = None
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,

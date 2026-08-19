@@ -15,14 +15,14 @@ class ScriptCriterion:
 
 
 SCRIPT_VERSIONS = {
-    "DEBT": "DEBT-2025-12-18",
+    "DEBT": "DEBT-CONSUMER-RELIEF-2026-08-18-v2",
     "VA": "VA-2026-05-26",
     "MAGNOLIA": "MAGNOLIA-IR-MAG-2025-10-22-v1",
 }
 
 RUBRICS = {
     "DEBT": (
-        ScriptCriterion("intro", "Introduction and recorded line", "Verify client name; identify agent and America's Resource Center; disclose recorded line and state-resident debt-relief purpose."),
+        ScriptCriterion("intro", "Introduction and recorded line", "Verify client name; identify agent and Consumer Relief Group; disclose recorded line and state-resident debt-relief purpose."),
         ScriptCriterion("state", "State verification", "Verify the client still resides in the stated state."),
         ScriptCriterion("benefits", "Program benefit statement", "Explain potential 40–50% savings and 24–48 month debt-free timeframe without turning estimates into guarantees."),
         ScriptCriterion("current_company", "Current provider", "Ask who the client is working with."),

@@ -92,6 +92,20 @@ neither `OPENAI_API_KEY` nor `QA_API_KEY` is placed in browser code. The legacy
 Streamlit dashboard remains temporarily available for rollback during the
 migration.
 
+The Phase-One React command center is transfer-oriented: it reads recordings
+discovered by the configured dialer connectors, applies dependent dialer,
+campaign, client, team, agent, result, date, and search filters, and displays
+analytics plus detailed review evidence. Set `ENABLE_PHASE_ONE_IDR=false` to
+keep the legacy IDR engine available but excluded from automatic Phase-One
+grading. When no live rows match a view, charts are labeled `DEMO DATA`.
+
+The backend provides `/api/v1/dashboard` and
+`/api/v1/dashboard/filter-options`; the paginated `/api/v1/calls` endpoint
+accepts the same metadata filters. Client resolution prefers database/script
+metadata and labels uncertain records `Unmapped Client` for review. Use
+`SRC=DEBT` and `TYPE=29` for Consumer Relief Group Debt, `SRC=Magnolia` and
+`TYPE=37` for Magnolia, and the supplied VA/ICONIC metadata for VA.
+
 Set the resulting value before launching the dashboard:
 
 ```bash
@@ -354,6 +368,7 @@ python vicidial_db_sync.py
 Downloads are restricted to `VICIDIAL_RECORDING_BASE_URL`, checksummed, and
 de-duplicated through `IngestedRecordings`. The connector never updates the
 VICIdial database or deletes archive files.
+
 - Phone numbers are masked in CSV exports.
 - User-controlled dashboard values are HTML-escaped.
 - `deploy.sh` binds Streamlit to localhost; use an SSH tunnel or TLS reverse proxy.

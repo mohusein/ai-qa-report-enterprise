@@ -166,6 +166,21 @@ def test_profile_ids_are_globally_unique_and_versioned():
     assert all(profile.version and profile.source_name for profile in PROFILES.values())
 
 
+def test_debt_profile_is_consumer_relief_type_29_replacement():
+    profile = PROFILES["DEBT"]
+    ids = {criterion.criterion_id for criterion in profile.criteria}
+    assert profile.source_name == "Consumer Relief Group DEBT Script (type 29)"
+    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-08-18-v2"
+    assert {
+        "DEBT_INTRO_IDENTITY", "DEBT_STATE_VERIFIED", "DEBT_CURRENT_ENROLLMENT",
+        "DEBT_COMPARE_INTEREST", "DEBT_CREDIT_CARD_AMOUNT",
+        "DEBT_UNSECURED_LOAN_AMOUNT", "DEBT_PAYMENT_STATUS",
+        "DEBT_MONTHS_BEHIND", "DEBT_INCOME", "DEBT_EMAIL",
+    } <= ids
+    assert "DEBT_CALLBACK_NUMBER" not in ids
+    assert "DEBT_WARM_HANDOFF" not in ids
+
+
 def test_structured_status_and_version_are_persisted(tmp_path, monkeypatch):
     import db
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "calibration.db")

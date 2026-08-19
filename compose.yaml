@@ -7,6 +7,7 @@ services:
     env_file: .env.docker
     environment:
       INGEST_DIR: /app/ingested_audio
+      ENABLE_PHASE_ONE_IDR: "false"
     volumes:
       - ./ingested_audio:/app/ingested_audio
       - ./ingested_audio:/home/jason/qa-report/ingested_audio
@@ -27,6 +28,7 @@ services:
     env_file: .env.docker
     environment:
       INGEST_DIR: /app/ingested_audio
+      ENABLE_PHASE_ONE_IDR: "false"
     volumes:
       - ./ingested_audio:/app/ingested_audio
       - ./ingested_audio:/home/jason/qa-report/ingested_audio
@@ -38,8 +40,8 @@ services:
       web:
         condition: service_healthy
 
-  ytel-sync:
-    container_name: qa-ytel-sync
+  sftp-sync:
+    container_name: qa-sftp-sync
     image: qa-report:latest
     network_mode: host
     env_file: .env.docker
@@ -47,7 +49,8 @@ services:
       INGEST_DIR: /app/ingested_audio
     volumes:
       - ./ingested_audio:/app/ingested_audio
-    command: ["python", "ytel_sync.py", "--scheduled"]
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    command: ["/bin/sh", "-c", "while true; do python sftp_sync.py; sleep $${SFTP_SYNC_INTERVAL_SECONDS:-120}; done"]
     restart: unless-stopped
     init: true
     depends_on:

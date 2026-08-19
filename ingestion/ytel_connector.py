@@ -39,6 +39,23 @@ def _records(payload) -> list[dict]:
     return []
 
 
+def _validated_records(payload, endpoint: str) -> list[dict]:
+    """Reject Ytel error envelopes instead of reporting them as zero records."""
+    if isinstance(payload, dict) and payload.get("status") is False:
+        errors = payload.get("error") or payload.get("errors") or []
+        if not isinstance(errors, list):
+            errors = [errors]
+        details = "; ".join(
+            ": ".join(str(value) for value in (
+                item.get("code"), item.get("message"), item.get("moreInfo")
+            ) if value not in (None, ""))
+            if isinstance(item, dict) else str(item)
+            for item in errors
+        ) or "Ytel returned status=false without error details"
+        raise RuntimeError(f"Ytel GET {endpoint} failed: {details[:800]}")
+    return _records(payload)
+
+
 @dataclass(frozen=True)
 class YtelRecording:
     recording_sid: str
@@ -93,12 +110,16 @@ class YtelRecordingConnector:
 
     def discover_date(self, day: date) -> list[YtelRecording]:
         contexts = self.discover_call_contexts(day)
-        query = urlencode({"startDate": day.isoformat(), "limit": max(100, YTEL_MAX_DOWNLOADS_PER_RUN * 5)})
+        query = urlencode({
+            "startDate": day.isoformat(),
+            "endDate": (day + timedelta(days=1)).isoformat(),
+            "limit": max(100, YTEL_MAX_DOWNLOADS_PER_RUN * 5),
+        })
         endpoint = f"{YTEL_API_BASE_URL}/api/v4/logs/recording/?{query}"
         with self._open(endpoint) as response:
             payload = json.load(response)
         discovered = []
-        for item in _records(payload):
+        for item in _validated_records(payload, "/api/v4/logs/recording/"):
             call_sid = str(_first(item, "callSid", "parentCallSid") or "").strip()
             context = contexts.get(call_sid, {})
             if context.get("parent_call_sid") and not context.get("agent_username"):
@@ -137,7 +158,7 @@ class YtelRecordingConnector:
             "limit": max(500, YTEL_MAX_DOWNLOADS_PER_RUN * 10),
         })
         with self._open(f"{YTEL_API_BASE_URL}/api/v4/logs/call/?{query}") as response:
-            rows = _records(json.load(response))
+            rows = _validated_records(json.load(response), "/api/v4/logs/call/")
         contexts = {}
         for row in rows:
             call_sid = str(_first(row, "callSid") or "").strip()
@@ -175,14 +196,18 @@ class YtelRecordingConnector:
         init_db()
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
         today = today or date.today()
-        stats = {"observed": 0, "downloaded": 0, "skipped": 0, "failed": 0}
+        stats = {"observed": 0, "downloaded": 0, "skipped": 0, "failed": 0, "errors": []}
         conn = get_connection()
         try:
             for offset in range(YTEL_LOOKBACK_DAYS):
                 try:
                     recordings = self.discover_date(today - timedelta(days=offset))
-                except Exception:
+                except Exception as exc:
                     stats["failed"] += 1
+                    stats["errors"].append({
+                        "date": (today - timedelta(days=offset)).isoformat(),
+                        "error": f"{type(exc).__name__}: {str(exc)[:800]}",
+                    })
                     continue
                 for remote in recordings:
                     stats["observed"] += 1

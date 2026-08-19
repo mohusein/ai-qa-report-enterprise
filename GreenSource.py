@@ -1,20 +1,14 @@
-"""
-concrete class for green VICIdial server
-
-"""
-
-
 from RGBY_sources import RGBY_sources
 import paramiko
 from pathlib import Path
 
 # get the host data from the config file
 from config import (
-    GREEN_SFTP_SERVER,
-    GREEN_SFTP_NAME,
-    GREEN_SFTP_PORT,
-    GREEN_SFTP_USER,
-    GREEN_SFTP_PASSWORD,
+    GREEN_DB_HOST,
+    GREEN_DB_NAME,
+    GREEN_DB_PORT,
+    GREEN_DB_USER,
+    GREEN_DB_PASSWORD,
     INGEST_DIR,
 )
 
@@ -22,18 +16,18 @@ class GreenSource(RGBY_sources):
 
     def __init__(
             self,
-            sftp_server: str,
-            sftp_port: int = 22,
-            sftp_name: str | None = None,
-            sftp_user: str | None = None,
-            sftp_password: str | None = None,
+            db_host: str,
+            db_port: int = 22,
+            db_name: str | None = None,
+            db_user: str | None = None,
+            db_password: str | None = None,
     ):
         super().__init__(
-            sftp_server,
-            sftp_port,
-            sftp_name,
-            sftp_user,
-            sftp_password,
+            db_host,
+            db_port,
+            db_name,
+            db_user,
+            db_password,
         )
 
     def download(self, recording) -> str:
@@ -46,13 +40,13 @@ class GreenSource(RGBY_sources):
         local_path = INGEST_DIR / filename
 
         transport = paramiko.Transport(
-            (GREEN_SFTP_SERVER, 22)
+            (GREEN_DB_HOST, 22)
         )
 
         try:
             transport.connect(
-                username=GREEN_SFTP_USER,
-                password=GREEN_SFTP_PASSWORD,
+                username=GREEN_DB_USER,
+                password=GREEN_DB_PASSWORD,
             )
 
             sftp = paramiko.SFTPClient.from_transport(transport)
