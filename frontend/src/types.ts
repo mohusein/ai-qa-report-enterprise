@@ -22,6 +22,8 @@ export type Call = {
   uniqueid?: string;
   source_table?: string;
   client?: string;
+  client_names?: string[];
+  partners?: Array<{client_name?: string; partner_id?: string; filter_id?: string; filter_title?: string}>;
   program_code?: string;
   payout_code?: string;
 };
