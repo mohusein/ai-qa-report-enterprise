@@ -327,7 +327,7 @@ class VicidialRecordingConnector:
         transfers: dict[tuple[str, str], dict] = {}
         for table, date_column, close_column in tables:
             close_select = f", {close_column} AS closecallid" if close_column else ", NULL AS closecallid"
-            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, list_id, status,
+            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, status,
                        {date_column} AS call_date{close_select}
                        FROM {table}
                        WHERE {date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
@@ -372,7 +372,7 @@ class VicidialRecordingConnector:
                 user_group=call.get("user_group"),
                 transfer_status=call.get("status"),
                 source_table=call.get("source_table"),
-                list_id=str(call["list_id"]) if call.get("list_id") is not None else None,
+                list_id=str(enrichment["list_id"]) if enrichment.get("list_id") is not None else None,
                 source_id=enrichment.get("source_id"),
                 vendor_lead_code=enrichment.get("vendor_lead_code"),
                 campaign_name=enrichment.get("campaign_name"),
