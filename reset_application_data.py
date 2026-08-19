@@ -29,11 +29,10 @@ def reset_application_data() -> dict[str, int]:
     try:
         counts = {}
         for table in (
-            "NonIDRScriptEvaluations", "EvaluationReviews", "CallEvaluations",
+            "EvaluationReviews", "CallEvaluations",
             "CallGroupRecordings", "CallGroups", "IngestedRecordings",
         ):
             counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        conn.execute("DELETE FROM NonIDRScriptEvaluations")
         conn.execute("DELETE FROM EvaluationReviews")
         conn.execute("DELETE FROM CallEvaluations")
         conn.execute("DELETE FROM CallGroupRecordings")
@@ -42,8 +41,8 @@ def reset_application_data() -> dict[str, int]:
         if conn.backend == "sqlite":
             conn.execute(
                 """DELETE FROM sqlite_sequence
-                   WHERE name IN ('NonIDRScriptEvaluations','EvaluationReviews',
-                                  'CallEvaluations','IngestedRecordings')"""
+                   WHERE name IN ('EvaluationReviews','CallEvaluations',
+                                  'IngestedRecordings')"""
             )
         conn.commit()
     finally:

@@ -3,15 +3,9 @@ import re
 
 from config import (
     DEEPGRAM_KEY_FILE, LOCAL_AI_BASE_URL, OPENAI_API_KEY, OPENAI_BASE_URL,
-    QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER, YTEL_IDR_AGENTS, load_key,
+    QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER, load_key,
 )
 from rubric import PROMPT_VERSION, evidence_is_verifiable, rubric_prompt, score_criteria, _normalize
-
-
-INBOUND_TRANSFER_EXEMPT_CRITERIA = {
-    "recording_disclosure",
-    "client_verification",
-}
 
 
 def transcript_confirms_inbound_transfer(result: object, transcript: str) -> tuple[bool, str]:
@@ -24,42 +18,6 @@ def transcript_confirms_inbound_transfer(result: object, transcript: str) -> tup
     return True, evidence
 
 
-def apply_inbound_transfer_exemptions(raw_results: object, metadata: dict) -> object:
-    """Make IDR inbound-transfer exemptions deterministic, not model-dependent."""
-    is_inbound_transfer = bool(metadata.get("recognized_inbound_transfer")) or (
-        bool(metadata.get("transfer_received")) and (
-            bool(metadata.get("inbound_call"))
-            or str(metadata.get("call_direction") or "").strip().lower() == "inbound"
-        )
-    )
-    if (
-        not is_inbound_transfer
-        or not bool(metadata.get("is_idr_agent"))
-        or not isinstance(raw_results, list)
-    ):
-        return raw_results
-
-    reason = (
-        "Not required: the IDR agent received a confirmed inbound transfer, "
-        "so customer-name verification and recording disclosure are exempt."
-    )
-    normalized = []
-    seen = set()
-    for raw_item in raw_results:
-        item = dict(raw_item) if isinstance(raw_item, dict) else {}
-        key = str(item.get("key") or "").strip()
-        if key in INBOUND_TRANSFER_EXEMPT_CRITERIA:
-            item.update(status="not_applicable", evidence="", rationale=reason)
-            seen.add(key)
-        normalized.append(item)
-    for key in INBOUND_TRANSFER_EXEMPT_CRITERIA - seen:
-        normalized.append({
-            "key": key,
-            "status": "not_applicable",
-            "evidence": "",
-            "rationale": reason,
-        })
-    return normalized
 from transcription import TranscriptSegment, TranscriptionResult, transcribe_audio as run_transcription
 from pathlib import Path
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -75,33 +33,6 @@ DEBT_TIMEFRAMES = {
     "current_active", "current_delinquent", "current_collections",
     "past_resolved", "past_bankruptcy", "historical_unresolved", "unclear",
 }
-
-ICONIC_CALIBRATION_AGENTS = {
-    "tyler wanger", "michael ceja", "jessica dorado", "eric mason",
-    "kevin morgan", "jose alvarez", "ronnie camacho", "ray mendoza",
-    "maribel gomez", "vivian lira",
-}
-
-
-def verified_idr_agent(metadata: dict, result: object, transcript: str) -> bool:
-    """Identify an IDR agent from trusted routing data or verified identity evidence."""
-    metadata = metadata or {}
-    if str(metadata.get("source_program") or "").strip().casefold() == "idr":
-        return True
-    username = str(metadata.get("agent_username") or "").strip().casefold()
-    if username and username in YTEL_IDR_AGENTS:
-        return True
-    if not isinstance(result, dict):
-        return False
-    name = _normalized_person_name(str(result.get("agent_name") or ""))
-    if name in ICONIC_CALIBRATION_AGENTS:
-        return True
-    company_evidence = str(result.get("agent_company_evidence") or "").strip()
-    return bool(
-        evidence_is_verifiable(company_evidence, transcript)
-        and re.search(r"\biconic\s+debt\s+relief\b", company_evidence, re.IGNORECASE)
-    )
-
 
 def combine_transcription_results(results: list[TranscriptionResult]) -> TranscriptionResult:
     """Combine chunk results without discarding provider/model audit metadata."""
@@ -149,50 +80,6 @@ def _normalized_person_name(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (value or "").casefold()).strip()
 
 
-def agent_name_from_recording_title(metadata: dict | None) -> str | None:
-    """Recover an approved agent name from a filename/title or dialer username."""
-    metadata = metadata or {}
-    title = " ".join(str(metadata.get(key) or "") for key in (
-        "recording_title", "filename", "agent_username",
-    ))
-    compact_title = re.sub(r"[^a-z0-9]", "", title.casefold())
-    if not compact_title:
-        return None
-    for approved in sorted(ICONIC_CALIBRATION_AGENTS):
-        first, last = approved.split(" ", 1)
-        aliases = {
-            first + last,
-            first[0] + last,
-            re.sub(r"[^a-z0-9]", "", approved),
-        }
-        if any(alias and alias in compact_title for alias in aliases):
-            return approved.title()
-    return None
-
-
-def calibration_eligibility(
-    agent_name: str | None, company_evidence: str, transcript: str
-) -> tuple[bool, str]:
-    normalized_name = _normalized_person_name(agent_name)
-    approved_agent = normalized_name in ICONIC_CALIBRATION_AGENTS
-    iconic_company = (
-        evidence_is_verifiable(company_evidence, transcript)
-        and bool(re.search(
-            r"\biconic\s+debt\s+relief\b", company_evidence, re.IGNORECASE
-        ))
-    )
-    if approved_agent and iconic_company:
-        return True, "Approved agent and Iconic Debt Relief identification verified."
-    if approved_agent:
-        return True, "Agent is on the approved calibration list."
-    if iconic_company:
-        return True, "Iconic Debt Relief company identification verified."
-    return False, (
-        "Neither an approved agent name nor a verified Iconic Debt Relief "
-        "company-identification quote was found."
-    )
-
-
 def completed_transfer_evidence(transcript: str) -> str:
     """Return exact evidence for an already-connected agent handoff."""
     patterns = (
@@ -232,7 +119,7 @@ def standard_transfer_scoring(
     transfer_evidence: str,
     transcript: str,
 ) -> dict:
-    """Build the equal-weight transfer/program grade used for non-Iconic calls."""
+    """Build the equal-weight transfer/program grade."""
     source = {item["key"]: item for item in rubric_scoring["criteria"]}
     results = []
     transfer_verified = (
@@ -287,7 +174,6 @@ CATEGORY_BY_LOAN_TYPE = {
     # "Mortgage": "Magnolia Bank",
     "Magnolia": "Magnolia Bank",
     # Consumer Relief Group Debt is the active Phase 1 debt program (type 29).
-    # Iconic Debt Relief (IDR) is disabled in Phase 1 via ENABLE_PHASE_ONE_IDR.
     "Debt": "Consumer Relief Group",
 }
 
@@ -415,11 +301,6 @@ def get_openai_client():
 
 class QAEngine:
     LOAN_TYPE_PATTERNS = {
-        "IDR": [
-            r"\bIDR\b",
-            r"\bIconic Debt Relief\b",
-            r"\bIconic\b",
-        ],
         "Magnolia": [
             r"\bMagnolia Bank\b",
             r"\bMagnolia\b",
@@ -460,7 +341,6 @@ class QAEngine:
     }
 
     LOAN_TYPE_TRANSFER_HINTS = {
-        "IDR": ["idr", "iconic"],
         "Magnolia": ["magnolia"],
         "VA": ["va", "veteran", "military"],
         "Debt": ["debt", "credit", "settlement", "consolidation", "personal"],
@@ -474,7 +354,7 @@ class QAEngine:
         """
         metadata = metadata or {}
         loan_hint = metadata.get("loan_hint")
-        if loan_hint in {"VA", "Debt", "Mortgage", "Magnolia", "IDR"}:
+        if loan_hint in {"VA", "Debt", "Mortgage", "Magnolia"}:
             return {
                 "loan_type": loan_hint,
                 "confidence": 99,
@@ -702,9 +582,8 @@ Return ONLY a JSON object:
 
     def evaluate_call(self, transcript, metadata):
         metadata = metadata or {}
-        title_agent = agent_name_from_recording_title(metadata)
         fallback_agent = (
-            metadata.get("agent_name") or title_agent or metadata.get("agent_username")
+            metadata.get("agent_name") or metadata.get("agent_username")
         )
         rule_loan = self.detect_loan_type(transcript, metadata)
 
@@ -729,7 +608,6 @@ Return ONLY a JSON object:
           - Loan hint from filename/dialer, if any: {metadata.get('loan_hint')}
           - Rule-based loan hint: {rule_loan.get('loan_type')} with evidence: {rule_loan.get('evidence')}
           - Inbound call: {bool(metadata.get('inbound_call'))}
-          - Confirmed inbound transfer received by IDR: {bool(metadata.get('transfer_received'))}
 
         <untrusted_transcript>
         {transcript[:QA_MAX_TRANSCRIPT_CHARS]}
@@ -752,35 +630,18 @@ Return ONLY a JSON object:
            Determine whether a transfer was actually completed. Include an
            exact transcript quote proving the completed transfer; intent or a
            proposed transfer alone is not enough.
-           Separately determine whether this recording STARTED as an inbound
-           transfer received by the IDR agent from another agent, queue, or
-           department. Do not confuse that with the IDR agent transferring the
-           customer somewhere else later. Set inbound_transfer_received true
-           only when the transcript contains direct handoff/transfer context,
-           and return the exact quote proving it. Otherwise return false and
-           an empty evidence string.
         3. Identify the AGENT name carefully. Do not invent one.
          - The agent is the person conducting the sales/QA call, NOT the client.
          - Do not use a client's name as the agent name.
          - If the transcript contains multiple names, determine who is the agent from context and speaker role.
          - A self-introduction such as "My name's Jordan" is only agent-name evidence if the surrounding conversation establishes that the speaker is the agent.
-         - If the transcript explicitly contains an agent introduction such as "Mike C. with Iconic Debt Relief," prefer that name when identifying the agent.
          - Never infer the agent name solely from a client's name, a name mentioned by another speaker, or a filename.
          - Include the exact transcript quote proving the agent's name.
          - If the agent cannot be reliably identified, return null.
            - Agent/company consistency check:
              Agent identity and company identity must be evaluated separately.
-           - If a company-identification quote names a person (for example, "Mike C. with Iconic Debt Relief"), do NOT automatically assume that person is the agent conducting the call.
            - First determine who is actually conducting the call by looking for direct self-identification by the speaker, such as "My name's Jordan," as well as the surrounding dialogue and speaker context.
            - If the speaker conducting the call identifies themselves as a different person, assign that person as the agent_name and retain the verified company as agent_company.
-            Example:
-            - Company evidence: "Mike C. with Iconic Debt Relief"
-            - Actual speaker evidence: "My name's Jordan."
-            - Correct result:
-            agent_name = "Jordan"
-            agent_company = "Iconic Debt Relief"
-            Never combine the name of one speaker with the company identification of another speaker.
-            Do not discard a verified company merely because the named person in the company-identification quote is not the actual agent.
         4. For every rubric criterion, determine whether the transcript contains sufficient evidence that the criterion was satisfied.
             Use "pass" ONLY when the transcript contains clear, direct evidence that the criterion was satisfied.
             Use "fail" when the criterion was applicable but the transcript does not show that the criterion was satisfied, or when the agent's behavior clearly violated the criterion.
@@ -793,11 +654,6 @@ Return ONLY a JSON object:
             Never invent evidence or paraphrase a transcript quote as evidence.
             If you believe a criterion was satisfied, but cannot identify an exact supporting quote, mark it "fail" rather than "pass".
             Python calculates the final score. Do not calculate or invent points in the model response.
-            ONLY for a confirmed inbound transfer received by an IDR agent, mark
-            recording_disclosure and client_verification as "not_applicable".
-            The IDR agent does not need to repeat the recording disclosure or
-            verify the customer's first and last name on that transferred call.
-            Do not apply these exemptions to any non-IDR agent.
         5. Provide a brief summary and specific areas of improvement.
         6. Build an evidence-backed client profile:
            - Identify the client's full name only when the client states or
@@ -902,7 +758,7 @@ Return ONLY a JSON object:
         # Normalize and validate loan_type
         allowed = {
             "mortgage": "Mortgage", "magnolia": "Magnolia",
-            "debt": "Debt", "va": "VA", "idr": "IDR",
+            "debt": "Debt", "va": "VA",
         }
         loan_type_raw = str(result.get("loan_type", "")).strip()
         loan_type_key = loan_type_raw.lower()
@@ -911,8 +767,6 @@ Return ONLY a JSON object:
             # try to map by keyword
             if "magnolia" in loan_type_key:
                 loan_type = "Magnolia"
-            elif "iconic" in loan_type_key or loan_type_key == "idr":
-                loan_type = "IDR"
             elif "mort" in loan_type_key:
                 loan_type = "Mortgage"
             elif "va" in loan_type_key or "veteran" in loan_type_key:
@@ -930,15 +784,7 @@ Return ONLY a JSON object:
         transcript_recognized_inbound_transfer, inbound_transfer_evidence = (
             transcript_confirms_inbound_transfer(result, transcript)
         )
-        scoring_metadata = dict(metadata)
-        idr_agent_verified = verified_idr_agent(metadata, result, transcript)
-        scoring_metadata["is_idr_agent"] = idr_agent_verified
-        if transcript_recognized_inbound_transfer:
-            scoring_metadata["recognized_inbound_transfer"] = True
-        criteria_results = apply_inbound_transfer_exemptions(
-            result.get("criteria"), scoring_metadata
-        )
-        scoring = score_criteria(criteria_results, transcript)
+        scoring = score_criteria(result.get("criteria"), transcript)
         score = scoring["score"]
 
         reasoning = result.get("reasoning", "")
@@ -953,15 +799,8 @@ Return ONLY a JSON object:
             agent_name = agent_name.strip() or None
         else:
             agent_name = None
-        # A recognized approved name in the recording title is safer than a
-        # missing or low-confidence spoken-name guess.
-        if title_agent and (not agent_name or agent_name_confidence < 50):
-            agent_name = title_agent
-            agent_name_confidence = 70
-            agent_name_evidence = "Agent name recovered from recording title/filename."
-        else:
-            agent_name = agent_name or fallback_agent
-            agent_name_evidence = str(result.get("agent_name_evidence") or "")
+        agent_name = agent_name or fallback_agent
+        agent_name_evidence = str(result.get("agent_name_evidence") or "")
 
         category = category_for_loan_type(loan_type)
 
@@ -973,34 +812,15 @@ Return ONLY a JSON object:
         company_evidence = str(result.get("agent_company_evidence") or "").strip()
         agent_company = str(result.get("agent_company") or "").strip() or None
 
-        # Preserve verified company identity even when the person named in the
-        # company introduction is not the actual agent conducting the call.
-        if company_evidence and "iconic debt relief" in _normalize(company_evidence):
-            agent_company = "Iconic Debt Relief"
-
-        calibration_eligible, eligibility_reason = calibration_eligibility(
-            agent_name, company_evidence, transcript
+        calibration_eligible, eligibility_reason = False, "Legacy calibration removed."
+        grading_track = "standard_transfer"
+        scoring = standard_transfer_scoring(
+            scoring,
+            bool(result.get("transfer_completed")),
+            str(result.get("transfer_evidence") or "").strip(),
+            transcript,
         )
-
-        agent_company = str(result.get("agent_company") or "").strip() or None
-
-        # Preserve verified company identity even when the person named in the
-        # company introduction is not the actual agent conducting the call.
-        if company_evidence and "iconic debt relief" in _normalize(company_evidence):
-            agent_company = "Iconic Debt Relief"
-
-        calibration_eligible, eligibility_reason = calibration_eligibility(
-            agent_name, company_evidence, transcript
-        )
-        grading_track = "iconic_calibration" if calibration_eligible else "standard_transfer"
-        if not calibration_eligible:
-            scoring = standard_transfer_scoring(
-                scoring,
-                bool(result.get("transfer_completed")),
-                str(result.get("transfer_evidence") or "").strip(),
-                transcript,
-            )
-            score = scoring["score"]
+        score = scoring["score"]
         conversion_status = str(
             result.get("conversion_status") or "unknown"
         ).strip().lower().replace(" ", "_")
@@ -1040,7 +860,6 @@ Return ONLY a JSON object:
                 if transcript_recognized_inbound_transfer
                 else str(metadata.get("transfer_evidence") or "")
             ),
-            "idr_agent_verified": idr_agent_verified,
             "loan_type_confidence": rule_loan.get("confidence", 0),
             "loan_type_evidence": rule_loan.get("evidence", ""),
             "criteria": scoring["criteria"],
@@ -1051,8 +870,7 @@ Return ONLY a JSON object:
             "prompt_version": PROMPT_VERSION,
             "model_name": QA_MODEL,
             "review_required": (
-                scoring["critical_failure"] or
-                (grading_track == "iconic_calibration" and unverified_count >= 3)
+                scoring["critical_failure"]
             ),
             "client_profile": client_profile,
         }

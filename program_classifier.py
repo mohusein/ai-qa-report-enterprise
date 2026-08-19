@@ -1,4 +1,4 @@
-"""Weighted DEBT/VA/MAGVA classification for calls already proven non-IDR."""
+"""Weighted DEBT/VA/MAGVA program classification."""
 from __future__ import annotations
 
 import re
@@ -45,7 +45,7 @@ INDICATORS = {
 METADATA_PROGRAMS = {
     "debt": "DEBT", "debt relief": "DEBT", "consumer relief group": "DEBT",
     "type 29": "DEBT", "29": "DEBT",
-    "va": "VA", "us home advisors": "VA", "iconic outsourced 12-1-25": "VA",
+    "va": "VA", "us home advisors": "VA", "va approved script 12-1-25": "VA",
     "magnolia": "MAGNOLIA", "magva": "MAGNOLIA", "magnolia bank": "MAGNOLIA",
     "ir_mag": "MAGNOLIA", "ir_mag handout 10-22-25": "MAGNOLIA",
 }
@@ -85,8 +85,8 @@ def _transition_detected(program: str, transcript: str) -> bool:
     return below_600 and debt_transition
 
 
-def classify_non_idr(transcript: str, metadata: dict | None = None) -> dict:
-    """Classify a complete, confirmed non-IDR transcript."""
+def classify_program(transcript: str, metadata: dict | None = None) -> dict:
+    """Classify a complete call transcript."""
     metadata = metadata or {}
     metadata_program = _normalized_metadata_program(metadata)
     if metadata_program:
