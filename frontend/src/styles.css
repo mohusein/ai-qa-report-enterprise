@@ -1432,7 +1432,17 @@ td small {
 .intake-metrics .metric-card { min-height: 105px; padding: 20px; }
 .intake-metrics .metric-card strong { margin: 13px 0 0; padding: 0; color: #111827; font-size: 28px; }
 .intake-metrics .metric-card span { display: none; }
+.connector-heading { margin-top: 36px; display: flex; align-items: center; justify-content: space-between; }
+.connector-heading h3 { margin: 0; }
+.connector-heading button { padding: 10px 16px; border: 0; border-radius: 10px; background: #202020; color: #fff; }
+.connector-grid { margin-top: 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.connector-grid article { padding: 20px; border: 1px solid #ddd; border-radius: 14px; }
+.connector-grid h4 { margin: 0 0 16px; text-transform: capitalize; }
+.connector-grid p { display: flex; justify-content: space-between; gap: 15px; margin: 10px 0; font-size: 12px; }
+.connector-grid p span { color: #746d7e; }
+.connector-grid p b { text-align: right; }
 @media (max-width: 900px) {
   .subpage { width: calc(100% - 32px); padding-top: 30px; }
   .intake-metrics { grid-template-columns: repeat(2, 1fr); }
+  .connector-grid { grid-template-columns: 1fr; }
 }

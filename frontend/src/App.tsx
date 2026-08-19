@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError, audioUrl, transcriptUrl } from "./api";
 import type {
   Call,
+  ConnectorHealth,
   Dashboard,
   Evaluation,
   FilterOptions,
@@ -264,6 +265,9 @@ function Filters({
       {select("campaign", "Campaign", options.campaigns)}
       {select("agent", "Agent", options.agents)}
       {select("team", "Team", options.teams)}
+      {select("result", "Grade / status", options.results)}
+      <label>Date from<input type="date" value={filters.date_from} onChange={(e) => set("date_from", e.target.value)} /></label>
+      <label>Date to<input type="date" value={filters.date_to} onChange={(e) => set("date_to", e.target.value)} /></label>
       <small className="filter-caption">Showing all evaluations</small>
       <div className="sidebar-foot">
         <span className="sidebar-avatar">QA</span>
@@ -369,8 +373,11 @@ function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number)
 
 function IntakePage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [connectors, setConnectors] = useState<ConnectorHealth | null>(null);
   const [loadError, setLoadError] = useState("");
-  useEffect(() => { api<SystemStatus>("/api/v1/system/status").then(setStatus).catch((e) => setLoadError(e instanceof Error ? e.message : "Status unavailable")); }, []);
+  const load = () => Promise.all([api<SystemStatus>("/api/v1/system/status"), api<ConnectorHealth>("/api/v1/connectors/health")]).then(([system, health]) => { setStatus(system); setConnectors(health); setLoadError(""); }).catch((e) => setLoadError(e instanceof Error ? e.message : "Status unavailable"));
+  useEffect(() => { load(); }, []);
+  const syncNow = () => api("/api/v1/connectors/sync", { method: "POST", body: JSON.stringify({ limit: 5 }) }).then(load).catch((e) => setLoadError(e instanceof Error ? e.message : "Sync failed"));
   const count = (names: string[]) => status?.queue.filter((x) => names.includes(x.status)).reduce((sum, x) => sum + x.count, 0) || 0;
   return <section className="subpage">
     <PageIntro title="Dialer intake" icon="ϟ" copy="Recordings move straight from the dialer into the evaluation pipeline—there is no manual upload step." />
@@ -379,6 +386,8 @@ function IntakePage() {
       {[ ["1", "Discover transferred calls", "Find eligible transfer activity across configured campaigns."], ["2", "Match the recording", "Resolve each call by system, lead, and unique call identity."], ["3", "Transcribe and evaluate", "Create an auditable transcript and categorical QA result."] ].map(([n, title, copy]) => <div key={n}><span>{n}</span><p><b>{title}</b><small>{copy}</small></p><strong>{loadError ? "CHECK" : "ACTIVE"}</strong></div>)}
     </div>
     <div className="intake-metrics"><Metric label="Processing" value={String(status?.active || 0)} detail="" /><Metric label="Downloaded" value={String(count(["downloaded", "completed", "graded"]))} detail="" /><Metric label="Needs retry" value={String(status?.failed || 0)} detail="" tone="negative" /><Metric label="Stale" value={String(status?.stale || 0)} detail="" /></div>
+    <div className="connector-heading"><h3>Connector health</h3><button onClick={syncNow}>Sync now</button></div>
+    <div className="connector-grid">{Object.entries(connectors?.connectors || {}).map(([name, health]) => <article key={name}><h4>{name.replace("vicidial_", "")} dialer</h4><p><span>Database</span><b>{health.database_status || "unknown"}</b></p><p><span>Recording server</span><b>{health.recording_server_status || "unknown"}</b></p><p><span>Last successful sync</span><b>{health.last_successful_sync ? new Date(health.last_successful_sync).toLocaleString() : "Never"}</b></p><p><span>Discovered / downloaded / failed</span><b>{health.observed || 0} / {health.downloaded || 0} / {health.failed || 0}</b></p></article>)}</div>
   </section>;
 }
 function Drawer({
