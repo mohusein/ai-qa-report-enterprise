@@ -1,6 +1,6 @@
 from .base import Profile, coaching, critical
 
-PROFILE = Profile("VA", "Iconic Outsourced 12-1-25", "VA-ICONIC-2025-12-01-v1", (
+PROFILE = Profile("VA", "VA Approved Script 12-1-25", "VA-2025-12-01-v1", (
     critical("VA_RECORDED_LINE", "Recorded-line disclosure at the beginning", "Agent must give the recorded-line disclosure at the beginning."),
     critical("VA_COMPANY_NAME", "Required company name", "Agent must state US Home Advisors."),
     critical("VA_CALLBACK_NUMBER", "Callback number", "Agent must provide the required callback number."),

@@ -1,4 +1,4 @@
-"""Official structured grading for non-IDR calibration profiles."""
+"""Official structured grading for active calibration profiles."""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -11,8 +11,8 @@ from engine import (
     QAEngine, announced_transfer_evidence, completed_transfer_evidence,
     get_openai_client,
 )
-from non_idr_classifier import classify_non_idr
-from non_idr_hangup import detect_non_idr_call_end
+from program_classifier import classify_program
+from call_end_detection import detect_call_end
 from rubric import evidence_is_verifiable
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
@@ -98,11 +98,6 @@ Return strict JSON with a criteria array and a short summary."""
 
 def grade_program_call(transcript: str, metadata: dict) -> dict:
     metadata = dict(metadata or {})
-    # Phase 1 is additive. Existing IDR calibration and grading stay untouched.
-    campaign = str(metadata.get("campaign_id") or metadata.get("source_program") or "").upper()
-    if campaign in {"IDR", "IDRDEBT"}:
-        return _terminal_result("UNKNOWN", "COMPLETE_CALL", "REVIEW_REQUIRED",
-                                "IDR is excluded from the Phase 1 program calibration path.")
     deterministic_transfer = completed_transfer_evidence(transcript)
     transfer_announcement = announced_transfer_evidence(transcript)
     if deterministic_transfer:
@@ -111,10 +106,10 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
     if transfer_announcement:
         metadata["transfer_announced"] = True
         metadata["transfer_announcement_evidence"] = transfer_announcement
-    classification = classify_non_idr(transcript, metadata)
+    classification = classify_program(transcript, metadata)
     program = classification["primary_program"]
     program = "MAGNOLIA" if program == "MAGVA" else program
-    call_end = detect_non_idr_call_end(transcript, metadata)
+    call_end = detect_call_end(transcript, metadata)
     call_type = classify_call_type(transcript, metadata, call_end)
     confidence = float(classification.get("program_confidence") or 0)
     if program not in PROFILES or classification.get("classification_status") == "manual_review":
@@ -178,8 +173,15 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
                         "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
                         "program_rule": "Uncertain qualification answers must be clarified before proceeding."})
         if overall == "PASS": overall = "REVIEW_REQUIRED"
-    # The approved Phase 1 policy is categorical; no unapproved numeric weights.
-    score = None
+    # Report a transparent rubric-completion percentage alongside the categorical
+    # result. Every applicable criterion has equal weight: pass=1, partial=.5,
+    # fail/review=0. Not-applicable branches do not dilute the score.
+    applicable = [item for item in criteria if item["status"] != "not_applicable"]
+    earned = sum(
+        1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0
+        for item in applicable
+    )
+    score = round(earned / len(applicable) * 100) if applicable else None
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
@@ -188,6 +190,7 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,
         "score": score, "category": program, "review_required": overall == "REVIEW_REQUIRED",
+        "score_basis": "Equal-weight applicable criteria: pass=100%, partial=50%, fail/review=0%",
         "areas_of_improvement": "; ".join(x["description"] for x in coaching),
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,

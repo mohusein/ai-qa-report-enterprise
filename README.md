@@ -92,19 +92,18 @@ neither `OPENAI_API_KEY` nor `QA_API_KEY` is placed in browser code. The legacy
 Streamlit dashboard remains temporarily available for rollback during the
 migration.
 
-The Phase-One React command center is transfer-oriented: it reads recordings
+The React command center is transfer-oriented: it reads recordings
 discovered by the configured dialer connectors, applies dependent dialer,
 campaign, client, team, agent, result, date, and search filters, and displays
-analytics plus detailed review evidence. Set `ENABLE_PHASE_ONE_IDR=false` to
-keep the legacy IDR engine available but excluded from automatic Phase-One
-grading. When no live rows match a view, charts are labeled `DEMO DATA`.
+analytics plus detailed review evidence. When no live rows match a view, charts
+are labeled `DEMO DATA`.
 
 The backend provides `/api/v1/dashboard` and
 `/api/v1/dashboard/filter-options`; the paginated `/api/v1/calls` endpoint
 accepts the same metadata filters. Client resolution prefers database/script
 metadata and labels uncertain records `Unmapped Client` for review. Use
 `SRC=DEBT` and `TYPE=29` for Consumer Relief Group Debt, `SRC=Magnolia` and
-`TYPE=37` for Magnolia, and the supplied VA/ICONIC metadata for VA.
+`TYPE=37` for Magnolia, and the supplied VA metadata for VA.
 
 Set the resulting value before launching the dashboard:
 
@@ -330,27 +329,6 @@ VICIdial source table and column names are configured with the
 `VICIDIAL_RECORDING_TABLE` and `VICIDIAL_COL_*` environment variables. Optional
 identifier mappings should remain blank until the source schema confirms them;
 in particular, do not map a call-leg `uniqueid` as `linkedid`.
-
-## Non-IDR script calibration shadow mode
-
-Debt, VA, and Magnolia/VA script classification is isolated behind an explicit
-post-IDR boundary. The existing evaluator runs first. Calls confirmed as IDR by
-that unchanged result never invoke the non-IDR classifier and never receive a
-row in `NonIDRScriptEvaluations`.
-
-The feature is off by default. To collect non-IDR comparisons without changing
-official grades:
-
-```text
-ENABLE_NON_IDR_SCRIPT_CLASSIFICATION=true
-NON_IDR_SCRIPT_CLASSIFICATION_MODE=shadow
-```
-
-Shadow mode classifies the complete grouped transcript as DEBT, VA, MAGVA, or
-UNKNOWN_SCRIPT, grades only the selected approved script, and stores a separate
-comparison result. Confidence below 0.85 requires review; below 0.65 becomes
-UNKNOWN_SCRIPT. The dashboard's Non-IDR Shadow tab supports an authenticated
-manual classification override with reviewer identity and a required reason.
 
 ## VICIdial database recording ingestion
 

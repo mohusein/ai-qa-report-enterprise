@@ -1,4 +1,4 @@
-"""Metadata-first call-end detection for confirmed non-IDR calls only."""
+"""Metadata-first call-end detection for active programs."""
 from __future__ import annotations
 
 import re
@@ -42,8 +42,8 @@ def _duration(metadata: dict) -> int | None:
         return None
 
 
-def detect_non_idr_call_end(transcript: str, metadata: dict | None = None) -> dict:
-    """Determine why a non-IDR call ended without blaming a party by inference."""
+def detect_call_end(transcript: str, metadata: dict | None = None) -> dict:
+    """Determine why a call ended without blaming a party by inference."""
     metadata = metadata or {}
     duration = _duration(metadata)
     primary_key, primary_value = _first_metadata(metadata, PRIMARY_METADATA_KEYS)

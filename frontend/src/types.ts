@@ -22,6 +22,8 @@ export type Call = {
   uniqueid?: string;
   source_table?: string;
   client?: string;
+  client_names?: string[];
+  partners?: Array<{client_name?: string; partner_id?: string; filter_id?: string; filter_title?: string}>;
   program_code?: string;
   payout_code?: string;
 };
@@ -117,6 +119,15 @@ export type Dashboard = {
   by_agent: MetricPoint[];
   by_team: MetricPoint[];
   by_calibration: MetricPoint[];
+  calibrations: Array<{
+    dialer: string;
+    program: string;
+    evaluated: number;
+    passed: number;
+    partial: number;
+    failed: number;
+    needs_review: number;
+  }>;
 };
 export type FilterOptions = {
   dialers: string[];

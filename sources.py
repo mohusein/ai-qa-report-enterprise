@@ -1,12 +1,12 @@
 """""
 Purpose:
-abstract/interface class for retrieving Ytel call data
+abstract/interface class for retrieving call data
 """
 
 from abc import ABC, abstractmethod
 
 #an abstract class for recording and metadata, this is supposed
-#to be implemented into the YtelSource class
+#to be implemented by a recording source
 class RecordingSource(ABC):
     """common interface for anything that supplies the recording to the QA pipeline"""
 
@@ -29,4 +29,3 @@ class RecordingSource(ABC):
     def metadata(self, call: dict) -> dict:
         """Return metadata in the format expected by process_call()"""
         raise NotImplementedError
-
