@@ -32,11 +32,7 @@ from config import (
     ALLOW_MANUAL_UPLOAD, API_KEY, FRONTEND_ORIGIN, INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET,
     QA_SESSION_TTL_SECONDS,
 )
-from db import (
-    enqueue_local_recording, fetch_rows, get_connection, init_db, override_non_idr_classification,
-    override_non_idr_hangup, override_non_idr_outcome,
-    submit_review,
-)
+from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
 from security import (
     create_session_token, dashboard_credentials, mask_phone,
@@ -105,26 +101,6 @@ class ConnectorSyncRequest(BaseModel):
     limit: int = Field(default=5, ge=1, le=25)
 
 
-class NonIDROverrideRequest(BaseModel):
-    program: str
-    reason: str = Field(min_length=1, max_length=2000)
-    reviewer: str = Field(min_length=1, max_length=100)
-
-
-class NonIDRHangupOverrideRequest(BaseModel):
-    call_end_reason: str
-    hangup_party: str = "UNKNOWN"
-    reason: str = Field(min_length=1, max_length=2000)
-    reviewer: str = Field(min_length=1, max_length=100)
-
-
-class NonIDROutcomeOverrideRequest(BaseModel):
-    qa_outcome: str
-    non_gradable_reason: str | None = None
-    reason: str = Field(min_length=1, max_length=2000)
-    reviewer: str = Field(min_length=1, max_length=100)
-
-
 @app.post("/api/v1/auth/login")
 def login(request: LoginRequest, response: Response):
     expected_user, password_hash = dashboard_credentials()
@@ -181,14 +157,12 @@ def metrics():
     )
     evaluation = fetch_rows(
         """SELECT COUNT(*) AS total,
-           AVG(CASE WHEN COALESCE(n.excluded_from_agent_score,0)=1
-                    THEN NULL ELSE e.qa_score END) AS average_score,
+           AVG(e.qa_score) AS average_score,
            SUM(CASE WHEN e.review_status='needs_review' THEN 1 ELSE 0 END) AS needs_review,
            AVG(CASE WHEN e.pass_rate_credit IS NULL THEN NULL
                     ELSE e.pass_rate_credit * 100.0 END) AS pass_rate,
            SUM(CASE WHEN e.conversion_status='converted' THEN 1 ELSE 0 END) AS converted
-           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id"""
+           FROM CallEvaluations e"""
     )
     return {"ingestion": ingestion, "evaluations": evaluation[0] if evaluation else {}}
 
@@ -205,9 +179,8 @@ def _dashboard_rows():
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
-           e.call_timestamp, r.metadata_json, n.qa_outcome
+           e.call_timestamp, r.metadata_json
            FROM CallEvaluations e
-           LEFT JOIN NonIDRScriptEvaluations n ON n.call_group_id=e.call_group_id
            LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
            WHERE r.ingestion_id IS NULL OR r.ingestion_id=(
              SELECT MIN(r2.ingestion_id) FROM IngestedRecordings r2
@@ -223,6 +196,7 @@ def _dashboard_rows():
             metadata = {}
         row.update({
             "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
+            "client_names": metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else [],
             "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "unknown dialer",
             "campaign": _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
@@ -232,6 +206,37 @@ def _dashboard_rows():
         })
         normalized.append(row)
     return normalized
+
+
+DIALER_CALIBRATIONS = (
+    ("Red Vici", "VA"),
+    ("Green Vici", "MAGNOLIA"),
+    ("Blue Vici", "DEBT"),
+)
+
+
+def _dialer_calibration_summary(rows):
+    summaries = []
+    for dialer, program in DIALER_CALIBRATIONS:
+        matching = [
+            row for row in rows
+            if row.get("dialer", "").casefold() == dialer.casefold()
+            or row.get("calibration", "").casefold() == program.casefold()
+        ]
+        summaries.append({
+            "dialer": dialer,
+            "program": program,
+            "evaluated": len(matching),
+            "passed": sum(row.get("overall_status") == "PASS" for row in matching),
+            "partial": sum(row.get("overall_status") == "PARTIAL_PASS" for row in matching),
+            "failed": sum(row.get("overall_status") == "FAIL" for row in matching),
+            "needs_review": sum(
+                row.get("overall_status") == "REVIEW_REQUIRED"
+                or row.get("review_status") == "needs_review"
+                for row in matching
+            ),
+        })
+    return summaries
 
 
 @app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_api_key)])
@@ -257,7 +262,7 @@ def dashboard_filter_options(
         row[key] for row in rows
         if row.get(key)
     })
-
+    clients = sorted({name for row in rows for name in (row.get("client_names") or [row.get("client")]) if name})
     grouped = {}
     for row in rows:
         grouped.setdefault(row["team"], set()).add(row["agent"])
@@ -272,7 +277,7 @@ def dashboard_filter_options(
     return {
         "dialers": dialers,
         "campaigns": unique("campaign"),
-        "clients": unique("client"),
+        "clients": clients,
         "teams": unique("team"),
         "agents": unique("agent"),
         "agents_by_team": {
@@ -380,6 +385,8 @@ def dashboard(
 ):
     rows = _dashboard_rows()
     def matches(row, value, key):
+        if key == "client" and value and value != "all":
+            return value.casefold() in {str(name).casefold() for name in (row.get("client_names") or [row.get("client")])}
         return not value or value == "all" or row[key].casefold() == value.casefold()
     rows = [row for row in rows if all((
         matches(row, dialer, "dialer"), matches(row, campaign, "campaign"),
@@ -405,7 +412,7 @@ def dashboard(
         day = (row.get("call_date") or row.get("call_timestamp") or "unknown")[:10]
         trend[day] = trend.get(day, 0) + 1
     return {
-        "sample_data": total == 0, "summary": {
+        "sample_data": False, "summary": {
             "total": total, "pass_rate": round(passing / total * 100, 1) if total else 0,
             "fail_rate": round(fail / total * 100, 1) if total else 0,
             "review_rate": round(review / total * 100, 1) if total else 0,
@@ -416,6 +423,7 @@ def dashboard(
         "by_client": counts("client"), "by_campaign": counts("campaign"),
         "by_dialer": counts("dialer"), "by_agent": counts("agent"), "by_team": counts("team"),
         "by_calibration": counts("calibration"),
+        "calibrations": _dialer_calibration_summary(rows),
     }
 
 
@@ -627,17 +635,13 @@ def calls(
     elif grade == "fail": where.append("e.overall_status='FAIL'")
     elif grade == "review": where.append("e.overall_status='REVIEW_REQUIRED'")
     clause = " WHERE " + " AND ".join(where) if where else ""
-    base = """ FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id
+    base = """ FROM CallEvaluations e
              LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id"""
     rows = fetch_rows(
         """SELECT DISTINCT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
            e.category, e.calibration_program, e.overall_status, e.pass_rate_credit,
-           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
-                ELSE e.qa_score END AS qa_score,
-           e.review_status, e.call_timestamp, r.metadata_json,
-           n.qa_outcome, n.non_gradable_reason, n.manual_review_required""" + base + clause +
+           e.qa_score, e.review_status, e.call_timestamp, r.metadata_json""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -649,8 +653,10 @@ def calls(
             metadata = {}
         for key in ("lead_id", "vicidial_system", "campaign_id", "user_group",
                     "transfer_status", "uniqueid", "source_table", "client",
-                    "program_code", "payout_code"):
+                    "client_names", "partners", "primary_client_name",
+                    "boberdoo_response_status", "program_code", "payout_code"):
             row[key] = metadata.get(key)
+        row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
     total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
     return {"items": rows, "limit": limit, "offset": offset, "total": total}
 
@@ -689,14 +695,11 @@ def evaluation(evaluation_id: int):
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.call_date, e.duration_seconds, e.detected_loan_type, e.category,
-           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
-                ELSE e.qa_score END AS qa_score,
+           e.qa_score,
            e.qa_feedback, e.qa_summary, e.grading_json, e.review_status,
            e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
-           e.calibration_program, e.overall_status, e.pass_rate_credit,
-           n.qa_outcome, n.non_gradable_reason
-           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id
+           e.calibration_program, e.overall_status, e.pass_rate_credit
+           FROM CallEvaluations e
            WHERE e.evaluation_id=?""",
         (evaluation_id,),
     )
@@ -736,6 +739,8 @@ def evaluation(evaluation_id: int):
             result["metadata"] = {}
         metadata = result["metadata"]
         result["client"] = _metadata_value(metadata, "client", "client_name") or "Unmapped Client"
+        result["client_names"] = metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else []
+        result["partners"] = metadata.get("partners") if isinstance(metadata.get("partners"), list) else []
         result["vicidial_system"] = _metadata_value(metadata, "dialer", "vicidial_system", "source")
         result["campaign_id"] = _metadata_value(metadata, "campaign_id", "campaign")
         result["user_group"] = _metadata_value(metadata, "team", "user_group")
@@ -859,95 +864,6 @@ def review(evaluation_id: int, request: ReviewRequest):
     finally:
         conn.close()
     return {"status": "recorded", "evaluation_id": evaluation_id}
-
-
-@app.get("/api/v1/non-idr-shadow", dependencies=[Depends(require_api_key)])
-def non_idr_shadow(
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-):
-    rows = fetch_rows(
-        """SELECT call_group_id, detected_program, primary_program,
-                  program_confidence, classification_status,
-                  classification_method, transition_detected, script_version,
-                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
-                       ELSE shadow_score END AS shadow_score,
-                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
-                       ELSE official_score END AS official_score,
-                  manual_override,
-                  override_reason, reviewed_by, reviewed_at,
-                  call_end_reason, hangup_detected, hangup_party,
-                  hangup_confidence, hangup_evidence,
-                  last_completed_script_step, call_duration_seconds,
-                  agent_termination_flag, hangup_manual_override,
-                  hangup_override_reason, hangup_reviewed_by,
-                  hangup_reviewed_at, qa_outcome, non_gradable_reason,
-                  gradable, termination_stage, termination_confidence,
-                  termination_evidence, duration_seconds,
-                  excluded_from_agent_score, manual_review_required,
-                  outcome_manual_override, outcome_override_reason,
-                  outcome_reviewed_by, outcome_reviewed_at, updated_at
-           FROM NonIDRScriptEvaluations ORDER BY updated_at DESC LIMIT ? OFFSET ?""",
-        (limit, offset),
-    )
-    return {"items": rows, "limit": limit, "offset": offset}
-
-
-@app.post(
-    "/api/v1/non-idr-shadow/{call_group_id}/override",
-    dependencies=[Depends(require_api_key)],
-)
-def non_idr_override(call_group_id: str, request: NonIDROverrideRequest):
-    conn = get_connection()
-    try:
-        override_non_idr_classification(
-            conn, call_group_id, request.program, request.reason, request.reviewer
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        conn.close()
-    return {"status": "recorded", "call_group_id": call_group_id}
-
-
-@app.post(
-    "/api/v1/non-idr-shadow/{call_group_id}/hangup-override",
-    dependencies=[Depends(require_api_key)],
-)
-def non_idr_hangup_override(
-    call_group_id: str, request: NonIDRHangupOverrideRequest
-):
-    conn = get_connection()
-    try:
-        override_non_idr_hangup(
-            conn, call_group_id, request.call_end_reason, request.hangup_party,
-            request.reason, request.reviewer,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        conn.close()
-    return {"status": "recorded", "call_group_id": call_group_id}
-
-
-@app.post(
-    "/api/v1/non-idr-shadow/{call_group_id}/outcome-override",
-    dependencies=[Depends(require_api_key)],
-)
-def non_idr_outcome_override(
-    call_group_id: str, request: NonIDROutcomeOverrideRequest
-):
-    conn = get_connection()
-    try:
-        override_non_idr_outcome(
-            conn, call_group_id, request.qa_outcome,
-            request.non_gradable_reason, request.reason, request.reviewer,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        conn.close()
-    return {"status": "recorded", "call_group_id": call_group_id}
 
 
 # Keep this mount last so the API routes above take precedence. This lets the

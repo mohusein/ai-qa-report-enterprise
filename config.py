@@ -58,12 +58,6 @@ QA_MAX_TRANSCRIPT_CHARS = max(
     10000,
     min(200000, int(os.getenv("QA_MAX_TRANSCRIPT_CHARS", _DEFAULT_QA_MAX_TRANSCRIPT_CHARS))),
 )
-ENABLE_NON_IDR_SCRIPT_CLASSIFICATION = os.getenv(
-    "ENABLE_NON_IDR_SCRIPT_CLASSIFICATION", "false"
-).strip().lower() in {"1", "true", "yes", "on"}
-NON_IDR_SCRIPT_CLASSIFICATION_MODE = os.getenv(
-    "NON_IDR_SCRIPT_CLASSIFICATION_MODE", "shadow"
-).strip().lower()
 MINIMUM_GRADABLE_SCRIPT_STEPS = {
     "DEBT": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_DEBT", "3"))),
     "VA": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_VA", "3"))),
@@ -148,24 +142,6 @@ DIALER_SERVERS = {
     },
 }
 
-# --- Ytel CCaaS recording ingestion ---
-ENABLE_YTEL_INGESTION = os.getenv("ENABLE_YTEL_INGESTION", "false").casefold() == "true"
-YTEL_API_BASE_URL = os.getenv("YTEL_API_BASE_URL", "https://api.ytel.com").rstrip("/")
-YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
-YTEL_SOURCE_NAME = os.getenv("YTEL_SOURCE_NAME", "ytel_ccaas_recordings")
-YTEL_IDR_AGENTS = tuple(
-    value.strip()
-    for value in os.getenv("YTEL_IDR_AGENTS", "").split(",")
-    if value.strip()
-)
-YTEL_LOOKBACK_DAYS = max(1, int(os.getenv("YTEL_LOOKBACK_DAYS", "2")))
-YTEL_MAX_DOWNLOADS_PER_RUN = max(1, int(os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")))
-YTEL_MAX_ATTEMPTS = max(1, int(os.getenv("YTEL_MAX_ATTEMPTS", "3")))
-YTEL_HTTP_TIMEOUT_SECONDS = max(5, int(os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")))
-YTEL_SYNC_INTERVAL_SECONDS = max(30, int(os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")))
-YTEL_SYNC_TIMEZONE = os.getenv("YTEL_SYNC_TIMEZONE", "America/Phoenix")
-YTEL_SYNC_HOUR = min(23, max(0, int(os.getenv("YTEL_SYNC_HOUR", "3"))))
-YTEL_SYNC_MINUTE = min(59, max(0, int(os.getenv("YTEL_SYNC_MINUTE", "0"))))
 # --- HTTP recording archive ingestion ---
 HTTP_ARCHIVE_SOURCE_NAME = os.getenv("HTTP_ARCHIVE_SOURCE_NAME", "archive_192_168_9_29")
 HTTP_ARCHIVE_BASE_URL = os.getenv(
@@ -285,14 +261,9 @@ VICIDIAL_ENABLED_CAMPAIGNS = tuple(
     for value in os.getenv("VICIDIAL_ENABLED_CAMPAIGNS", "").split(",")
     if value.strip()
 )
-# Phase One keeps the legacy IDR engine available for later reactivation but
-# excludes IDR campaigns from automatic grading by default.
-ENABLE_PHASE_ONE_IDR = os.getenv("ENABLE_PHASE_ONE_IDR", "false").lower() in {
-    "1", "true", "yes", "on"
-}
 VICIDIAL_EXCLUDED_CAMPAIGNS = tuple(
     value.strip().upper()
-    for value in os.getenv("VICIDIAL_EXCLUDED_CAMPAIGNS", "IDR,IDRDEBT").split(",")
+    for value in os.getenv("VICIDIAL_EXCLUDED_CAMPAIGNS", "").split(",")
     if value.strip()
 )
 VICIDIAL_URL_REWRITE_RULES = os.getenv("VICIDIAL_URL_REWRITE_RULES", "{}")

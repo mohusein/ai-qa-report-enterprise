@@ -7,7 +7,6 @@ from pathlib import Path
 from engine import QAEngine
 from client_resolution import resolve_client
 from config import (
-    ENABLE_PHASE_ONE_IDR,
     INGESTION_WORKER_BATCH_SIZE,
     INGESTION_WORKER_MAX_ATTEMPTS,
     INGESTION_WORKER_STALE_MINUTES,
@@ -27,9 +26,6 @@ from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
 )
-from non_idr_service import run_non_idr_shadow
-from non_idr_service import is_existing_idr_result
-from non_idr_classifier import classify_non_idr
 from program_calibration import grade_program_call
 
 
@@ -63,29 +59,14 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
 
 
 def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
-    """Route reliable non-IDR metadata first while preserving the IDR engine."""
+    """Route every call through the active VA, Debt, or Magnolia profiles."""
     if not metadata.get("agent_name"):
         identity = engine.extract_agent_name(transcript, metadata)
         if identity.get("agent_name"):
             metadata["agent_name"] = identity["agent_name"]
             metadata["agent_name_confidence"] = identity.get("confidence")
             metadata["agent_name_evidence"] = identity.get("evidence")
-    routed = classify_non_idr(transcript, metadata)
-    reliable_non_idr = (
-        routed.get("classification_method") == "reliable_metadata"
-        and routed.get("primary_program") in {"VA", "DEBT", "MAGNOLIA"}
-    )
-    if reliable_non_idr:
-        return grade_program_call(transcript, metadata)
-    analysis = engine.evaluate_call(transcript, metadata)
-    if not ENABLE_PHASE_ONE_IDR and is_existing_idr_result(analysis):
-        analysis["review_required"] = True
-        analysis["overall_status"] = "REVIEW_REQUIRED"
-        analysis["review_reason"] = "IDR grading is disabled during Phase One"
-        analysis["grading_track"] = "phase_one_idr_disabled"
-        analysis["qa_score"] = None
-        return analysis
-    return analysis if is_existing_idr_result(analysis) else grade_program_call(transcript, metadata)
+    return grade_program_call(transcript, metadata)
 
 
 # Uses concurrency to process multiple recordings instead of one at a time.
@@ -359,38 +340,6 @@ def process_downloaded_batch(
                     analysis,
                 )
 
-                evaluation = conn.execute(
-                    """
-                    SELECT evaluation_id
-                    FROM CallEvaluations
-                    WHERE call_group_id=?
-                    """,
-                    (group_id,),
-                ).fetchone()
-
-                if evaluation:
-                    try:
-                        run_non_idr_shadow(
-                            conn,
-                            evaluation_id=evaluation[
-                                "evaluation_id"
-                            ],
-                            call_group_id=group_id,
-                            transcript=transcript,
-                            metadata=metadata,
-                            official_result=analysis,
-                        )
-
-                    except Exception as shadow_exc:
-                        # Shadow processing can never invalidate
-                        # an official grade.
-                        print(
-                            f"Non-IDR shadow failed for "
-                            f"call_group_id={group_id}: "
-                            f"{type(shadow_exc).__name__}",
-                            flush=True,
-                        )
-
                 finish_group(
                     conn,
                     group_id,
@@ -411,5 +360,4 @@ def process_downloaded_batch(
         conn.close()
 
     return stats
-
 

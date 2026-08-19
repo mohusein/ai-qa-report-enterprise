@@ -38,8 +38,6 @@ def normalize_loan_hint(value: str | None) -> str | None:
     if value in {"debt", "dt", "d", "credit", "cc"}:
         return "Debt"
 
-    if value in {"idr", "iconic"}:
-        return "IDR"
 
     if value in {"magnolia", "maggnolia", "mag"}:
         return "Magnolia"

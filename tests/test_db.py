@@ -1,4 +1,12 @@
 import db
+
+
+def test_rubric_score_uses_only_applicable_criteria():
+    assert db.rubric_score({"criteria": [
+        {"status": "pass"}, {"status": "partial"}, {"status": "fail"},
+        {"status": "not_applicable"},
+    ]}) == 50
+    assert db.rubric_score({"criteria": []}) is None
 import pandas as pd
 
 
