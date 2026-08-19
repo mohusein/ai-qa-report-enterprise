@@ -8,6 +8,7 @@ services:
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_PHASE_ONE_IDR: "false"
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
       - ./ingested_audio:/home/jason/qa-report/ingested_audio
@@ -28,6 +29,7 @@ services:
     env_file: .env.docker
     environment:
       INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
       ENABLE_PHASE_ONE_IDR: "false"
     volumes:
       - ./ingested_audio:/app/ingested_audio
@@ -47,6 +49,7 @@ services:
     env_file: .env.docker
     environment:
       INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
     command: ["python", "vicidial_db_sync.py", "--scheduled"]
