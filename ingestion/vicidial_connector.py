@@ -527,7 +527,7 @@ class VicidialRecordingConnector:
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
         qa_conn = get_connection()
         source_conn = self.connect_source()
-        stats = {"observed": 0, "downloaded": 0, "skipped": 0, "failed": 0}
+        stats = {"observed": 0, "attempted": 0, "downloaded": 0, "skipped": 0, "failed": 0}
         try:
             for remote in self.discover(source_conn):
                 stats["observed"] += 1
@@ -614,7 +614,7 @@ class VicidialRecordingConnector:
                 eligible = (
                     row["status"] in {"discovered", "download_failed"}
                     and row["download_attempts"] < VICIDIAL_MAX_ATTEMPTS
-                    and stats["downloaded"] < self.max_downloads
+                    and stats["attempted"] < self.max_downloads
                 )
                 if not eligible:
                     stats["skipped"] += 1
@@ -625,6 +625,7 @@ class VicidialRecordingConnector:
                     safe_name += ".mp3"
                 destination = INGEST_DIR / f"{row['ingestion_id']}-{safe_name}"
                 temporary = destination.with_suffix(destination.suffix + ".part")
+                stats["attempted"] += 1
                 try:
                     update_ingestion_status(
                         qa_conn, row["ingestion_id"], "downloading"
