@@ -3,12 +3,24 @@ from non_idr_classifier import classify_non_idr
 
 def test_clear_debt_call_selects_debt():
     result = classify_non_idr(
-        "This is America's Resource Center on a recorded line regarding a debt relief program. "
+        "This is Consumer Relief Group on a recorded line regarding a debt relief program for Arizona residents. "
         "You can save 40 to 50 percent and become debt free within 24 to 48 months. "
-        "How much unsecured loan and federal tax debt do you have? How many months behind?"
+        "How much credit card debt and unsecured loan debt do you have? Are you making minimum payments?"
     )
     assert result["primary_program"] == "DEBT"
     assert result["program_confidence"] >= 0.85
+
+
+def test_type_29_metadata_selects_debt():
+    result = classify_non_idr("Ambiguous transcript", {"source_program": "type 29"})
+    assert result["primary_program"] == "DEBT"
+    assert result["classification_method"] == "reliable_metadata"
+
+
+def test_src_and_type_metadata_select_consumer_relief_group_debt():
+    result = classify_non_idr("Ambiguous transcript", {"src": "DEBT", "type": "29"})
+    assert result["primary_program"] == "DEBT"
+    assert result["classification_method"] == "reliable_metadata"
 
 
 def test_clear_va_call_selects_va():

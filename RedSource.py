@@ -1,20 +1,14 @@
-"""
-concrete class for red VICIdial server
-
-"""
-
-
 from RGBY_sources import RGBY_sources
 import paramiko
 from pathlib import Path
 
 # get the host data from the config file
 from config import (
-    RED_SFTP_SERVER,
-    RED_SFTP_NAME,
-    RED_SFTP_PORT,
-    RED_SFTP_USER,
-    RED_SFTP_PASSWORD,
+    RED_DB_HOST,
+    RED_DB_NAME,
+    RED_DB_PORT,
+    RED_DB_USER,
+    RED_DB_PASSWORD,
     INGEST_DIR,
 )
 
@@ -23,18 +17,18 @@ class RedSource(RGBY_sources):
 
     def __init__(
             self,
-            sftp_server: str,
-            sftp_port: int = 22,
-            sftp_name: str | None = None,
-            sftp_user: str | None = None,
-            sftp_password: str | None = None,
+            db_host: str,
+            db_port: int = 22,
+            db_name: str | None = None,
+            db_user: str | None = None,
+            db_password: str | None = None,
     ):
         super().__init__(
-            sftp_server,
-            sftp_port,
-            sftp_name,
-            sftp_user,
-            sftp_password,
+            db_host,
+            db_port,
+            db_name,
+            db_user,
+            db_password,
         )
 
     def download(self, recording) -> str:
@@ -47,13 +41,13 @@ class RedSource(RGBY_sources):
         local_path = INGEST_DIR / filename
 
         transport = paramiko.Transport(
-            (RED_SFTP_PORT, 22)
+            (RED_DB_HOST, 22)
         )
 
         try:
             transport.connect(
-                username=RED_SFTP_NAME,
-                password=RED_SFTP_PASSWORD,
+                username=RED_DB_USER,
+                password=RED_DB_PASSWORD,
             )
 
             sftp = paramiko.SFTPClient.from_transport(transport)

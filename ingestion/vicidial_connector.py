@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -16,11 +17,11 @@ import config
 from config import (
     INGEST_DIR,
     VICIDIAL_DB_CONNECT_TIMEOUT,
-    VICIDIAL_sftp_server,
-    VICIDIAL_sftp_name,
-    VICIDIAL_sftp_password,
-    VICIDIAL_sftp_port,
-    VICIDIAL_sftp_user,
+    VICIDIAL_DB_HOST,
+    VICIDIAL_DB_NAME,
+    VICIDIAL_DB_PASSWORD,
+    VICIDIAL_DB_PORT,
+    VICIDIAL_DB_USER,
     VICIDIAL_HTTP_TIMEOUT,
     VICIDIAL_LOOKBACK_DAYS,
     VICIDIAL_MAX_ATTEMPTS,
@@ -57,6 +58,10 @@ class VicidialRecording:
     uniqueid: str | None = None
     answered_status: str | None = None
     voicemail_detected: str | None = None
+    campaign_id: str | None = None
+    user_group: str | None = None
+    transfer_status: str | None = None
+    source_table: str | None = None
 
 
 def _sql_identifier(value: str, *, required: bool = False) -> str | None:
@@ -73,8 +78,25 @@ def _select_column(value: str, alias: str, *, required: bool = False) -> str:
     return f"{identifier} AS `{alias}`" if identifier else f"NULL AS `{alias}`"
 
 
+def _rewrite_recording_url(location: str) -> str:
+    """Apply administrator-owned per-system URL rewrites before validation."""
+    try:
+        rules = json.loads(config.VICIDIAL_URL_REWRITE_RULES or "{}")
+    except json.JSONDecodeError as exc:
+        raise ValueError("VICIDIAL_URL_REWRITE_RULES must be valid JSON.") from exc
+    if not isinstance(rules, dict):
+        raise ValueError("VICIDIAL_URL_REWRITE_RULES must be a JSON object.")
+    rewritten = location
+    for internal, external in rules.items():
+        if not isinstance(internal, str) or not isinstance(external, str):
+            raise ValueError("Recording URL rewrite keys and values must be strings.")
+        rewritten = rewritten.replace(internal, external, 1)
+    return rewritten
+
+
 def _safe_recording_url(location: str) -> str:
     """Allow downloads only from the explicitly configured archive."""
+    location = _rewrite_recording_url(location)
     candidate = urlparse(location)
     allowed = urlparse(VICIDIAL_RECORDING_BASE_URL)
     if candidate.scheme not in {"http", "https"}:
@@ -108,19 +130,19 @@ class VicidialRecordingConnector:
         self.source_name = source_name
 
     def connect_source(self):
-        if not all((VICIDIAL_sftp_server, VICIDIAL_sftp_user, VICIDIAL_sftp_password)):
+        if not all((VICIDIAL_DB_HOST, VICIDIAL_DB_USER, VICIDIAL_DB_PASSWORD)):
             raise RuntimeError(
-                "VICIDIAL_sftp_server, VICIDIAL_sftp_user, and "
-                "VICIDIAL_sftp_password must be configured."
+                "VICIDIAL_DB_HOST, VICIDIAL_DB_USER, and "
+                "VICIDIAL_DB_PASSWORD must be configured."
             )
         import pymysql
 
         return pymysql.connect(
-            host=VICIDIAL_sftp_server,
-            port=VICIDIAL_sftp_port,
-            user=VICIDIAL_sftp_user,
-            password=VICIDIAL_sftp_password,
-            database=VICIDIAL_sftp_name,
+            host=VICIDIAL_DB_HOST,
+            port=VICIDIAL_DB_PORT,
+            user=VICIDIAL_DB_USER,
+            password=VICIDIAL_DB_PASSWORD,
+            database=VICIDIAL_DB_NAME,
             connect_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
             read_timeout=VICIDIAL_DB_CONNECT_TIMEOUT,
             cursorclass=pymysql.cursors.DictCursor,
@@ -129,6 +151,8 @@ class VicidialRecordingConnector:
 
     def discover(self, source_conn) -> list[VicidialRecording]:
         """Fetch recent rows using the configured, validated source schema."""
+        if config.VICIDIAL_TRANSFER_ONLY:
+            return self._discover_transferred_recordings(source_conn)
         mappings = (
             (config.VICIDIAL_COL_RECORDING_ID, "recording_id", True),
             (config.VICIDIAL_COL_FILENAME, "filename", False),
@@ -214,6 +238,85 @@ class VicidialRecordingConnector:
             for row in rows
         ]
 
+    def _discover_transferred_recordings(self, source_conn) -> list[VicidialRecording]:
+        """Find eligible transfers first, then attach their exact recording.
+
+        Boberdoo is deliberately not part of this selection rule. Identity is
+        source system + lead_id + uniqueid, preventing cross-call IN-list matches.
+        """
+        statuses = tuple(config.VICIDIAL_TRANSFER_STATUSES)
+        if not statuses:
+            return []
+        placeholders = ",".join(["%s"] * len(statuses))
+        tables = (
+            ("vicidial_agent_log", "event_time", None),
+            ("vicidial_log", "call_date", None),
+            ("vicidial_closer_log", "call_date", "closecallid"),
+        )
+        transfers: dict[tuple[str, str], dict] = {}
+        for table, date_column, close_column in tables:
+            close_select = f", {close_column} AS closecallid" if close_column else ", NULL AS closecallid"
+            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, status,
+                       {date_column} AS call_date{close_select}
+                       FROM {table}
+                       WHERE {date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
+                         AND UPPER(status) IN ({placeholders})
+                       ORDER BY {date_column} DESC"""
+            with source_conn.cursor() as cursor:
+                cursor.execute(sql, (max(1, config.VICIDIAL_LOOKBACK_DAYS), *statuses))
+                rows = cursor.fetchall()
+            for row in rows:
+                campaign = str(row.get("campaign_id") or "").upper()
+                if campaign in config.VICIDIAL_EXCLUDED_CAMPAIGNS:
+                    continue
+                if config.VICIDIAL_ENABLED_CAMPAIGNS and campaign not in config.VICIDIAL_ENABLED_CAMPAIGNS:
+                    continue
+                key = (str(row.get("lead_id") or ""), str(row.get("uniqueid") or ""))
+                if all(key) and key not in transfers:
+                    transfers[key] = {**row, "source_table": table}
+
+        recordings: list[VicidialRecording] = []
+        for (lead_id, uniqueid), call in transfers.items():
+            recording = self._find_recording(source_conn, lead_id, uniqueid)
+            if recording is None and call.get("closecallid"):
+                recording = self._find_recording(source_conn, lead_id, str(call["closecallid"]))
+            if recording is None:
+                continue
+            location = str(recording["location"])
+            recordings.append(VicidialRecording(
+                recording_id=str(recording["recording_id"]),
+                filename=str(recording.get("filename") or Path(urlparse(location).path).name),
+                location=location,
+                start_time=recording.get("start_time") or call.get("call_date"),
+                end_time=recording.get("end_time"),
+                length_in_sec=int(recording.get("length_in_sec") or 0),
+                lead_id=lead_id,
+                agent_username=call.get("user") or recording.get("user"),
+                vicidial_id=uniqueid,
+                uniqueid=uniqueid,
+                source_program=call.get("campaign_id"),
+                call_status=call.get("status"),
+                campaign_id=call.get("campaign_id"),
+                user_group=call.get("user_group"),
+                transfer_status=call.get("status"),
+                source_table=call.get("source_table"),
+            ))
+        return recordings[: max(1, config.VICIDIAL_MAX_DOWNLOADS_PER_RUN * 5)]
+
+    @staticmethod
+    def _find_recording(source_conn, lead_id: str, vicidial_id: str):
+        with source_conn.cursor() as cursor:
+            cursor.execute(
+                """SELECT recording_id, filename, location, user, start_time,
+                          end_time, length_in_sec
+                   FROM recording_log
+                   WHERE lead_id=%s AND vicidial_id=%s
+                     AND location IS NOT NULL AND location<>''
+                   ORDER BY start_time DESC LIMIT 1""",
+                (lead_id, vicidial_id),
+            )
+            return cursor.fetchone()
+
     def _download(self, location: str, destination: Path) -> int:
         url = _safe_recording_url(location)
         request = Request(url, headers={"User-Agent": "AI-QA-Ingestion/1.0"})
@@ -269,6 +372,12 @@ class VicidialRecordingConnector:
                     "uniqueid": remote.uniqueid,
                     "answered_status": remote.answered_status,
                     "voicemail_detected": remote.voicemail_detected,
+                    "vicidial_system": self.source_name,
+                    "campaign_id": remote.campaign_id,
+                    "user_group": remote.user_group,
+                    "transfer_status": remote.transfer_status,
+                    "source_table": remote.source_table,
+                    "source_identity": f"{self.source_name}:{remote.lead_id}:{remote.uniqueid}",
                 }
                 row = observe_remote_recording(
                     qa_conn,

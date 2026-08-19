@@ -284,11 +284,11 @@ def standard_transfer_scoring(
 
 CATEGORY_BY_LOAN_TYPE = {
     "VA": "US Home Advisors",
-    #"Mortgage": "Magnolia Bank",
+    # "Mortgage": "Magnolia Bank",
     "Magnolia": "Magnolia Bank",
-    "Debt": "American Resources Center",
-    "Debt": "Consumer Relief Program",
-    "Debt": "Iconic Debt Relief",
+    # Consumer Relief Group Debt is the active Phase 1 debt program (type 29).
+    # Iconic Debt Relief (IDR) is disabled in Phase 1 via ENABLE_PHASE_ONE_IDR.
+    "Debt": "Consumer Relief Group",
 }
 
 

@@ -10,7 +10,8 @@ PROGRAMS = ("DEBT", "VA", "MAGNOLIA")
 # phrases shared by the VA and Magnolia mortgage scripts.
 INDICATORS = {
     "DEBT": (
-        (8, r"america(?:'|’)?s resource center", "America's Resource Center"),
+        (10, r"consumer relief group", "Consumer Relief Group"),
+        (4, r"debt relief program for .{0,40} residents", "state-resident debt program"),
         (4, r"save\s+40\s*(?:to|[-–])\s*50\s*(?:percent|%)", "save 40 to 50%"),
         (3, r"debt free within\s+24\s*(?:to|[-–])\s*48\s+months", "24–48 months"),
         (3, r"federal tax debt", "federal tax debt"),
@@ -42,7 +43,8 @@ INDICATORS = {
 }
 
 METADATA_PROGRAMS = {
-    "debt": "DEBT", "debt relief": "DEBT", "america's resource center": "DEBT",
+    "debt": "DEBT", "debt relief": "DEBT", "consumer relief group": "DEBT",
+    "type 29": "DEBT", "29": "DEBT",
     "va": "VA", "us home advisors": "VA", "iconic outsourced 12-1-25": "VA",
     "magnolia": "MAGNOLIA", "magva": "MAGNOLIA", "magnolia bank": "MAGNOLIA",
     "ir_mag": "MAGNOLIA", "ir_mag handout 10-22-25": "MAGNOLIA",
@@ -52,7 +54,8 @@ METADATA_PROGRAMS = {
 def _normalized_metadata_program(metadata: dict) -> str | None:
     for key in (
         "database_program", "source_program", "primary_program", "program",
-        "campaign", "campaign_id", "list_id", "script_name", "recording_source",
+        "campaign", "campaign_id", "list_id", "source_id", "vendor_lead_code",
+        "script_src", "src", "script_type", "type", "script_name", "recording_source",
     ):
         value = str(metadata.get(key) or "").strip().casefold()
         if value in METADATA_PROGRAMS:

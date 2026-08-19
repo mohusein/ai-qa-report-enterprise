@@ -1,334 +1,674 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, audioUrl, transcriptUrl, uploadRecording } from "./api";
-import type { CalibrationCriterion, Call, Evaluation, Metrics, ShadowItem } from "./types";
+import { FormEvent, useEffect, useState } from "react";
+import { api, ApiError, audioUrl, transcriptUrl } from "./api";
+import type {
+  Call,
+  Dashboard,
+  Evaluation,
+  FilterOptions,
+  MetricPoint,
+  SystemStatus,
+  TranscriptSegment,
+} from "./types";
 
-type View = "overview" | "upload" | "calls" | "review" | "ingestion";
-const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
-const MAX_BATCH_FILES = 100;
-const FAST_UPLOAD_CONCURRENCY = 8;
-const LARGE_FILE_CONCURRENCY = 4;
-const LARGE_FILE_THRESHOLD = 100 * 1024 * 1024;
+type Page = "overview" | "evaluations" | "review" | "intake";
 
-const nav: { id: View; label: string; mark: string }[] = [
-  { id: "overview", label: "Overview", mark: "◫" },
-  { id: "upload", label: "Upload recordings", mark: "⇧" },
-  { id: "calls", label: "Call evaluations", mark: "⌕" },
-  { id: "review", label: "Review queue", mark: "◇" },
-  { id: "ingestion", label: "Pipeline", mark: "↯" },
-];
-
-function scoreClass(score?: number | null) {
-  if (score == null) return "neutral";
-  if (score >= 80) return "positive";
-  if (score < 60) return "negative";
-  return "warning";
-}
-
-function duration(seconds?: number) {
-  if (seconds == null) return "—";
-  const mins = Math.floor(seconds / 60);
-  return `${mins}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-function Login({ onLogin }: { onLogin: (name: string) => void }) {
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function submit(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError("");
+type Filters = {
+  dialer: string;
+  campaign: string;
+  client: string;
+  team: string;
+  agent: string;
+  result: string;
+  date_from: string;
+  date_to: string;
+  q: string;
+};
+const emptyFilters: Filters = {
+  dialer: "all",
+  campaign: "all",
+  client: "all",
+  team: "all",
+  agent: "all",
+  result: "all",
+  date_from: "",
+  date_to: "",
+  q: "",
+};
+const sampleDashboard: Dashboard = {
+  sample_data: true,
+  summary: {
+    total: 1248,
+    pass_rate: 72.4,
+    fail_rate: 11.8,
+    review_rate: 9.6,
+    hangup_count: 78,
+    hangup_rate: 6.2,
+    average_score: 84.7,
+  },
+  over_time: [
+    { label: "Mon", count: 120 },
+    { label: "Tue", count: 168 },
+    { label: "Wed", count: 142 },
+    { label: "Thu", count: 198 },
+    { label: "Fri", count: 176 },
+  ],
+  by_client: [
+    { label: "Consumer Relief Group", count: 420 },
+    { label: "VA / ICONIC", count: 384 },
+    { label: "Magnolia", count: 366 },
+  ],
+  by_campaign: [
+    { label: "DEBT", count: 420 },
+    { label: "VA", count: 384 },
+    { label: "MAG-37", count: 366 },
+  ],
+  by_dialer: [
+    { label: "VICIdial", count: 760 },
+    { label: "Ytel", count: 488 },
+  ],
+  by_agent: [
+    { label: "Sample agent A", count: 98 },
+    { label: "Sample agent B", count: 84 },
+    { label: "Sample agent C", count: 77 },
+  ],
+  by_team: [
+    { label: "Phoenix QA", count: 312 },
+    { label: "Debt team", count: 267 },
+  ],
+  by_calibration: [
+    { label: "Debt", count: 420 },
+    { label: "VA / ICONIC", count: 384 },
+    { label: "Magnolia", count: 366 },
+  ],
+};
+function Login({ done }: { done: (u: string) => void }) {
+  const [u, setU] = useState("admin"),
+    [p, setP] = useState(""),
+    [error, setError] = useState("");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
     try {
-      const result = await api<{ username: string }>("/api/v1/auth/login", {
-        method: "POST", body: JSON.stringify({ username, password }),
-      });
-      onLogin(result.username);
-    } catch (err) { setError(err instanceof Error ? err.message : "Unable to sign in"); }
-    finally { setBusy(false); }
-  }
-  return <main className="login-shell">
-    <section className="login-card">
-      <div className="brand-lockup"><span className="brand-glyph">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div>
-      <div className="login-copy"><p className="eyebrow">SECURE OPERATIONS</p><h1>Call quality,<br/>made auditable.</h1><p>Review every interaction with transcript evidence, calibrated scoring, and human oversight.</p></div>
-      <form onSubmit={submit}>
-        <label>Username<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" /></label>
-        <label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></label>
-        {error && <p className="form-error">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Signing in…" : "Enter command center"}</button>
-      </form>
-      <p className="security-note">Protected by a secure, server-managed session.</p>
-    </section>
-  </main>;
-}
-
-function MetricCard({ label, value, detail, tone }: { label: string; value: string; detail: string; tone?: string }) {
-  return <article className={`metric-card ${tone || ""} rounded-2xl border-0 bg-white/90 p-6 shadow-sm ring-1 ring-slate-200/70 backdrop-blur transition hover:-translate-y-0.5 hover:shadow-lg`}><p className="font-semibold uppercase tracking-widest text-slate-500">{label}</p><strong className="text-4xl tracking-tight text-slate-950">{value}</strong><span className="text-slate-500">{detail}</span></article>;
-}
-
-function OutcomeBadge({ call }: { call: Call }) {
-  const outcome = call.overall_status || call.qa_outcome || (call.qa_score == null ? "Not graded" : call.qa_score >= 80 ? "Pass" : "Fail");
-  const tone = ["PASS", "PARTIAL_PASS", "Pass"].includes(outcome) ? "positive" : outcome === "FAIL" || outcome === "Fail" ? "negative" : outcome.includes("REVIEW") ? "warning" : "neutral";
-  return <span className={`badge ${tone}`}>{outcome.replaceAll("_", " ")}</span>;
-}
-
-function CallsTable({ calls, onSelect }: { calls: Call[]; onSelect: (id: number) => void }) {
-  return <div className="table-wrap overflow-hidden rounded-2xl border border-slate-200 bg-white"><table><thead className="bg-slate-50/80"><tr><th>Agent</th><th>Program</th><th>Outcome</th><th>Score</th><th>Duration</th><th>Date</th><th></th></tr></thead>
-    <tbody>{calls.map(call => <tr key={call.evaluation_id}>
-      <td><b>{call.agent_name || "Unidentified agent"}</b><small>{call.lead_phone || call.call_uuid}</small></td>
-      <td><span className="program">{call.detected_loan_type || "Unknown"}</span></td>
-      <td><OutcomeBadge call={call}/>{call.non_gradable_reason && <small>{call.non_gradable_reason.replaceAll("_", " ")}</small>}</td>
-      <td><span className={`score ${scoreClass(call.qa_score)}`}>{call.qa_score == null ? "—" : call.qa_score}</span></td>
-      <td>{duration(call.duration_seconds)}</td><td>{call.call_date || "—"}</td>
-      <td><button className="icon-button" onClick={() => onSelect(call.evaluation_id)} aria-label="Open evaluation">→</button></td>
-    </tr>)}</tbody></table>{!calls.length && <div className="empty">No evaluations found.</div>}</div>;
-}
-
-function EvaluationDrawer({ id, reviewer, onClose }: { id: number; reviewer: string; onClose: () => void }) {
-  const [item, setItem] = useState<Evaluation | null>(null);
-  const [error, setError] = useState("");
-  const [notes, setNotes] = useState("");
-  const [saved, setSaved] = useState("");
-  useEffect(() => { api<Evaluation>(`/api/v1/evaluations/${id}`).then(setItem).catch(err => setError(err.message)); }, [id]);
-  let analysis: Record<string, unknown> = {};
-  try { analysis = JSON.parse(item?.grading_json || "{}"); } catch { /* retain empty */ }
-  const criteria = Array.isArray(analysis.criteria) ? analysis.criteria as (CalibrationCriterion & { points_earned?: number; points_available?: number })[] : [];
-  const overallStatus = typeof analysis.overall_status === "string" ? analysis.overall_status : item?.review_status;
-  const criticalFailures = Array.isArray(analysis.critical_failures) ? analysis.critical_failures as CalibrationCriterion[] : [];
-  const coachingIssues = Array.isArray(analysis.coaching_issues) ? analysis.coaching_issues as CalibrationCriterion[] : [];
-  const transcriptionSource = item?.recordings?.slice().reverse().find(recording => recording.transcription_provider || recording.transcription_model);
-  async function submitReview(action: string) {
-    if (!notes.trim()) { setSaved("Add a review note first."); return; }
-    try {
-      await api(`/api/v1/evaluations/${id}/review`, {
-        method: "POST",
-        body: JSON.stringify({
-          reviewer, action, notes: notes.trim(),
-        }),
-      });
-      setSaved(`Review marked ${action.replaceAll("_", " ")}.`);
-      setNotes("");
+      done(
+        (
+          await api<{ username: string }>("/api/v1/auth/login", {
+            method: "POST",
+            body: JSON.stringify({ username: u, password: p }),
+          })
+        ).username,
+      );
     } catch (err) {
-      setSaved(err instanceof Error ? err.message : "Unable to save review");
+      setError(err instanceof Error ? err.message : "Login failed");
     }
   }
-  return <div className="drawer-shade bg-slate-950/70 backdrop-blur-sm" onMouseDown={e => e.target === e.currentTarget && onClose()}><aside className="drawer border-l border-white/10 bg-slate-50 shadow-2xl" style={{ width: "min(1100px, 96vw)" }}>
-    <header><div><p className="eyebrow">EVALUATION {id}</p><h2>{item?.agent_name || "Call review"}</h2>{item && <span className="model-pill">Grader: {item.model_name || "Not recorded"}</span>}</div><button className="icon-button" onClick={onClose} aria-label="Close">×</button></header>
-    {error && <p className="form-error">{error}</p>}{!item && !error && <div className="loading">Loading evaluation…</div>}
-    {item && <>
-      <div className="drawer-summary"><MetricCard label="Overall result" value={overallStatus?.replaceAll("_", " ") || "Pending"} detail={item.qa_score == null ? "No applicable score" : `Score ${item.qa_score}`} tone={scoreClass(item.qa_score)}/><MetricCard label="Program" value={(analysis.program as string) || item.detected_loan_type || "Unknown"} detail={(analysis.calibration_version as string) || item.rubric_version || "No calibration version"}/></div>
-      {item.recordings?.[0] && <section className="panel"><div className="section-heading"><div><p className="eyebrow">SOURCE AUDIO</p><h3>{item.recordings.length} recording segment{item.recordings.length === 1 ? "" : "s"}</h3></div><span className="model-pill">Transcription: {transcriptionSource?.transcription_provider || "Not recorded"} / {transcriptionSource?.transcription_model || "Not recorded"}</span></div><audio controls preload="metadata" src={audioUrl(item.recordings[0].ingestion_id)} /></section>}
-      <section className="panel"><p className="eyebrow">QA SUMMARY</p><p>{item.qa_summary || "No summary available."}</p>{item.qa_feedback && <p className="muted"><b>Coaching:</b> {item.qa_feedback}</p>}</section>
-      {!!criticalFailures.length && <section className="panel"><p className="eyebrow">CRITICAL FAILURES</p><div className="criteria-list">{criticalFailures.map((failure, index) => <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-4" key={failure.criterion_id || index}><b>{failure.criterion_id}: {failure.description}</b><p>{failure.program_rule}</p><small>{failure.timestamp || "Timestamp unavailable"} · {failure.evidence || "Required wording or action was absent from the transcript."}</small></div>)}</div></section>}
-      {!!coachingIssues.length && <section className="panel"><p className="eyebrow">COACHING FEEDBACK</p><div className="criteria-list">{coachingIssues.map((issue, index) => <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-4" key={issue.criterion_id || index}><b>{issue.criterion_id}: {issue.description}</b><p>{issue.program_rule}</p><small>{issue.timestamp || "Timestamp unavailable"} · {issue.evidence || issue.rationale || "Coaching opportunity identified."}</small></div>)}</div></section>}
-      <section className="panel"><p className="eyebrow">EVIDENCE CHECKLIST</p><div className="criteria-list">{criteria.map((criterion, index) => <details className="group border-b border-slate-200 last:border-0" key={criterion.criterion_id || criterion.key || index}><summary className="grid cursor-pointer list-none grid-cols-[10px_1fr_auto_auto] items-start gap-3 py-4"><span className={`criterion-dot ${criterion.status}`}></span><div><b className="text-sm text-slate-800">{criterion.criterion_id ? `${criterion.criterion_id}: ` : ""}{criterion.description || criterion.name || criterion.key}</b><small className="mt-1 block text-slate-500">{criterion.severity || "requirement"} · Select to review the grading explanation</small></div><span className="text-xs font-extrabold uppercase text-slate-500">{criterion.status?.replaceAll("_", " ")}</span><span className="text-slate-400 transition-transform group-open:rotate-180">⌄</span></summary><div className="mb-4 ml-6 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm"><div><b>{criterion.status === "fail" ? "Why it failed" : "Why this status was assigned"}</b><p className="mt-1 leading-6 text-slate-600">{criterion.rationale || (criterion.status === "fail" ? "No qualifying transcript evidence was found for this requirement." : "The status is based on the transcript evidence below.")}</p></div>{criterion.program_rule && <div><b>Program-specific rule</b><p className="mt-1 leading-6 text-slate-600">{criterion.program_rule}</p></div>}<div><b>Transcript evidence</b><p className="mt-1 leading-6 text-slate-600">{criterion.timestamp ? `${criterion.timestamp} · ` : ""}{criterion.evidence || "No verified transcript quote was recorded."}</p></div>{criterion.points_available != null && <small className="text-slate-500">Points: {criterion.points_earned ?? 0} / {criterion.points_available}</small>}</div></details>)}</div></section>
-      <section className="panel transcript-download"><div><p className="eyebrow">TRANSCRIPT</p><p className="muted">Transcripts are kept out of the dashboard view. Download the text file when detailed review is required.</p></div><a className="secondary download-button" href={transcriptUrl(id)} download>Download transcript</a></section>
-      <section className="panel"><p className="eyebrow">SUPERVISOR REVIEW</p><textarea className="review-notes" placeholder="Document the evidence behind this decision…" value={notes} onChange={event => setNotes(event.target.value)} /><div className="review-actions"><button className="secondary" onClick={() => submitReview("overridden")}>Override evaluation</button><button className="primary compact" onClick={() => submitReview("approved")}>Approve evaluation</button></div>{saved && <p className="save-note">{saved}</p>}</section>
-    </>}
-  </aside></div>;
+  return (
+    <main className="login-shell">
+      <section className="login-card">
+        <div className="brand-lockup">
+          <span className="brand-glyph">Q</span>
+          <div>
+            <b>AI QA</b>
+            <small>ENTERPRISE COMMAND CENTER</small>
+          </div>
+        </div>
+        <div className="login-copy">
+          <p className="eyebrow">SECURE OPERATIONS</p>
+          <h1>Quality intelligence for every transferred call.</h1>
+          <p>
+            Review calibrated evidence, pipeline health, and agent performance
+            from one controlled workspace.
+          </p>
+        </div>
+        <form onSubmit={submit}>
+          <label>
+            Username
+            <input value={u} onChange={(e) => setU(e.target.value)} />
+          </label>
+          <label>
+            Password
+            <input
+              type="password"
+              value={p}
+              onChange={(e) => setP(e.target.value)}
+            />
+          </label>
+          {error && <p className="form-error">{error}</p>}
+          <button className="primary">Sign in</button>
+        </form>
+      </section>
+    </main>
+  );
+}
+function Badge({ value }: { value: string }) {
+  const tone = value.includes("PASS")
+    ? "positive"
+    : value === "FAIL"
+      ? "negative"
+      : value.includes("REVIEW")
+        ? "warning"
+        : "neutral";
+  return <span className={`badge ${tone}`}>{value.replaceAll("_", " ")}</span>;
+}
+function Metric({
+  label,
+  value,
+  detail,
+  tone = "",
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  tone?: string;
+}) {
+  return (
+    <article className={`metric-card ${tone}`}>
+      <p>{label}</p>
+      <strong>{value}</strong>
+      <span>{detail}</span>
+    </article>
+  );
+}
+function Bars({ title, items }: { title: string; items: MetricPoint[] }) {
+  const max = Math.max(...items.map((x) => x.count), 1);
+  return (
+    <section className="chart-panel">
+      <div className="chart-title">
+        <p className="eyebrow">ANALYTICS</p>
+        <h3>{title}</h3>
+      </div>
+      <div className="bar-list">
+        {items.slice(0, 8).map((item) => (
+          <div className="bar-row" key={item.label}>
+            <span title={item.label}>{item.label}</span>
+            <div>
+              <i style={{ width: `${(item.count / max) * 100}%` }} />
+            </div>
+            <b>{item.count}</b>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+function Trend({ items }: { items: MetricPoint[] }) {
+  const max = Math.max(...items.map((x) => x.count), 1);
+  return (
+    <section className="chart-panel trend-panel">
+      <div className="chart-title">
+        <p className="eyebrow">VOLUME</p>
+        <h3>Calls graded over time</h3>
+      </div>
+      <div className="trend-bars">
+        {items.map((item) => (
+          <div key={item.label}>
+            <i
+              style={{ height: `${Math.max(10, (item.count / max) * 100)}%` }}
+            />
+            <span>{item.label}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+function Filters({
+  filters,
+  setFilters,
+  options,
+  page,
+  setPage,
+}: {
+  filters: Filters;
+  setFilters: (f: Filters) => void;
+  options: FilterOptions;
+  page: Page;
+  setPage: (page: Page) => void;
+}) {
+  const set = (key: keyof Filters, value: string) =>
+    setFilters({ ...filters, [key]: value });
+  const select = (key: keyof Filters, label: string, values: string[]) => (
+    <label>
+      {label}
+      <select value={filters[key]} onChange={(e) => set(key, e.target.value)}>
+        <option value="all">All</option>
+        {values.map((value) => (
+          <option key={value} value={value}>
+            {value}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <aside className="sidebar">
+      <div className="brand-lockup">
+        <span className="brand-glyph">Q</span>
+        <div>
+          <b>AI QA Command</b>
+          <small>Center</small>
+        </div>
+        <button className="workspace-add" aria-label="Add workspace">+</button>
+      </div>
+      <nav className="workspace-nav" aria-label="Workspace">
+        <p className="eyebrow">WORKSPACE</p>
+        <button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}>Overview</button>
+        <button className={page === "evaluations" ? "active" : ""} onClick={() => setPage("evaluations")}>Call evaluations</button>
+        <button className={page === "review" ? "active" : ""} onClick={() => setPage("review")}>Human review</button>
+        <button className={page === "intake" ? "active" : ""} onClick={() => setPage("intake")}>Dialer intake</button>
+      </nav>
+      <div className="sidebar-heading">
+        <p className="eyebrow">FILTERS</p>
+        <button onClick={() => setFilters(emptyFilters)}>Clear</button>
+      </div>
+      {select("client", "Client", options.clients)}
+      {select("dialer", "Dialer", options.dialers)}
+      {select("campaign", "Campaign", options.campaigns)}
+      {select("agent", "Agent", options.agents)}
+      {select("team", "Team", options.teams)}
+      <small className="filter-caption">Showing all evaluations</small>
+      <div className="sidebar-foot">
+        <span className="sidebar-avatar">QA</span>
+        <span><b>QA Administrator</b><small>Enterprise workspace</small></span>
+      </div>
+    </aside>
+  );
+}
+function Calls({
+  items,
+  onOpen,
+}: {
+  items: Call[];
+  onOpen: (id: number) => void;
+}) {
+  return (
+    <section className="section-block">
+      <div className="section-heading">
+        <div>
+          <p className="eyebrow">RECORDINGS</p>
+          <h2>Transferred calls</h2>
+        </div>
+        <span className="muted">{items.length} results</span>
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Client</th>
+              <th>Dialer / campaign</th>
+              <th>Agent / team</th>
+              <th>Date</th>
+              <th>Disposition</th>
+              <th>Score</th>
+              <th>Result</th>
+              <th>Calibration</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((call) => (
+              <tr
+                key={call.evaluation_id}
+                onClick={() => onOpen(call.evaluation_id)}
+              >
+                <td>
+                  <b>{call.client || "Unmapped Client"}</b>
+                  <small>{call.lead_id || call.call_uuid}</small>
+                </td>
+                <td>
+                  {call.vicidial_system || "Unknown"}
+                  <small>{call.campaign_id || "Unknown campaign"}</small>
+                </td>
+                <td>
+                  {call.agent_name || "Unknown"}
+                  <small>{call.user_group || "Unassigned"}</small>
+                </td>
+                <td>
+                  {call.call_date || "-"}
+                  <small>
+                    {call.duration_seconds
+                      ? `${Math.round(call.duration_seconds / 60)} min`
+                      : "-"}
+                  </small>
+                </td>
+                <td>{call.transfer_status || "XFER"}</td>
+                <td>{call.qa_score == null ? "-" : call.qa_score}</td>
+                <td>
+                  <Badge value={call.overall_status || "REVIEW_REQUIRED"} />
+                </td>
+                <td>{call.calibration_program || "Unmapped"}</td>
+                <td>
+                  <button className="icon-button" aria-label="Open recording">
+                    →
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!items.length && (
+          <div className="empty">No recordings match these filters.</div>
+        )}
+      </div>
+    </section>
+  );
 }
 
-function ReviewQueue({ items }: { items: ShadowItem[] }) {
-  return <div className="review-grid">{items.map(item => <article className="review-card rounded-2xl border-0 bg-gradient-to-br from-white to-slate-50 p-5 shadow-sm ring-1 ring-slate-200 transition hover:-translate-y-1 hover:shadow-xl" key={item.call_group_id}>
-    <div className="review-card-top"><span className="program">{item.primary_program}</span><span className="confidence">{Math.round((item.program_confidence || 0) * 100)}% confidence</span></div>
-    <h3>{item.qa_outcome?.replaceAll("_", " ") || "Awaiting outcome"}</h3>
-    <p>{item.non_gradable_reason?.replaceAll("_", " ") || item.call_end_reason?.replaceAll("_", " ") || "Classification requires supervisor review."}</p>
-    <dl><div><dt>Official</dt><dd>{item.official_score ?? "—"}</dd></div><div><dt>Shadow</dt><dd>{item.shadow_score ?? "—"}</dd></div><div><dt>Hangup</dt><dd>{item.hangup_party || "Unknown"}</dd></div></dl>
-    <small>{item.call_group_id}</small>
-  </article>)}</div>;
+function PageIntro({ title, copy, icon = "Q" }: { title: string; copy: string; icon?: string }) {
+  return <div className="page-intro"><span className="hero-glyph">{icon}</span><div><h2>{title}</h2><p>{copy}</p></div></div>;
 }
 
-function RecordingUpload({ onQueued }: { onQueued: () => void }) {
-  const [files, setFiles] = useState<File[]>([]);
-  const [agentName, setAgentName] = useState("");
-  const [callDate, setCallDate] = useState("");
-  const [durationValue, setDurationValue] = useState("");
-  const [hangup, setHangup] = useState("");
-  const [transferExt, setTransferExt] = useState("");
-  const [combine, setCombine] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [current, setCurrent] = useState("");
-  const [message, setMessage] = useState("");
+function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number) => void }) {
+  return <div className="evaluation-list">
+    {items.map((call) => <button className="evaluation-row" key={call.evaluation_id} onClick={() => onOpen(call.evaluation_id)}>
+      <span className="call-mark">{(call.calibration_program || call.client || "QA").slice(0, 2).toUpperCase()}</span>
+      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.non_gradable_reason || `${(call.overall_status || "Review required").replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.`}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
+      <Badge value={call.overall_status || "REVIEW_REQUIRED"} />
+    </button>)}
+    {!items.length && <div className="empty">No calls match the current filters.</div>}
+  </div>;
+}
 
-  function choose(selected: FileList | File[] | null) {
-    const next = Array.from(selected || []);
-    if (next.length > MAX_BATCH_FILES) {
-      setMessage(`Choose no more than ${MAX_BATCH_FILES} recordings in one batch.`);
-      setFiles([]);
-      return;
-    }
-    const invalid = next.find(file => !/\.(mp3|wav)$/i.test(file.name) || file.size > MAX_UPLOAD_BYTES);
-    if (invalid) {
-      setMessage(`${invalid.name} must be an MP3 or WAV file no larger than 1 GB.`);
-      setFiles([]);
-      return;
-    }
-    setFiles(next); setCombine(false); setMessage("");
-    //setFiles(next); setCombine(next.length > 1); setMessage("");
-
-    setFiles(next);
-    setCombine(false);
-    setMessage("");
-
-  }
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!files.length) { setMessage("Choose at least one MP3 or WAV recording."); return; }
-    setBusy(true); setMessage(""); setProgress(0);
-    const interactionId = combine ? `react-${crypto.randomUUID()}` : undefined;
-    try {
-      const perFileProgress = Array(files.length).fill(0) as number[];
-      let nextIndex = 0;
-      let completed = 0;
-      const failures: { file: File; message: string }[] = [];
-      const uploadNext = async () => {
-        while (nextIndex < files.length) {
-          const index = nextIndex++;
-          const file = files[index];
-          setCurrent(`Uploading ${Math.min(files.length, completed + 1)} of ${files.length}`);
-          try {
-            await uploadRecording(file, {
-              agentName, callDate, duration: durationValue, hangup, transferExt, interactionId,
-              segmentNumber: combine ? index + 1 : undefined,
-              totalSegments: combine ? files.length : undefined,
-            }, filePercent => {
-              perFileProgress[index] = filePercent;
-              setProgress(Math.round(perFileProgress.reduce((sum, value) => sum + value, 0) / files.length));
-            });
-            completed += 1;
-          } catch (error) {
-            failures.push({ file, message: error instanceof Error ? error.message : "Upload failed" });
-            perFileProgress[index] = 100;
-            setProgress(Math.round(perFileProgress.reduce((sum, value) => sum + value, 0) / files.length));
-          }
-          setCurrent(`${completed} of ${files.length} uploaded`);
-        }
-      };
-      const uploadConcurrency = files.some(file => file.size >= LARGE_FILE_THRESHOLD)
-        ? LARGE_FILE_CONCURRENCY
-        : FAST_UPLOAD_CONCURRENCY;
-      await Promise.all(Array.from({ length: Math.min(uploadConcurrency, files.length) }, uploadNext));
-
-    const interactionId = combine
-  ? `react-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  : undefined;
-
-try {
-  for (let index = 0; index < files.length; index++) {
-    const file = files[index];
-
-    setCurrent(file.name);
-
-    console.log("[MULTIPART] Uploading segment", {
-      index: index,
-      filename: file.name,
-      segmentNumber: index + 1,
-      totalSegments: files.length,
-      interactionId: interactionId,
-      combine: combine,
-    });
-
-    await uploadRecording(
-      file,
-      {
-        agentName,
-        callDate,
-        duration: durationValue,
-        hangup,
-        transferExt,
-        interactionId,
-
-        segmentNumber: combine
-          ? index + 1
-          : undefined,
-
-        totalSegments: combine
-          ? files.length
-          : undefined,
-      },
-      filePercent =>
-        setProgress(
-          Math.round(
-            ((index + filePercent / 100) / files.length) * 100
-          )
-        )
-    );
-  }
-      setProgress(100); setCurrent("");
-      if (failures.length) {
-        setMessage(`${completed} queued; ${failures.length} failed. Retry: ${failures.map(item => item.file.name).join(", ")}`);
-        setFiles(failures.map(item => item.file));
-      } else {
-        setMessage(`${files.length} recording${files.length === 1 ? "" : "s"} queued for processing.`);
-        setFiles([]);
-      }
-      onQueued();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Upload failed");
-    } finally { setBusy(false); }
-  }
-
-  return <section className="section-block upload-page rounded-3xl border-0 bg-white/90 p-8 shadow-xl shadow-slate-200/40 ring-1 ring-slate-200/70">
-    <div className="section-heading"><div><p className="eyebrow">SECURE INGESTION</p><h2>Upload call recordings</h2><p className="muted">Up to 100 MP3 or WAV recordings per batch and 1 GB per file. Recordings use an adaptive eight-file pipeline with live progress and per-file retry.</p></div><span className="model-pill">Accelerated upload</span></div>
-    <form onSubmit={submit}>
-      <label className="drop-zone rounded-2xl border-2 border-dashed border-blue-300 bg-gradient-to-br from-blue-50 to-cyan-50 hover:border-blue-500 hover:shadow-lg" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!busy) choose(Array.from(event.dataTransfer.files)); }}><input type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" multiple onChange={event => choose(event.target.files)} disabled={busy}/><span className="upload-mark bg-blue-600 text-white shadow-lg shadow-blue-200">⇧</span><b>Choose up to 100 recordings</b><small>or drag them here · 1 GB maximum per file</small></label>
-      {!!files.length && <div className="file-list">{files.map(file => <div key={`${file.name}-${file.size}`}><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small></div>)}</div>}
-      {files.length > 1 && <label className="check-row"><input type="checkbox" checked={combine} onChange={event => setCombine(event.target.checked); /> ... </label> }}; setCombine(event.target.checked); }}/><span><b>Segments of the same conversation</b><small>Transcribe separately, then combine and grade as one call.</small></span></label>}
-      <div className="upload-fields"><label>Agent name<input value={agentName} onChange={event => setAgentName(event.target.value)} placeholder="Optional"/></label><label>Call date<input type="date" value={callDate} onChange={event => setCallDate(event.target.value)}/></label><label>Duration (seconds)<input type="number" min="1" max="86400" value={durationValue} onChange={event => setDurationValue(event.target.value)} placeholder="Detect automatically"/></label><label>Hangup source<select value={hangup} onChange={event => setHangup(event.target.value)}><option value="">Unknown</option><option>Agent</option><option>Customer</option><option>System</option></select></label><label>Transfer destination<input value={transferExt} onChange={event => setTransferExt(event.target.value)} placeholder="Optional"/></label></div>
-      {busy && <div className="upload-progress"><div><span>{current || "Finishing upload"}</span><b>{progress}%</b></div><progress max="100" value={progress}/></div>}
-      {message && <p className={message.includes("failed") ? "form-error" : message.includes("queued") ? "upload-success" : "form-error"}>{message}</p>}
-      <button className="primary upload-submit" disabled={busy || !files.length}>{busy ? "Uploading…" : `Upload and queue${files.length ? ` ${files.length}` : ""}`}</button>
-    </form>
+function IntakePage() {
+  const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [loadError, setLoadError] = useState("");
+  useEffect(() => { api<SystemStatus>("/api/v1/system/status").then(setStatus).catch((e) => setLoadError(e instanceof Error ? e.message : "Status unavailable")); }, []);
+  const count = (names: string[]) => status?.queue.filter((x) => names.includes(x.status)).reduce((sum, x) => sum + x.count, 0) || 0;
+  return <section className="subpage">
+    <PageIntro title="Dialer intake" icon="ϟ" copy="Recordings move straight from the dialer into the evaluation pipeline—there is no manual upload step." />
+    <div className={`pipeline-note ${loadError ? "pipeline-error" : ""}`}><b>{loadError ? "Connection unavailable." : "Connected and syncing."}</b> {loadError || "Eligible transfer calls are continuously discovered, matched, transcribed, and evaluated."}</div>
+    <div className="pipeline-steps">
+      {[ ["1", "Discover transferred calls", "Find eligible transfer activity across configured campaigns."], ["2", "Match the recording", "Resolve each call by system, lead, and unique call identity."], ["3", "Transcribe and evaluate", "Create an auditable transcript and categorical QA result."] ].map(([n, title, copy]) => <div key={n}><span>{n}</span><p><b>{title}</b><small>{copy}</small></p><strong>{loadError ? "CHECK" : "ACTIVE"}</strong></div>)}
+    </div>
+    <div className="intake-metrics"><Metric label="Processing" value={String(status?.active || 0)} detail="" /><Metric label="Downloaded" value={String(count(["downloaded", "completed", "graded"]))} detail="" /><Metric label="Needs retry" value={String(status?.failed || 0)} detail="" tone="negative" /><Metric label="Stale" value={String(status?.stale || 0)} detail="" /></div>
   </section>;
 }
-
-//onChange={event => setCombine(event.target.checked)}
-
-export default function App() {
-  const [user, setUser] = useState<string | null>(null);
-  const [checking, setChecking] = useState(true);
-  const [view, setView] = useState<View>("overview");
-  const [metrics, setMetrics] = useState<Metrics | null>(null);
-  const [calls, setCalls] = useState<Call[]>([]);
-  const [shadow, setShadow] = useState<ShadowItem[]>([]);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
-
-  const loadDashboard = useCallback(async () => {
-    try {
-      const [m, c, s] = await Promise.all([api<Metrics>("/api/v1/metrics"), api<{ items: Call[] }>("/api/v1/calls?limit=100"), api<{ items: ShadowItem[] }>("/api/v1/non-idr-shadow?limit=100")]);
-      setMetrics(m); setCalls(c.items); setShadow(s.items); setError("");
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setUser(null);
-      else setError(err instanceof Error ? err.message : "Unable to refresh dashboard");
-    }
+function Drawer({
+  id,
+  user,
+  close,
+}: {
+  id: number;
+  user: string;
+  close: () => void;
+}) {
+  const [item, setItem] = useState<Evaluation | null>(null),
+    [segments, setSegments] = useState<TranscriptSegment[]>([]),
+    [notes, setNotes] = useState(""),
+    [score, setScore] = useState(""),
+    [message, setMessage] = useState("");
+  useEffect(() => {
+    Promise.all([
+      api<Evaluation>(`/api/v1/evaluations/${id}`),
+      api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`),
+    ]).then(([evaluation, transcript]) => {
+      setItem(evaluation);
+      setSegments(transcript.items);
+    });
+  }, [id]);
+  async function review(action: string) {
+    await api(`/api/v1/evaluations/${id}/review`, {
+      method: "POST",
+      body: JSON.stringify({
+        reviewer: user,
+        action,
+        notes: notes || "Reviewed in command center",
+        new_score: score ? Number(score) : undefined,
+      }),
+    });
+    setMessage("Review saved");
+  }
+  let criteria: any[] = [];
+  try {
+    criteria = JSON.parse(item?.grading_json || "{}").criteria || [];
+  } catch {}
+  return (
+    <div
+      className="drawer-shade"
+      onMouseDown={(e) => e.target === e.currentTarget && close()}
+    >
+      <aside className="drawer">
+        <header>
+          <div>
+            <p className="eyebrow">RECORDING DETAIL</p>
+            <h2>{item?.client || item?.agent_name || "Evaluation"}</h2>
+          </div>
+          <button className="icon-button" onClick={close}>
+            ×
+          </button>
+        </header>
+        {!item ? (
+          <div className="loading">Loading evaluation...</div>
+        ) : (
+          <>
+            <div className="drawer-summary">
+              <Metric
+                label="Result"
+                value={(item.overall_status || "REVIEW_REQUIRED").replaceAll(
+                  "_",
+                  " ",
+                )}
+                detail={
+                  item.qa_score == null ? "No score" : `Score ${item.qa_score}`
+                }
+              />
+              <Metric
+                label="Calibration"
+                value={item.calibration_program || "Unmapped"}
+                detail={item.rubric_version || "Version unavailable"}
+              />
+            </div>
+            {item.recordings?.map((recording) => (
+              <audio
+                key={recording.ingestion_id}
+                controls
+                src={audioUrl(recording.ingestion_id)}
+              />
+            ))}
+            <section className="panel">
+              <p className="eyebrow">QA SUMMARY</p>
+              <p>
+                {item.qa_summary || item.qa_feedback || "No summary available."}
+              </p>
+              <a href={transcriptUrl(id)}>Download transcript</a>
+            </section>
+            <section className="panel">
+              <p className="eyebrow">CRITERIA & EVIDENCE</p>
+              {criteria.length ? (
+                criteria.map((criterion, index) => (
+                  <details key={criterion.key || index} open={index === 0}>
+                    <summary>
+                      <b>
+                        {criterion.name ||
+                          criterion.description ||
+                          criterion.key}
+                      </b>
+                      <Badge value={criterion.status || "REVIEW_REQUIRED"} />
+                    </summary>
+                    <p>
+                      {criterion.evidence ||
+                        criterion.rationale ||
+                        "No supporting evidence recorded."}
+                    </p>
+                  </details>
+                ))
+              ) : (
+                <p>No criterion results available.</p>
+              )}
+            </section>
+            <section className="panel metadata-panel">
+              <p className="eyebrow">METADATA</p>
+              {Object.entries(item.metadata || {})
+                .filter(([, value]) => value !== null && value !== "")
+                .map(([key, value]) => (
+                  <div key={key}>
+                    <span>{key.replaceAll("_", " ")}</span>
+                    <b>{String(value)}</b>
+                  </div>
+                ))}
+            </section>
+            <section className="panel">
+              <p className="eyebrow">REVIEW CONTROLS</p>
+              <input
+                placeholder="Override score (optional)"
+                value={score}
+                onChange={(e) => setScore(e.target.value)}
+              />
+              <textarea
+                className="review-notes"
+                placeholder="Review notes"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+              <div className="review-actions">
+                <button className="primary" onClick={() => review("approve")}>
+                  Approve
+                </button>
+                <button onClick={() => review("override")}>Override</button>
+              </div>
+              {message && <p className="success-text">{message}</p>}
+            </section>
+          </>
+        )}
+      </aside>
+    </div>
+  );
+}
+function App() {
+  const [user, setUser] = useState<string | null>(null),
+    [checking, setChecking] = useState(true),
+    [filters, setFilters] = useState(emptyFilters),
+    [options, setOptions] = useState<FilterOptions>({
+      dialers: [],
+      campaigns: [],
+      clients: [],
+      teams: [],
+      agents: [],
+      results: [],
+      agents_by_team: {},
+    }),
+    [dashboard, setDashboard] = useState<Dashboard>(sampleDashboard),
+    [calls, setCalls] = useState<Call[]>([]),
+    [page, setPage] = useState<Page>("overview"),
+    [selected, setSelected] = useState<number | null>(null),
+    [error, setError] = useState("");
+  useEffect(() => {
+    api<{ username: string }>("/api/v1/auth/me")
+      .then((x) => setUser(x.username))
+      .catch(() => {})
+      .finally(() => setChecking(false));
   }, []);
-  useEffect(() => { api<{ username: string }>("/api/v1/auth/me").then(r => setUser(r.username)).catch(() => {}).finally(() => setChecking(false)); }, []);
   useEffect(() => {
     if (!user) return;
-    // Reserve the browser's per-host connections for active audio transfers.
-    // Refresh immediately after the batch is queued instead of polling here.
-    if (view === "upload") return;
-    loadDashboard();
-    const refreshTimer = window.setInterval(loadDashboard, 5000);
-    return () => window.clearInterval(refreshTimer);
-  }, [user, view, loadDashboard]);
-
-  const filtered = useMemo(() => calls.filter(call => `${call.agent_name} ${call.detected_loan_type} ${call.lead_phone}`.toLowerCase().includes(query.toLowerCase())), [calls, query]);
-  const ingestionTotal = metrics?.ingestion.reduce((sum, item) => sum + Number(item.count), 0) || 0;
-  async function signOut() { await api("/api/v1/auth/logout", { method: "POST" }); setUser(null); }
-  if (checking) return <div className="app-loading">Preparing command center…</div>;
-  if (!user) return <Login onLogin={setUser}/>;
-
-  return <div className="app-shell min-h-screen bg-slate-100 text-slate-900 antialiased">
-    <aside className="sidebar border-r border-white/10 bg-gradient-to-b from-slate-950 via-slate-900 to-blue-950 shadow-2xl"><div className="brand-lockup"><span className="brand-glyph border-cyan-400/50 bg-cyan-400/10 text-cyan-300 shadow-inner">Q</span><div><b>AI QA</b><small>COMMAND CENTER</small></div></div><nav>{nav.map(item => <button className={`${view === item.id ? "active bg-white/10 text-white shadow-lg ring-1 ring-white/10" : "hover:bg-white/5 hover:text-white"}`} onClick={() => setView(item.id)} key={item.id}><span>{item.mark}</span>{item.label}{item.id === "review" && shadow.filter(x => x.manual_review_required).length > 0 && <em>{shadow.filter(x => x.manual_review_required).length}</em>}</button>)}</nav><div className="sidebar-foot"><div className="avatar bg-gradient-to-br from-blue-500 to-cyan-400 text-white shadow-lg">{user.slice(0, 2).toUpperCase()}</div><div><b>{user}</b><small>QA Administrator</small></div><button onClick={signOut} aria-label="Sign out">↪</button></div></aside>
-    <main className="workspace min-h-screen bg-[radial-gradient(circle_at_top_right,_rgba(59,130,246,0.12),_transparent_32%)]"><header className="topbar rounded-2xl border border-white/70 bg-white/70 px-6 py-4 shadow-sm backdrop-blur-xl"><div><p className="eyebrow text-blue-600">OPERATIONS / {view.toUpperCase()}</p><h1 className="tracking-tight text-slate-950">{nav.find(item => item.id === view)?.label}</h1></div><div className="system-state ring-1 ring-emerald-200"><span></span>Pipeline operational</div></header>
-      {error && <div className="alert">{error}</div>}
-      {view === "upload" && <RecordingUpload onQueued={loadDashboard}/>} 
-      {view === "overview" && <><section className="metrics"><MetricCard label="Evaluated calls" value={`${metrics?.evaluations.total || 0}`} detail="Auditable call records"/><MetricCard label="Pass rate" value={`${Math.round(metrics?.evaluations.pass_rate || 0)}%`} detail="Pass and partial pass receive credit" tone="positive"/><MetricCard label="Needs review" value={`${metrics?.evaluations.needs_review || 0}`} detail="Supervisor action" tone="warning"/><MetricCard label="Ingestion queue" value={`${ingestionTotal}`} detail="Across all statuses"/></section><section className="section-block rounded-3xl border-0 bg-white/90 p-7 shadow-lg shadow-slate-200/40 ring-1 ring-slate-200/70"><div className="section-heading"><div><p className="eyebrow text-blue-600">LATEST ACTIVITY</p><h2>Recent evaluations</h2></div><button className="text-button" onClick={() => setView("calls")}>View all calls →</button></div><CallsTable calls={calls.slice(0, 8)} onSelect={setSelected}/></section></>}
-      {view === "calls" && <section className="section-block"><div className="toolbar"><div><p className="eyebrow">AUDIT LEDGER</p><h2>{filtered.length} call evaluations</h2></div><label className="search"><span>⌕</span><input placeholder="Search agent, program, or caller" value={query} onChange={e => setQuery(e.target.value)}/></label></div><CallsTable calls={filtered} onSelect={setSelected}/></section>}
-      {view === "review" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">HUMAN OVERSIGHT</p><h2>Non-IDR review queue</h2><p className="muted">Uncertain classifications and non-gradable outcomes stay outside official scoring until reviewed.</p></div></div><ReviewQueue items={shadow}/></section>}
-      {view === "ingestion" && <section className="section-block"><div className="section-heading"><div><p className="eyebrow">PIPELINE HEALTH</p><h2>Recording ingestion</h2></div><span className="model-pill">Local Whisper transcription</span></div><div className="pipeline-grid">{metrics?.ingestion.map(item => <article key={item.status}><span className={`pipeline-dot ${item.status}`}></span><div><b>{item.status.replaceAll("_", " ")}</b><small>Recording status</small></div><strong>{item.count}</strong></article>)}</div><div className="architecture-note"><p className="eyebrow">TRANSCRIPTION ROUTE</p><h3>Local Whisper → grouped transcript → QA engine</h3><p>Speech-to-text runs locally in the protected Python worker using the persistent small.en model. OpenAI remains configured only for QA grading.</p></div></section>}
-    </main>{selected != null && <EvaluationDrawer id={selected} reviewer={user} onClose={() => setSelected(null)}/>}</div>;
+    const query = new URLSearchParams(
+      Object.entries(filters).filter(([, value]) => value && value !== "all"),
+    );
+    const optionQuery = new URLSearchParams();
+    if (filters.dialer !== "all") optionQuery.set("dialer", filters.dialer);
+    if (filters.campaign !== "all")
+      optionQuery.set("campaign", filters.campaign);
+    Promise.all([
+      api<Dashboard>(`/api/v1/dashboard?${query}`),
+      api<{ items: Call[] }>(`/api/v1/calls?limit=100&${query}`),
+      api<FilterOptions>(`/api/v1/dashboard/filter-options?${optionQuery}`),
+    ])
+      .then(([data, callData, filterData]) => {
+        setDashboard(data.sample_data ? sampleDashboard : data);
+        setCalls(callData.items);
+        setOptions(filterData);
+        setError("");
+      })
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Dashboard unavailable"),
+      );
+  }, [user, filters]);
+  if (checking) return <div className="app-loading">Loading...</div>;
+  if (!user) return <Login done={setUser} />;
+  const summary = dashboard.summary;
+  const reviewCount = Math.round((summary.total * summary.review_rate) / 100);
+  return (
+    <div className="app-shell">
+      <Filters filters={filters} setFilters={setFilters} options={options} page={page} setPage={setPage} />
+      <main className="main-content">
+        <header className="topbar">
+          <h1>{page === "overview" ? "Overview" : page === "evaluations" ? "Call evaluations" : page === "review" ? "Human review" : "Dialer intake"}</h1>
+          <div className="topbar-meta">
+            <span className="status-dot" />
+            Pipeline operational
+          </div>
+        </header>
+        {error && <div className="error-banner">{error}</div>}
+        {page === "overview" && dashboard.sample_data && (
+          <div className="demo-banner">
+            <b>DEMO DATA</b>
+            <span>
+              No graded recordings match the current view. Charts show clearly
+              labeled sample data.
+            </span>
+          </div>
+        )}
+        {page === "overview" && <>
+        <section className="overview-hero">
+          <span className="hero-glyph">Q</span>
+          <h2>How is the call center performing?</h2>
+          <p>Your dialer recordings are collected and evaluated automatically. Review recent results,<br /> investigate exceptions, and keep every score auditable.</p>
+          <div className="report-search">
+            <span>Ask about evaluations, agents, or campaigns...</span>
+            <button onClick={() => setPage("evaluations")}>View reports</button>
+          </div>
+        </section>
+        <section className="metrics overview-metrics">
+          <Metric
+            label="Evaluated calls"
+            value={summary.total.toLocaleString()}
+            detail=""
+          />
+          <Metric
+            label="Pass rate"
+            value={`${summary.pass_rate}%`}
+            detail=""
+            tone="positive"
+          />
+          <Metric
+            label="Needs review"
+            value={reviewCount.toLocaleString()}
+            detail=""
+            tone="warning"
+          />
+          <Metric
+            label="Recordings found"
+            value={(summary.total + summary.hangup_count).toLocaleString()}
+            detail=""
+          />
+        </section>
+        <div className="analytics-heading">
+          <div><h2>Performance analytics</h2>{dashboard.sample_data && <span>SAMPLE DATA</span>}</div>
+          <div className="range-buttons"><button>7 days</button><button>30 days</button><button className="active">90 days</button></div>
+        </div>
+        <section className="charts">
+          <Trend items={dashboard.over_time} />
+          <Bars title="Results by client" items={dashboard.by_client} />
+          <Bars title="Results by campaign" items={dashboard.by_campaign} />
+          <Bars title="Results by dialer" items={dashboard.by_dialer} />
+          <Bars title="Agent performance" items={dashboard.by_agent} />
+          <Bars title="Team performance" items={dashboard.by_team} />
+          <Bars title="Calibration usage" items={dashboard.by_calibration} />
+        </section>
+        <Calls items={calls} onOpen={setSelected} />
+        </>}
+        {page === "evaluations" && <section className="subpage">
+          <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
+          <EvaluationRows items={calls} onOpen={setSelected} />
+        </section>}
+        {page === "review" && <section className="subpage">
+          <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />
+          <div className="pipeline-note">{calls.filter((x) => x.overall_status === "REVIEW_REQUIRED" || x.review_status === "needs_review").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
+          <EvaluationRows items={calls.filter((x) => x.overall_status === "REVIEW_REQUIRED" || x.review_status === "needs_review")} onOpen={setSelected} />
+        </section>}
+        {page === "intake" && <IntakePage />}
+      </main>
+      {selected && (
+        <Drawer id={selected} user={user} close={() => setSelected(null)} />
+      )}
+    </div>
+  );
 }
+export default App;
