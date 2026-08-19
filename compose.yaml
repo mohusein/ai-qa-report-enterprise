@@ -52,7 +52,7 @@ services:
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
-    command: ["python", "vicidial_db_sync.py", "--scheduled"]
+    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "5"]
     restart: unless-stopped
     init: true
     depends_on:

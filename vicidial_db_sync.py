@@ -91,7 +91,7 @@ if __name__ == "__main__":
         while True:
             if ENABLE_VICIDIAL_DB_INGESTION:
                 try:
-                    print(json.dumps(sync_all()), flush=True)
+                    print(json.dumps(sync_all(args.limit)), flush=True)
                 except Exception as exc:
                     print(json.dumps({"status": "error", "error": str(exc)[:1000]}), flush=True)
             time.sleep(VICIDIAL_SYNC_INTERVAL_SECONDS)
