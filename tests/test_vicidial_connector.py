@@ -181,6 +181,8 @@ class TransferCursor:
                           "location": "unused", "user": "agent",
                           "start_time": datetime(2026, 8, 19), "end_time": None,
                           "length_in_sec": 42}]
+        elif "FROM vicidial_list" in sql:
+            self.rows = [{"source_id": "source", "vendor_lead_code": "vendor", "list_id": 4}]
         else:
             self.rows = []
     def fetchall(self): return self.rows
