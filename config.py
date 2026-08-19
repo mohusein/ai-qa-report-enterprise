@@ -97,6 +97,18 @@ SFTP_MIN_FILE_AGE_SECONDS = int(os.getenv("SFTP_MIN_FILE_AGE_SECONDS", "120"))
 SFTP_MAX_DOWNLOADS_PER_RUN = int(os.getenv("SFTP_MAX_DOWNLOADS_PER_RUN", "100"))
 SFTP_MAX_ATTEMPTS = int(os.getenv("SFTP_MAX_ATTEMPTS", "3"))
 
+# --- Post-grading recording backup ---
+GRADED_BACKUP_ENABLED = os.getenv("GRADED_BACKUP_ENABLED", "false").lower() in {
+    "1", "true", "yes", "on",
+}
+GRADED_BACKUP_HOST = os.getenv("GRADED_BACKUP_HOST", "")
+GRADED_BACKUP_PORT = int(os.getenv("GRADED_BACKUP_PORT", "22"))
+GRADED_BACKUP_USERNAME = os.getenv("GRADED_BACKUP_USERNAME", "")
+GRADED_BACKUP_PASSWORD = os.getenv("GRADED_BACKUP_PASSWORD", "")
+GRADED_BACKUP_ROOT = os.getenv("GRADED_BACKUP_ROOT", "/home/mulki/graded-recordings")
+GRADED_BACKUP_KNOWN_HOSTS_FILE = os.getenv("GRADED_BACKUP_KNOWN_HOSTS_FILE", "")
+GRADED_BACKUP_MAX_ATTEMPTS = max(1, int(os.getenv("GRADED_BACKUP_MAX_ATTEMPTS", "10")))
+
 
 # --- RGBY source recording server information ---
 GREEN_SFTP_SERVER = os.getenv("GREEN_SFTP_SERVER", "")
