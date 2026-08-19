@@ -62,9 +62,13 @@ def sync_all(limit: int | None = None) -> dict:
             started = datetime.now(timezone.utc).isoformat()
             try:
                 stats = connector.sync_once()
+                route = connector.route or {}
+                ftp_configured = bool(route.get("ftp_username") and route.get("ftp_password"))
                 results[connector.source_name] = stats
                 health[connector.source_name] = {
-                    "database_status": "ok", "recording_server_status": "ok",
+                    "database_status": "ok",
+                    "recording_server_status": "ok" if not stats.get("failed") else "degraded",
+                    "ftp_status": "configured" if ftp_configured else "missing_credentials",
                     "last_successful_sync": started, **stats,
                 }
             except Exception as exc:
