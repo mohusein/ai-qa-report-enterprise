@@ -7,7 +7,7 @@ import csv
 import io
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import (
@@ -661,10 +661,12 @@ def system_status():
     failures = fetch_rows("""SELECT ingestion_id, filename, status, attempts, last_error, updated_at
         FROM IngestedRecordings WHERE status IN ('failed','download_failed','process_failed')
         ORDER BY updated_at DESC LIMIT 100""")
+    stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     stale = fetch_rows(
         """SELECT COUNT(*) AS count FROM IngestedRecordings
            WHERE status IN ('transcribing','grading','processing')
-             AND updated_at < datetime('now','-30 minutes')"""
+             AND updated_at < ?""",
+        (stale_cutoff,),
     )[0]["count"]
     return {"database": "ok", "queue": counts, "failures": failures,
         "failed": sum(int(x["count"]) for x in counts if "failed" in x["status"]),
