@@ -475,6 +475,12 @@ function Drawer({
                 detail={item.rubric_version || "Version unavailable"}
               />
             </div>
+            {(item.client_names?.length || 0) > 0 && (
+              <section className="panel">
+                <h3>Associated clients</h3>
+                <p>{item.client_names!.join(", ")}</p>
+              </section>
+            )}
             {item.recordings?.map((recording) => (
               <audio
                 key={recording.ingestion_id}

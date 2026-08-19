@@ -223,6 +223,7 @@ def _dashboard_rows():
             metadata = {}
         row.update({
             "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
+            "client_names": metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else [],
             "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "unknown dialer",
             "campaign": _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
@@ -257,7 +258,7 @@ def dashboard_filter_options(
         row[key] for row in rows
         if row.get(key)
     })
-
+    clients = sorted({name for row in rows for name in (row.get("client_names") or [row.get("client")]) if name})
     grouped = {}
     for row in rows:
         grouped.setdefault(row["team"], set()).add(row["agent"])
@@ -272,7 +273,7 @@ def dashboard_filter_options(
     return {
         "dialers": dialers,
         "campaigns": unique("campaign"),
-        "clients": unique("client"),
+        "clients": clients,
         "teams": unique("team"),
         "agents": unique("agent"),
         "agents_by_team": {
@@ -380,6 +381,8 @@ def dashboard(
 ):
     rows = _dashboard_rows()
     def matches(row, value, key):
+        if key == "client" and value and value != "all":
+            return value.casefold() in {str(name).casefold() for name in (row.get("client_names") or [row.get("client")])}
         return not value or value == "all" or row[key].casefold() == value.casefold()
     rows = [row for row in rows if all((
         matches(row, dialer, "dialer"), matches(row, campaign, "campaign"),
@@ -649,8 +652,10 @@ def calls(
             metadata = {}
         for key in ("lead_id", "vicidial_system", "campaign_id", "user_group",
                     "transfer_status", "uniqueid", "source_table", "client",
-                    "program_code", "payout_code"):
+                    "client_names", "partners", "primary_client_name",
+                    "boberdoo_response_status", "program_code", "payout_code"):
             row[key] = metadata.get(key)
+        row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
     total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
     return {"items": rows, "limit": limit, "offset": offset, "total": total}
 
@@ -736,6 +741,8 @@ def evaluation(evaluation_id: int):
             result["metadata"] = {}
         metadata = result["metadata"]
         result["client"] = _metadata_value(metadata, "client", "client_name") or "Unmapped Client"
+        result["client_names"] = metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else []
+        result["partners"] = metadata.get("partners") if isinstance(metadata.get("partners"), list) else []
         result["vicidial_system"] = _metadata_value(metadata, "dialer", "vicidial_system", "source")
         result["campaign_id"] = _metadata_value(metadata, "campaign_id", "campaign")
         result["user_group"] = _metadata_value(metadata, "team", "user_group")

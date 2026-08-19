@@ -33,6 +33,7 @@ from config import (
     VICIDIAL_SOURCE_TIMEZONE,
 )
 from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
+from ingestion.boberdoo_client import resolve_boberdoo_client
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ class VicidialRecording:
     vendor_lead_code: str | None = None
     campaign_name: str | None = None
     agent_name: str | None = None
+    client_metadata: dict | None = None
 
 
 def source_route(source: str) -> dict | None:
@@ -354,6 +356,10 @@ class VicidialRecordingConnector:
             if recording is None:
                 continue
             enrichment = self._enrich_call(source_conn, lead_id, call)
+            client_metadata = resolve_boberdoo_client(
+                source_conn, call_id=uniqueid, lead_id=lead_id,
+                bbd_id=enrichment.get("bbd_id"), matched_pid=enrichment.get("matched_pid"),
+            )
             location = str(recording.get("location") or recording.get("filename") or "")
             recordings.append(VicidialRecording(
                 recording_id=str(recording["recording_id"]),
@@ -377,6 +383,7 @@ class VicidialRecordingConnector:
                 vendor_lead_code=enrichment.get("vendor_lead_code"),
                 campaign_name=enrichment.get("campaign_name"),
                 agent_name=enrichment.get("agent_name"),
+                client_metadata=client_metadata,
             ))
         return recordings[: self.max_downloads * 5]
 
@@ -408,6 +415,15 @@ class VicidialRecordingConnector:
                     result.update(cursor.fetchone() or {})
             except Exception:
                 continue
+        try:
+            with source_conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT bbd_id, matched_pid FROM vicidial_list WHERE lead_id=%s LIMIT 1",
+                    (lead_id,),
+                )
+                result.update(cursor.fetchone() or {})
+        except Exception:
+            pass
         return result
 
     def _download(self, location: str, destination: Path) -> int:
@@ -593,6 +609,8 @@ class VicidialRecordingConnector:
                     "recording_identity": f"{self.source_name}:{remote.recording_id}",
                     "routing_reason": routing_reason,
                 }
+                if remote.client_metadata:
+                    metadata.update(remote.client_metadata)
                 if use_ftp and self.route:
                     metadata.update(resolve_source_metadata(metadata, self.route))
                 duplicate = qa_conn.execute(
