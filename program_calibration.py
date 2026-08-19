@@ -173,8 +173,15 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
                         "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
                         "program_rule": "Uncertain qualification answers must be clarified before proceeding."})
         if overall == "PASS": overall = "REVIEW_REQUIRED"
-    # The approved Phase 1 policy is categorical; no unapproved numeric weights.
-    score = None
+    # Report a transparent rubric-completion percentage alongside the categorical
+    # result. Every applicable criterion has equal weight: pass=1, partial=.5,
+    # fail/review=0. Not-applicable branches do not dilute the score.
+    applicable = [item for item in criteria if item["status"] != "not_applicable"]
+    earned = sum(
+        1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0
+        for item in applicable
+    )
+    score = round(earned / len(applicable) * 100) if applicable else None
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
@@ -183,6 +190,7 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,
         "score": score, "category": program, "review_required": overall == "REVIEW_REQUIRED",
+        "score_basis": "Equal-weight applicable criteria: pass=100%, partial=50%, fail/review=0%",
         "areas_of_improvement": "; ".join(x["description"] for x in coaching),
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,

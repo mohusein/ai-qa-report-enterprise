@@ -58,6 +58,7 @@ def test_every_critical_rule_causes_fail(monkeypatch, program, criterion_id):
     assert result["pass_rate_credit"] is False
     assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
+    assert 0 <= result["score"] < 100
 
 
 @pytest.mark.parametrize("program", PROFILES)
@@ -69,6 +70,16 @@ def test_coaching_issue_is_partial_pass_and_gets_pass_credit(monkeypatch, progra
     assert result["overall_status"] == "PARTIAL_PASS"
     assert result["pass_rate_credit"] is True
     assert result["coaching_issues"][0]["criterion_id"] == coaching.criterion_id
+    assert 0 < result["score"] < 100
+
+
+@pytest.mark.parametrize("program", PROFILES)
+def test_complete_passing_calibration_has_numeric_score(monkeypatch, program):
+    install_response(monkeypatch, response_for(PROFILES[program]))
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
+    assert result["overall_status"] == "PASS"
+    assert result["score"] == 100
+    assert "Equal-weight" in result["score_basis"]
 
 
 def test_metadata_routing_precedes_transcript_inference(monkeypatch):
