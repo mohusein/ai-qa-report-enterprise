@@ -119,6 +119,15 @@ export type Dashboard = {
   by_agent: MetricPoint[];
   by_team: MetricPoint[];
   by_calibration: MetricPoint[];
+  calibrations: Array<{
+    dialer: string;
+    program: string;
+    evaluated: number;
+    passed: number;
+    partial: number;
+    failed: number;
+    needs_review: number;
+  }>;
 };
 export type FilterOptions = {
   dialers: string[];

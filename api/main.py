@@ -208,6 +208,37 @@ def _dashboard_rows():
     return normalized
 
 
+DIALER_CALIBRATIONS = (
+    ("Red Vici", "VA"),
+    ("Green Vici", "MAGNOLIA"),
+    ("Blue Vici", "DEBT"),
+)
+
+
+def _dialer_calibration_summary(rows):
+    summaries = []
+    for dialer, program in DIALER_CALIBRATIONS:
+        matching = [
+            row for row in rows
+            if row.get("dialer", "").casefold() == dialer.casefold()
+            or row.get("calibration", "").casefold() == program.casefold()
+        ]
+        summaries.append({
+            "dialer": dialer,
+            "program": program,
+            "evaluated": len(matching),
+            "passed": sum(row.get("overall_status") == "PASS" for row in matching),
+            "partial": sum(row.get("overall_status") == "PARTIAL_PASS" for row in matching),
+            "failed": sum(row.get("overall_status") == "FAIL" for row in matching),
+            "needs_review": sum(
+                row.get("overall_status") == "REVIEW_REQUIRED"
+                or row.get("review_status") == "needs_review"
+                for row in matching
+            ),
+        })
+    return summaries
+
+
 @app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_api_key)])
 def dashboard_filter_options(
     dialer: str | None = Query(default=None, max_length=100),
@@ -381,7 +412,7 @@ def dashboard(
         day = (row.get("call_date") or row.get("call_timestamp") or "unknown")[:10]
         trend[day] = trend.get(day, 0) + 1
     return {
-        "sample_data": total == 0, "summary": {
+        "sample_data": False, "summary": {
             "total": total, "pass_rate": round(passing / total * 100, 1) if total else 0,
             "fail_rate": round(fail / total * 100, 1) if total else 0,
             "review_rate": round(review / total * 100, 1) if total else 0,
@@ -392,6 +423,7 @@ def dashboard(
         "by_client": counts("client"), "by_campaign": counts("campaign"),
         "by_dialer": counts("dialer"), "by_agent": counts("agent"), "by_team": counts("team"),
         "by_calibration": counts("calibration"),
+        "calibrations": _dialer_calibration_summary(rows),
     }
 
 

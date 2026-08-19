@@ -105,6 +105,12 @@ def build_ftp_path(route: dict, call_date: datetime, filename: str) -> str:
 
 def resolve_source_metadata(metadata: dict, route: dict) -> dict:
     """Resolve client/program through administrator-owned DB metadata mappings."""
+    fallback = route.get("fallback_calibration")
+    resolved = {
+        "calibration_hint": fallback,
+        "database_program": fallback,
+        "client_resolution_method": "configured_dialer_fallback",
+    }
     try:
         mappings = json.loads(config.VICIDIAL_CLIENT_MAPPING_JSON or "{}")
     except json.JSONDecodeError:
@@ -120,11 +126,8 @@ def resolve_source_metadata(metadata: dict, route: dict) -> dict:
     for kind, value in keys:
         result = mappings.get(kind, {}).get(str(value)) if value not in (None, "") else None
         if isinstance(result, dict):
-            return {**result, "client_resolution_method": kind}
-    return {
-        "calibration_hint": route.get("fallback_calibration"),
-        "client_resolution_method": "configured_dialer_fallback",
-    }
+            return {**resolved, **result, "client_resolution_method": kind}
+    return resolved
 
 
 def _sql_identifier(value: str, *, required: bool = False) -> str | None:

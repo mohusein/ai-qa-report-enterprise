@@ -60,6 +60,14 @@ body { background: #fff; color: #151515; }
 .analytics-heading > div { display: flex; align-items: center; gap: 12px; }
 .analytics-heading h2 { margin: 0; font-size: 21px; }
 .analytics-heading span { padding: 6px 9px; border-radius: 20px; background: #eee; color: #707070; font-size: 11px; }
+.calibration-section { width: min(1090px, calc(100% - 80px)); margin: 0 auto 38px; }
+.calibration-section .analytics-heading { width: 100%; }
+.calibration-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.calibration-card { border: 1px solid #dedede; border-radius: 16px; padding: 20px; background: #fff; }
+.calibration-card > div { display: flex; align-items: center; gap: 8px; }
+.calibration-card h3 { margin: 18px 0 7px; font-size: 20px; }
+.calibration-card p { margin: 0 0 10px; color: #554d61; }
+.calibration-card small { color: #756d7d; }
 .range-buttons button { padding: 8px 13px; border: 1px solid #ddd; border-radius: 10px; background: #fff; color: #555; }
 .range-buttons button.active { background: #202020; color: #fff; border-color: #202020; }
 .app-shell .charts, .app-shell .section-block { width: min(1090px, calc(100% - 80px)); margin-left: auto; margin-right: auto; }
@@ -70,6 +78,7 @@ body { background: #fff; color: #151515; }
   .app-shell .sidebar { position: static; width: 100%; height: auto; }
   .main-content { grid-column: 1; }
   .overview-metrics { grid-template-columns: repeat(2, 1fr); }
+  .calibration-grid { grid-template-columns: 1fr; }
   .app-shell .charts { grid-template-columns: 1fr; }
 }
 .upload-page form {

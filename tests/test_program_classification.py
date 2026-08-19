@@ -1,6 +1,12 @@
 from program_classifier import classify_program
 
 
+def test_calibration_hint_is_reliable_program_metadata():
+    result = classify_program("Ambiguous transcript", {"calibration_hint": "VA"})
+    assert result["primary_program"] == "VA"
+    assert result["classification_method"] == "reliable_metadata"
+
+
 def test_clear_debt_call_selects_debt():
     result = classify_program(
         "This is Consumer Relief Group on a recorded line regarding a debt relief program for Arizona residents. "

@@ -43,52 +43,14 @@ const emptyFilters: Filters = {
   date_to: "",
   q: "",
 };
-const sampleDashboard: Dashboard = {
-  sample_data: true,
+const emptyDashboard: Dashboard = {
+  sample_data: false,
   summary: {
-    total: 1248,
-    pass_rate: 72.4,
-    fail_rate: 11.8,
-    review_rate: 9.6,
-    hangup_count: 78,
-    hangup_rate: 6.2,
-    average_score: 84.7,
+    total: 0, pass_rate: 0, fail_rate: 0, review_rate: 0,
+    hangup_count: 0, hangup_rate: 0, average_score: null,
   },
-  over_time: [
-    { label: "Mon", count: 120 },
-    { label: "Tue", count: 168 },
-    { label: "Wed", count: 142 },
-    { label: "Thu", count: 198 },
-    { label: "Fri", count: 176 },
-  ],
-  by_client: [
-    { label: "Consumer Relief Group", count: 420 },
-    { label: "US Home Advisors", count: 384 },
-    { label: "Magnolia", count: 366 },
-  ],
-  by_campaign: [
-    { label: "DEBT", count: 420 },
-    { label: "VA", count: 384 },
-    { label: "MAG-37", count: 366 },
-  ],
-  by_dialer: [
-    { label: "VICIdial", count: 760 },
-    { label: "VICIdial Blue", count: 488 },
-  ],
-  by_agent: [
-    { label: "Sample agent A", count: 98 },
-    { label: "Sample agent B", count: 84 },
-    { label: "Sample agent C", count: 77 },
-  ],
-  by_team: [
-    { label: "Phoenix QA", count: 312 },
-    { label: "Debt team", count: 267 },
-  ],
-  by_calibration: [
-    { label: "Debt", count: 420 },
-    { label: "VA", count: 384 },
-    { label: "Magnolia", count: 366 },
-  ],
+  over_time: [], by_client: [], by_campaign: [], by_dialer: [], by_agent: [],
+  by_team: [], by_calibration: [], calibrations: [],
 };
 function Login({ done }: { done: (u: string) => void }) {
   const [u, setU] = useState("admin"),
@@ -570,7 +532,7 @@ function App() {
       results: [],
       agents_by_team: {},
     }),
-    [dashboard, setDashboard] = useState<Dashboard>(sampleDashboard),
+    [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
     [calls, setCalls] = useState<Call[]>([]),
     [page, setPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
@@ -596,7 +558,7 @@ function App() {
       api<FilterOptions>(`/api/v1/dashboard/filter-options?${optionQuery}`),
     ])
       .then(([data, callData, filterData]) => {
-        setDashboard(data.sample_data ? sampleDashboard : data);
+        setDashboard(data);
         setCalls(callData.items);
         setOptions(filterData);
         setError("");
@@ -621,15 +583,6 @@ function App() {
           </div>
         </header>
         {error && <div className="error-banner">{error}</div>}
-        {page === "overview" && dashboard.sample_data && (
-          <div className="demo-banner">
-            <b>DEMO DATA</b>
-            <span>
-              No graded recordings match the current view. Charts show clearly
-              labeled sample data.
-            </span>
-          </div>
-        )}
         {page === "overview" && <>
         <section className="overview-hero">
           <span className="hero-glyph">Q</span>
@@ -664,8 +617,21 @@ function App() {
             detail=""
           />
         </section>
+        <section className="calibration-section">
+          <div className="analytics-heading"><div><h2>Dialer grading calibrations</h2></div></div>
+          <div className="calibration-grid">
+            {dashboard.calibrations.map((item) => (
+              <article className="calibration-card" key={item.dialer}>
+                <div><span className="status-dot" /><strong>{item.dialer}</strong></div>
+                <h3>{item.program} calibration</h3>
+                <p>{item.evaluated.toLocaleString()} real evaluated calls</p>
+                <small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small>
+              </article>
+            ))}
+          </div>
+        </section>
         <div className="analytics-heading">
-          <div><h2>Performance analytics</h2>{dashboard.sample_data && <span>SAMPLE DATA</span>}</div>
+          <div><h2>Performance analytics</h2></div>
           <div className="range-buttons"><button>7 days</button><button>30 days</button><button className="active">90 days</button></div>
         </div>
         <section className="charts">
