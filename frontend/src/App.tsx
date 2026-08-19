@@ -25,7 +25,7 @@ type Filters = {
   q: string;
 };
 
-// stops the "unknown dialer" option from popping up in menu
+// only print the valid dialers
 const VALID_DIALERS = [
   "Red Vici",
   "Blue Vici",
@@ -241,7 +241,9 @@ function Filters({
         <option value="all">All</option>
         {values.map((value) => (
           <option key={value} value={value}>
-            {value}
+            {value
+                .replaceAll("_", " ")
+                .replace(/\b\w/g, (c) => c.toUpperCase())}
           </option>
         ))}
       </select>
@@ -269,7 +271,7 @@ function Filters({
         <button onClick={() => setFilters(emptyFilters)}>Clear</button>
       </div>
       {select("client", "Client", options.clients)}
-      {select("dialer", "Dialer", [...VALID_DIALERS])}
+      {select("dialer", "Dialer", [...VALID_DIALERS])}          // unknown dialer is from the ytel api. will leave this alone for now
       {select("campaign", "Campaign", options.campaigns)}
       {select("agent", "Agent", options.agents)}
       {select("team", "Team", options.teams)}
