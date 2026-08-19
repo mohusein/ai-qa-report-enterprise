@@ -89,6 +89,15 @@ export type SystemStatus = {
   queue: { status: string; count: number }[];
   failures: Ingestion[];
 };
+export type ConnectorHealth = {
+  connectors: Record<string, {
+    database_status?: string; recording_server_status?: string;
+    last_successful_sync?: string; last_attempt?: string;
+    observed?: number; downloaded?: number; failed?: number; error?: string;
+  }>;
+  pending_jobs: number;
+  failed_jobs: number;
+};
 export type MetricPoint = { label: string; count: number };
 export type Dashboard = {
   sample_data: boolean;

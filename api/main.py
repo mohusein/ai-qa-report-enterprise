@@ -46,6 +46,7 @@ from transcription import (
     RemoteWhisperTranscriptionProvider, WhisperServiceError,
     WhisperServiceUnavailable,
 )
+from vicidial_db_sync import read_health, sync_all
 
 
 app = FastAPI(title="AI QA Report API", version="1.0.0")
@@ -98,6 +99,10 @@ class ReviewRequest(BaseModel):
 
 class RetryRequest(BaseModel):
     reason: str = Field(default="Manual retry from operations dashboard", max_length=500)
+
+
+class ConnectorSyncRequest(BaseModel):
+    limit: int = Field(default=5, ge=1, le=25)
 
 
 class NonIDROverrideRequest(BaseModel):
@@ -783,6 +788,21 @@ def system_status():
         "failed": sum(int(x["count"]) for x in counts if "failed" in x["status"]),
         "active": sum(int(x["count"]) for x in counts if x["status"] in {"discovered","downloading","queued","processing","transcribing","grading"}),
         "stale": int(stale)}
+
+
+@app.get("/api/v1/connectors/health", dependencies=[Depends(require_api_key)])
+def connector_health():
+    status = system_status()
+    return {
+        "connectors": read_health(),
+        "pending_jobs": status["active"],
+        "failed_jobs": status["failed"],
+    }
+
+
+@app.post("/api/v1/connectors/sync", dependencies=[Depends(require_api_key)])
+def connector_sync(request: ConnectorSyncRequest):
+    return sync_all(request.limit)
 
 
 @app.get(
