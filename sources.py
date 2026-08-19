@@ -1,4 +1,5 @@
 """""
+Purpose:
 abstract/interface class for retrieving Ytel call data
 """
 

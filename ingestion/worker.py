@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 from engine import QAEngine
+from client_resolution import resolve_client
 from config import (
+    ENABLE_PHASE_ONE_IDR,
     INGESTION_WORKER_BATCH_SIZE,
     INGESTION_WORKER_MAX_ATTEMPTS,
     INGESTION_WORKER_STALE_MINUTES,
@@ -76,6 +78,13 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> d
     if reliable_non_idr:
         return grade_program_call(transcript, metadata)
     analysis = engine.evaluate_call(transcript, metadata)
+    if not ENABLE_PHASE_ONE_IDR and is_existing_idr_result(analysis):
+        analysis["review_required"] = True
+        analysis["overall_status"] = "REVIEW_REQUIRED"
+        analysis["review_reason"] = "IDR grading is disabled during Phase One"
+        analysis["grading_track"] = "phase_one_idr_disabled"
+        analysis["qa_score"] = None
+        return analysis
     return analysis if is_existing_idr_result(analysis) else grade_program_call(transcript, metadata)
 
 
@@ -332,6 +341,15 @@ def process_downloaded_batch(
                     metadata["agent_name"] = (
                         analysis["agent_name"]
                     )
+
+                # Resolve client from metadata + transcript before persisting.
+                if not metadata.get("client"):
+                    client_name, client_method = resolve_client(metadata, transcript)
+                    metadata["client"] = client_name
+                    metadata["client_resolution_method"] = client_method
+                    if client_name == "Unmapped Client":
+                        analysis.setdefault("review_required", True)
+                        analysis["unmapped_client"] = True
 
                 save_evaluation(
                     conn,

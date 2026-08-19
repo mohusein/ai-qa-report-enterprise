@@ -68,6 +68,26 @@ services:
     healthcheck:
       disable: true
 
+  vicidial-sync:
+    image: ai-qa-app:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "vicidial_db_sync.py", "--scheduled"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://qa_user:${POSTGRES_PASSWORD}@postgres:5432/qa_report
+      INGEST_DIR: /data/ingested_audio
+    volumes:
+      - qa_audio:/data/ingested_audio
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
   sftp-sync:
     profiles: ["sftp"]
     image: ai-qa-app:local

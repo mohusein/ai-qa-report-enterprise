@@ -14,31 +14,31 @@ class RGBY_sources(RecordingSource):
 
     def __init__(
         self,
-        _sftp_server: str,
-        _sftp_port: int = 3306,
-        _sftp_name: str | None = None,
-        _sftp_user: str | None = None,
-        _sftp_password: str | None = None,
+        _db_host: str,
+        _db_port: int = 3306,
+        _db_name: str | None = None,
+        _db_user: str | None = None,
+        _db_password: str | None = None,
 
     ):
-        self._sftp_server = _sftp_server
-        self._sftp_port = _sftp_port
-        self._sftp_name = _sftp_name
-        self._sftp_user = _sftp_user
-        self._sftp_password = _sftp_password
+        self._db_host = _db_host
+        self._db_port = _db_port
+        self._db_name = _db_name
+        self._db_user = _db_user
+        self._db_password = _db_password
 
     #accessors
     def get_host(self) -> str:
-        return self._sftp_server
+        return self._db_host
 
-    def get_sftp_port(self) -> int:
-        return self._sftp_port
+    def get_db_port(self) -> int:
+        return self._db_port
 
     def get_user(self) -> str | None:
-        return self._sftp_user
+        return self._db_user
 
     def get_name(self) -> str | None:
-        return self._sftp_name
+        return self._db_name
 
 
     #implemented methods

@@ -53,6 +53,16 @@ foreach ($folder in @("ingestion", "api")) {
     }
 }
 
+# Publish the compiled React portal served by FastAPI.
+$frontendDist = Join-Path $LOCAL "frontend\dist"
+if (Test-Path $frontendDist) {
+    Write-Host "  Copying frontend production bundle..." -ForegroundColor Gray
+    ssh $SERVER "mkdir -p $REMOTE/frontend"
+    scp -r $frontendDist "${SERVER}:${REMOTE}/frontend/"
+} else {
+    Write-Warning "frontend/dist was not found. Run 'npm run build' in frontend first."
+}
+
 # Copy .streamlit config folder
 Write-Host "  Copying .streamlit/config.toml..." -ForegroundColor Gray
 ssh $SERVER "mkdir -p $REMOTE/.streamlit"

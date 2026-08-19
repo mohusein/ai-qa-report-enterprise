@@ -7,6 +7,7 @@ from ingestion.vicidial_connector import (
     VicidialRecordingConnector,
     _safe_recording_url,
     _sql_identifier,
+    _rewrite_recording_url,
 )
 
 
@@ -26,6 +27,7 @@ class FakeSourceConnection:
 
 
 def test_archive_url_restriction(monkeypatch):
+    monkeypatch.setattr(connector_module.config, "VICIDIAL_URL_REWRITE_RULES", "{}")
     monkeypatch.setattr(
         connector_module,
         "VICIDIAL_RECORDING_BASE_URL",
@@ -37,6 +39,26 @@ def test_archive_url_restriction(monkeypatch):
     try:
         _safe_recording_url("http://example.com/archive/call.mp3")
         assert False, "Unexpected host should be rejected"
+    except ValueError:
+        pass
+
+
+def test_recording_url_rewrite_is_configurable(monkeypatch):
+    monkeypatch.setattr(
+        connector_module.config,
+        "VICIDIAL_URL_REWRITE_RULES",
+        '{"192.168.0.28":"206.80.213.28"}',
+    )
+    assert _rewrite_recording_url(
+        "http://192.168.0.28/archive/call.mp3"
+    ) == "http://206.80.213.28/archive/call.mp3"
+
+
+def test_invalid_recording_url_rewrite_configuration(monkeypatch):
+    monkeypatch.setattr(connector_module.config, "VICIDIAL_URL_REWRITE_RULES", "[]")
+    try:
+        _rewrite_recording_url("http://example.test/archive/call.mp3")
+        assert False, "Non-object rewrite configuration should fail closed"
     except ValueError:
         pass
 

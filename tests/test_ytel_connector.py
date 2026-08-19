@@ -1,13 +1,24 @@
 import io
 from datetime import date
 
+import pytest
+
 import ingestion.ytel_connector as connector_module
-from ingestion.ytel_connector import YtelRecordingConnector, _records
+from ingestion.ytel_connector import YtelRecordingConnector, _records, _validated_records
 
 
 def test_records_accepts_nested_ytel_payload():
     assert _records({"data": {"records": [{"recordingSid": "r1"}]}}) == [{"recordingSid": "r1"}]
     assert _records({"status": True, "payload": [{"recordingSid": "r2"}]}) == [{"recordingSid": "r2"}]
+
+
+def test_ytel_error_envelope_is_not_silently_treated_as_empty():
+    with pytest.raises(RuntimeError, match="403.*Authentication Error"):
+        _validated_records({
+            "status": False,
+            "payload": [],
+            "error": [{"code": "403", "message": "Authentication Error"}],
+        }, "/api/v4/logs/recording/")
 
 
 def test_discovery_keeps_only_approved_idr_agents(monkeypatch):

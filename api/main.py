@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import json
 import hashlib
+import csv
+import io
 import secrets
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import (
@@ -19,12 +22,12 @@ from fastapi import (
 )
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config import (
-    API_KEY, FRONTEND_ORIGIN, INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET,
+    ALLOW_MANUAL_UPLOAD, API_KEY, FRONTEND_ORIGIN, INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET,
     QA_SESSION_TTL_SECONDS,
 )
 from db import (
@@ -89,6 +92,10 @@ class ReviewRequest(BaseModel):
     action: str
     notes: str = Field(min_length=1, max_length=2000)
     new_score: int | None = Field(default=None, ge=0, le=100)
+
+
+class RetryRequest(BaseModel):
+    reason: str = Field(default="Manual retry from operations dashboard", max_length=500)
 
 
 class NonIDROverrideRequest(BaseModel):
@@ -179,6 +186,124 @@ def metrics():
     return {"ingestion": ingestion, "evaluations": evaluation[0] if evaluation else {}}
 
 
+def _metadata_value(metadata: dict, *keys: str) -> str | None:
+    for key in keys:
+        value = metadata.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return None
+
+
+def _dashboard_rows():
+    rows = fetch_rows(
+        """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
+           e.qa_score, e.overall_status, e.review_status, e.calibration_program,
+           e.call_timestamp, r.metadata_json, n.qa_outcome
+           FROM CallEvaluations e
+           LEFT JOIN NonIDRScriptEvaluations n ON n.call_group_id=e.call_group_id
+           LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
+           WHERE r.ingestion_id IS NULL OR r.ingestion_id=(
+             SELECT MIN(r2.ingestion_id) FROM IngestedRecordings r2
+             WHERE r2.call_group_id=e.call_group_id
+           )
+           ORDER BY e.call_timestamp DESC"""
+    )
+    normalized = []
+    for row in rows:
+        try:
+            metadata = json.loads(row.pop("metadata_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metadata = {}
+        row.update({
+            "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
+            "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "Unknown dialer",
+            "campaign": _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
+            "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
+            "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
+            "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
+            "calibration": row.get("calibration_program") or "Unmapped",
+        })
+        normalized.append(row)
+    return normalized
+
+
+@app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_api_key)])
+def dashboard_filter_options(
+    dialer: str | None = Query(default=None, max_length=100),
+    campaign: str | None = Query(default=None, max_length=100),
+):
+    rows = _dashboard_rows()
+    if dialer and dialer != "all":
+        rows = [row for row in rows if row["dialer"].casefold() == dialer.casefold()]
+    if campaign and campaign != "all":
+        rows = [row for row in rows if row["campaign"].casefold() == campaign.casefold()]
+    unique = lambda key: sorted({row[key] for row in rows if row.get(key)})
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["team"], set()).add(row["agent"])
+    return {
+        "dialers": unique("dialer"), "campaigns": unique("campaign"),
+        "clients": unique("client"), "teams": unique("team"),
+        "agents": unique("agent"), "agents_by_team": {
+            team: sorted(agents) for team, agents in sorted(grouped.items())
+        },
+        "results": ["PASS", "PARTIAL_PASS", "FAIL", "HANGUP", "REVIEW_REQUIRED"],
+    }
+
+
+@app.get("/api/v1/dashboard", dependencies=[Depends(require_api_key)])
+def dashboard(
+    dialer: str | None = Query(default=None, max_length=100),
+    campaign: str | None = Query(default=None, max_length=100),
+    client: str | None = Query(default=None, max_length=100),
+    team: str | None = Query(default=None, max_length=100),
+    agent: str | None = Query(default=None, max_length=100),
+    result: str | None = Query(default=None, max_length=40),
+    date_from: str | None = Query(default=None, max_length=20),
+    date_to: str | None = Query(default=None, max_length=20),
+    q: str | None = Query(default=None, max_length=200),
+):
+    rows = _dashboard_rows()
+    def matches(row, value, key):
+        return not value or value == "all" or row[key].casefold() == value.casefold()
+    rows = [row for row in rows if all((
+        matches(row, dialer, "dialer"), matches(row, campaign, "campaign"),
+        matches(row, client, "client"), matches(row, team, "team"),
+        matches(row, agent, "agent"), matches(row, result, "overall_status"),
+        (not date_from or (row.get("call_date") or "") >= date_from),
+        (not date_to or (row.get("call_date") or "") <= date_to),
+        (not q or q.casefold() in " ".join(str(row.get(k) or "") for k in ("agent", "client", "campaign", "dialer")).casefold()),
+    ))]
+    total = len(rows)
+    passing = sum(row.get("overall_status") in {"PASS", "PARTIAL_PASS"} for row in rows)
+    fail = sum(row.get("overall_status") == "FAIL" for row in rows)
+    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" or row.get("review_status") == "needs_review" for row in rows)
+    hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in rows)
+    scores = [row["qa_score"] for row in rows if row.get("qa_score") is not None]
+    def counts(key):
+        result = {}
+        for row in rows:
+            result[row[key]] = result.get(row[key], 0) + 1
+        return [{"label": label, "count": count} for label, count in sorted(result.items(), key=lambda item: (-item[1], item[0]))]
+    trend = {}
+    for row in rows:
+        day = (row.get("call_date") or row.get("call_timestamp") or "unknown")[:10]
+        trend[day] = trend.get(day, 0) + 1
+    return {
+        "sample_data": total == 0, "summary": {
+            "total": total, "pass_rate": round(passing / total * 100, 1) if total else 0,
+            "fail_rate": round(fail / total * 100, 1) if total else 0,
+            "review_rate": round(review / total * 100, 1) if total else 0,
+            "hangup_count": hangup, "hangup_rate": round(hangup / total * 100, 1) if total else 0,
+            "average_score": round(sum(scores) / len(scores), 1) if scores else None,
+        },
+        "over_time": [{"label": label, "count": count} for label, count in sorted(trend.items())],
+        "by_client": counts("client"), "by_campaign": counts("campaign"),
+        "by_dialer": counts("dialer"), "by_agent": counts("agent"), "by_team": counts("team"),
+        "by_calibration": counts("calibration"),
+    }
+
+
 @app.get("/api/v1/ingestions", dependencies=[Depends(require_api_key)])
 def ingestions(
     status: str | None = None,
@@ -203,6 +328,31 @@ def ingestions(
         )
     return {"items": rows, "limit": limit, "offset": offset}
 
+
+@app.post("/api/v1/ingestions/{ingestion_id}/retry", dependencies=[Depends(require_api_key)])
+def retry_ingestion(ingestion_id: int, request: RetryRequest):
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT status, local_path FROM IngestedRecordings WHERE ingestion_id=?",
+            (ingestion_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Ingestion not found")
+        if row["status"] not in {"failed", "download_failed", "process_failed"}:
+            raise HTTPException(status_code=409, detail="Only failed recordings can be retried")
+        status = "queued" if row["local_path"] else "discovered"
+        conn.execute(
+            """UPDATE IngestedRecordings SET status=?, last_error=NULL,
+               next_attempt_at=NULL, attempts=0, processing_attempts=0,
+               updated_at=? WHERE ingestion_id=?""",
+            (status, datetime.now(timezone.utc).isoformat(), ingestion_id),
+        )
+        conn.commit()
+        return {"status": status, "ingestion_id": ingestion_id, "reason": request.reason}
+    finally:
+        conn.close()
+
 @app.post("/api/v1/recordings/upload", dependencies=[Depends(require_api_key)])
 async def upload_recording(
     request: Request,
@@ -217,6 +367,11 @@ async def upload_recording(
     total_segments: int | None = Query(default=None, ge=1, le=1000),
 ):
     """Stream one browser upload into the durable ingestion queue."""
+    if not ALLOW_MANUAL_UPLOAD:
+        raise HTTPException(
+            status_code=404,
+            detail="Manual recording upload is disabled; recordings are imported from VICIdial.",
+        )
     safe_filename = Path(filename).name
     suffix = Path(safe_filename).suffix.lower()
     if safe_filename != filename or suffix not in ALLOWED_AUDIO_SUFFIXES:
@@ -300,26 +455,117 @@ async def upload_recording(
 
 @app.get("/api/v1/calls", dependencies=[Depends(require_api_key)])
 def calls(
+    q: str | None = Query(default=None, max_length=200),
+    program: str | None = Query(default=None, max_length=50),
+    dialer: str | None = Query(default=None, max_length=100),
+    campaign: str | None = Query(default=None, max_length=100),
+    client: str | None = Query(default=None, max_length=100),
+    team: str | None = Query(default=None, max_length=100),
+    agent: str | None = Query(default=None, max_length=100),
+    payout_code: str | None = Query(default=None, max_length=100),
+    grade: str | None = Query(default=None, max_length=30),
+    review_status: str | None = Query(default=None, max_length=40),
+    call_date: str | None = Query(default=None, max_length=20),
+    date_from: str | None = Query(default=None, max_length=20),
+    date_to: str | None = Query(default=None, max_length=20),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ):
+    where, params = [], []
+    if q:
+        needle = f"%{q.casefold()}%"
+        where.append("""LOWER(COALESCE(e.call_uuid,'') || ' ' || COALESCE(e.agent_name,'') || ' ' ||
+          COALESCE(e.lead_phone,'') || ' ' || COALESCE(e.call_date,'') || ' ' ||
+          COALESCE(e.detected_loan_type,'') || ' ' || COALESCE(r.metadata_json,'')) LIKE ?""")
+        params.append(needle)
+    if program:
+        where.append("UPPER(COALESCE(e.calibration_program,e.detected_loan_type,''))=UPPER(?)")
+        params.append(program)
+    metadata_filters = {
+        "dialer": ("dialer", "vicidial_system", "source"),
+        "campaign": ("campaign_id", "campaign"), "client": ("client", "client_name"),
+        "team": ("team", "user_group"), "agent": ("agent_username", "agent_display_name"),
+    }
+    for value, keys in ((dialer, metadata_filters["dialer"]), (campaign, metadata_filters["campaign"]),
+                        (client, metadata_filters["client"]), (team, metadata_filters["team"]),
+                        (agent, metadata_filters["agent"])):
+        if value and value != "all":
+            where.append("LOWER(COALESCE(r.metadata_json,'')) LIKE ?")
+            params.append("%" + value.casefold() + "%")
+    if payout_code:
+        where.append("LOWER(COALESCE(r.metadata_json,'')) LIKE ?")
+        params.append(f'%"payout_code": "{payout_code.casefold()}%')
+    if review_status:
+        where.append("e.review_status=?")
+        params.append(review_status)
+    if call_date:
+        where.append("e.call_date=?")
+        params.append(call_date)
+    if date_from:
+        where.append("e.call_date>=?")
+        params.append(date_from)
+    if date_to:
+        where.append("e.call_date<=?")
+        params.append(date_to)
+    if grade == "pass": where.append("COALESCE(e.overall_status,'') IN ('PASS','PARTIAL_PASS')")
+    elif grade == "fail": where.append("e.overall_status='FAIL'")
+    elif grade == "review": where.append("e.overall_status='REVIEW_REQUIRED'")
+    clause = " WHERE " + " AND ".join(where) if where else ""
+    base = """ FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
+             ON n.call_group_id=e.call_group_id
+             LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id"""
     rows = fetch_rows(
-        """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
+        """SELECT DISTINCT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
            e.category, e.calibration_program, e.overall_status, e.pass_rate_credit,
            CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
                 ELSE e.qa_score END AS qa_score,
-           e.review_status, e.call_timestamp,
-           n.qa_outcome, n.non_gradable_reason, n.manual_review_required
-           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id
-           ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?""",
-        (limit, offset),
+           e.review_status, e.call_timestamp, r.metadata_json,
+           n.qa_outcome, n.non_gradable_reason, n.manual_review_required""" + base + clause +
+           " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
+        tuple(params + [limit, offset]),
     )
     for row in rows:
         row["lead_phone"] = mask_phone(row.get("lead_phone"))
-    total = fetch_rows("SELECT COUNT(*) AS total FROM CallEvaluations")[0]["total"]
+        try:
+            metadata = json.loads(row.pop("metadata_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metadata = {}
+        for key in ("lead_id", "vicidial_system", "campaign_id", "user_group",
+                    "transfer_status", "uniqueid", "source_table", "client",
+                    "program_code", "payout_code"):
+            row[key] = metadata.get(key)
+    total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
     return {"items": rows, "limit": limit, "offset": offset, "total": total}
+
+
+def _export_rows():
+    return fetch_rows("""SELECT e.evaluation_id, e.call_uuid AS lead_id, e.agent_name,
+        e.lead_phone, e.call_date, COALESCE(e.calibration_program,e.detected_loan_type) AS program,
+        e.qa_score, e.overall_status, e.review_status, e.reviewed_by, e.reviewed_at,
+        e.qa_summary FROM CallEvaluations e ORDER BY e.call_timestamp DESC""")
+
+
+@app.get("/api/v1/exports/calls.csv", dependencies=[Depends(require_api_key)])
+def export_calls_csv():
+    rows = _export_rows(); output = io.StringIO()
+    fields = list(rows[0]) if rows else ["evaluation_id", "lead_id", "agent_name", "call_date", "program", "qa_score"]
+    writer = csv.DictWriter(output, fieldnames=fields); writer.writeheader(); writer.writerows(rows)
+    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=qa-evaluations.csv"})
+
+
+@app.get("/api/v1/exports/calls.xlsx", dependencies=[Depends(require_api_key)])
+def export_calls_excel():
+    try:
+        import pandas as pd
+        output = io.BytesIO()
+        pd.DataFrame(_export_rows()).to_excel(output, index=False)
+        output.seek(0)
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="Excel export dependency is unavailable") from exc
+    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=qa-evaluations.xlsx"})
 
 
 @app.get("/api/v1/evaluations/{evaluation_id}", dependencies=[Depends(require_api_key)])
@@ -363,9 +609,67 @@ def evaluation(evaluation_id: int):
                WHERE m.call_group_id=? ORDER BY m.segment_order, r.ingestion_id""",
             (result["call_group_id"],),
         )
+        metadata_rows = fetch_rows(
+            """SELECT metadata_json FROM IngestedRecordings
+               WHERE call_group_id=? ORDER BY ingestion_id LIMIT 1""",
+            (result["call_group_id"],),
+        )
+        try:
+            result["metadata"] = json.loads(metadata_rows[0]["metadata_json"] or "{}") if metadata_rows else {}
+        except (TypeError, json.JSONDecodeError):
+            result["metadata"] = {}
+        metadata = result["metadata"]
+        result["client"] = _metadata_value(metadata, "client", "client_name") or "Unmapped Client"
+        result["vicidial_system"] = _metadata_value(metadata, "dialer", "vicidial_system", "source")
+        result["campaign_id"] = _metadata_value(metadata, "campaign_id", "campaign")
+        result["user_group"] = _metadata_value(metadata, "team", "user_group")
+        result["lead_id"] = _metadata_value(metadata, "lead_id")
+        result["transfer_status"] = _metadata_value(metadata, "transfer_status", "disposition")
+        result["lead_phone"] = mask_phone(result.get("lead_phone") or _metadata_value(metadata, "lead_phone", "phone"))
     else:
         result["recordings"] = []
+        result["metadata"] = {}
     return result
+
+
+@app.get("/api/v1/evaluations/{evaluation_id}/segments", dependencies=[Depends(require_api_key)])
+def evaluation_segments(evaluation_id: int):
+    rows = fetch_rows("""SELECT r.ingestion_id, r.filename, r.transcription_segments_json,
+        r.segment_number, m.segment_order FROM CallEvaluations e
+        JOIN CallGroupRecordings m ON m.call_group_id=e.call_group_id
+        JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id
+        WHERE e.evaluation_id=? ORDER BY COALESCE(r.segment_number,m.segment_order),r.ingestion_id""", (evaluation_id,))
+    items, offset = [], 0.0
+    for row in rows:
+        try: segments = json.loads(row.get("transcription_segments_json") or "[]")
+        except (TypeError, json.JSONDecodeError): segments = []
+        maximum = 0.0
+        for segment in segments:
+            if not isinstance(segment, dict): continue
+            start = float(segment.get("start") or 0); end = float(segment.get("end") or start)
+            items.append({"ingestion_id": row["ingestion_id"], "filename": row["filename"],
+                "speaker": segment.get("speaker") or "UNKNOWN", "text": segment.get("text") or "",
+                "start": offset + start, "end": offset + end})
+            maximum = max(maximum, end)
+        offset += maximum
+    return {"items": items, "duration": offset}
+
+
+@app.get("/api/v1/system/status", dependencies=[Depends(require_api_key)])
+def system_status():
+    counts = fetch_rows("SELECT status, COUNT(*) AS count FROM IngestedRecordings GROUP BY status")
+    failures = fetch_rows("""SELECT ingestion_id, filename, status, attempts, last_error, updated_at
+        FROM IngestedRecordings WHERE status IN ('failed','download_failed','process_failed')
+        ORDER BY updated_at DESC LIMIT 100""")
+    stale = fetch_rows(
+        """SELECT COUNT(*) AS count FROM IngestedRecordings
+           WHERE status IN ('transcribing','grading','processing')
+             AND updated_at < datetime('now','-30 minutes')"""
+    )[0]["count"]
+    return {"database": "ok", "queue": counts, "failures": failures,
+        "failed": sum(int(x["count"]) for x in counts if "failed" in x["status"]),
+        "active": sum(int(x["count"]) for x in counts if x["status"] in {"discovered","downloading","queued","processing","transcribing","grading"}),
+        "stale": int(stale)}
 
 
 @app.get(
