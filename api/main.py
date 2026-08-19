@@ -9,6 +9,8 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from config import DIALER_SERVERS
+from ingestion.sftp_connector import SFTPRecordingConnector
 
 from fastapi import (
     Cookie,
@@ -216,7 +218,7 @@ def _dashboard_rows():
             metadata = {}
         row.update({
             "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
-            "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "Unknown dialer",
+            "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "unknown dialer",
             "campaign": _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
             "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
@@ -233,23 +235,131 @@ def dashboard_filter_options(
     campaign: str | None = Query(default=None, max_length=100),
 ):
     rows = _dashboard_rows()
+
     if dialer and dialer != "all":
-        rows = [row for row in rows if row["dialer"].casefold() == dialer.casefold()]
+        rows = [
+            row for row in rows
+            if row["dialer"].casefold() == dialer.casefold()
+        ]
+
     if campaign and campaign != "all":
-        rows = [row for row in rows if row["campaign"].casefold() == campaign.casefold()]
-    unique = lambda key: sorted({row[key] for row in rows if row.get(key)})
+        rows = [
+            row for row in rows
+            if row["campaign"].casefold() == campaign.casefold()
+        ]
+
+    unique = lambda key: sorted({
+        row[key] for row in rows
+        if row.get(key)
+    })
+
     grouped = {}
     for row in rows:
         grouped.setdefault(row["team"], set()).add(row["agent"])
+
+    # Canonical dialer names used by the dashboard.
+    dialers = [
+        "Red Vici",
+        "Blue Vici",
+        "Green Vici",
+    ]
+
     return {
-        "dialers": unique("dialer"), "campaigns": unique("campaign"),
-        "clients": unique("client"), "teams": unique("team"),
-        "agents": unique("agent"), "agents_by_team": {
-            team: sorted(agents) for team, agents in sorted(grouped.items())
+        "dialers": dialers,
+        "campaigns": unique("campaign"),
+        "clients": unique("client"),
+        "teams": unique("team"),
+        "agents": unique("agent"),
+        "agents_by_team": {
+            team: sorted(agents)
+            for team, agents in sorted(grouped.items())
         },
-        "results": ["PASS", "PARTIAL_PASS", "FAIL", "HANGUP", "REVIEW_REQUIRED"],
+        "results": [
+            "PASS",
+            "PARTIAL_PASS",
+            "FAIL",
+            "HANGUP",
+            "REVIEW_REQUIRED",
+        ],
     }
 
+# user select the dialer, rbg, then it connects to the linux server
+def get_dialer_server(dialer: str) -> dict:
+    server = DIALER_SERVERS.get(dialer)
+
+
+    if server is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown dialer: {dialer}",
+        )
+
+    return server
+
+
+#get the actual dialer connection path
+@app.get(
+    "/api/v1/dialers/{dialer}/connection",
+    dependencies=[Depends(require_api_key)],
+)
+
+
+def dialer_connection(dialer: str):
+    # Validate that the requested dropdown value is a configured dialer.
+    get_dialer_server(dialer)
+
+    try:
+        with SFTPRecordingConnector(dialer) as connector:
+            return {
+                "dialer": dialer,
+                "connected": True,
+                "server": connector.server["name"] or dialer,
+            }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not connect to {dialer}: {exc}",
+        )
+
+
+@app.get(
+    "/api/v1/dialers/{dialer}/recordings",
+    dependencies=[Depends(require_api_key)],
+)
+
+# this accepts the dialer name and immediately uses it for the connector
+def dialer_recordings(dialer: str):
+    if dialer not in DIALER_SERVERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown dialer: {dialer}",
+        )
+
+    try:
+        with SFTPRecordingConnector(dialer) as connector:
+            recordings = connector.discover()
+
+            return {
+                "dialer": dialer,
+                "connected": True,
+                "count": len(recordings),
+                "recordings": [
+                    {
+                        "filename": recording.filename,
+                        "path": recording.path,
+                        "size": recording.size,
+                        "modified_at": recording.modified_at,
+                    }
+                    for recording in recordings
+                ],
+            }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Unable to connect to {dialer}: {exc}",
+        )
 
 @app.get("/api/v1/dashboard", dependencies=[Depends(require_api_key)])
 def dashboard(
@@ -353,6 +463,7 @@ def retry_ingestion(ingestion_id: int, request: RetryRequest):
     finally:
         conn.close()
 
+# depreciated code, legacy
 @app.post("/api/v1/recordings/upload", dependencies=[Depends(require_api_key)])
 async def upload_recording(
     request: Request,

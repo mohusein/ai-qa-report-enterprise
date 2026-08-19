@@ -103,6 +103,51 @@ SFTP_MIN_FILE_AGE_SECONDS = int(os.getenv("SFTP_MIN_FILE_AGE_SECONDS", "120"))
 SFTP_MAX_DOWNLOADS_PER_RUN = int(os.getenv("SFTP_MAX_DOWNLOADS_PER_RUN", "100"))
 SFTP_MAX_ATTEMPTS = int(os.getenv("SFTP_MAX_ATTEMPTS", "3"))
 
+
+# --- RGBY source recording server information ---
+GREEN_SFTP_SERVER = os.getenv("GREEN_SFTP_SERVER", "")
+GREEN_SFTP_PORT = int(os.getenv("GREEN_SFTP_PORT", "22"))
+GREEN_SFTP_NAME = os.getenv("GREEN_SFTP_NAME", "")
+GREEN_SFTP_USER = os.getenv("GREEN_SFTP_USER", "")
+GREEN_SFTP_PASSWORD = os.getenv("GREEN_SFTP_PASSWORD", "")
+
+BLUE_SFTP_SERVER = os.getenv("BLUE_SFTP_SERVER", "")
+BLUE_SFTP_PORT = int(os.getenv("BLUE_SFTP_PORT", "22"))
+BLUE_SFTP_NAME = os.getenv("BLUE_SFTP_NAME", "")
+BLUE_SFTP_USER = os.getenv("BLUE_SFTP_USER", "")
+BLUE_SFTP_PASSWORD = os.getenv("BLUE_SFTP_PASSWORD", "")
+
+RED_SFTP_SERVER = os.getenv("RED_SFTP_SERVER", "")
+RED_SFTP_PORT = int(os.getenv("RED_SFTP_PORT", "22"))
+RED_SFTP_NAME = os.getenv("RED_SFTP_NAME", "")
+RED_SFTP_USER = os.getenv("RED_SFTP_USER", "")
+RED_SFTP_PASSWORD = os.getenv("RED_SFTP_PASSWORD", "")
+
+# --- VICIdial dialer server mapping ---
+DIALER_SERVERS = {
+    "Red Vici": {
+        "host": RED_SFTP_SERVER,
+        "port": RED_SFTP_PORT,
+        "name": RED_SFTP_NAME,
+        "username": RED_SFTP_USER,
+        "password": RED_SFTP_PASSWORD,
+    },
+    "Blue Vici": {
+        "host": BLUE_SFTP_SERVER,
+        "port": BLUE_SFTP_PORT,
+        "name": BLUE_SFTP_NAME,
+        "username": BLUE_SFTP_USER,
+        "password": BLUE_SFTP_PASSWORD,
+    },
+    "Green Vici": {
+        "host": GREEN_SFTP_SERVER,
+        "port": GREEN_SFTP_PORT,
+        "name": GREEN_SFTP_NAME,
+        "username": GREEN_SFTP_USER,
+        "password": GREEN_SFTP_PASSWORD,
+    },
+}
+
 # --- Ytel CCaaS recording ingestion ---
 ENABLE_YTEL_INGESTION = os.getenv("ENABLE_YTEL_INGESTION", "false").casefold() == "true"
 YTEL_API_BASE_URL = os.getenv("YTEL_API_BASE_URL", "https://api.ytel.com").rstrip("/")
