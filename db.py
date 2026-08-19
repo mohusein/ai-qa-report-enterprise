@@ -48,6 +48,41 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def rubric_score(grading: dict) -> int | None:
+    """Calculate the visible score from applicable saved rubric criteria."""
+    criteria = [
+        item for item in (grading.get("criteria") or [])
+        if isinstance(item, dict) and item.get("status") != "not_applicable"
+    ]
+    if not criteria:
+        return None
+    earned = sum(
+        1 if item.get("status") == "pass" else .5 if item.get("status") == "partial" else 0
+        for item in criteria
+    )
+    return round(earned / len(criteria) * 100)
+
+
+def _backfill_rubric_scores(conn) -> int:
+    rows = conn.execute(
+        "SELECT evaluation_id, grading_json FROM CallEvaluations "
+        "WHERE qa_score IS NULL AND grading_json IS NOT NULL"
+    ).fetchall()
+    updated = 0
+    for row in rows:
+        try:
+            score = rubric_score(json.loads(row["grading_json"] or "{}"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if score is not None:
+            conn.execute(
+                "UPDATE CallEvaluations SET qa_score=? WHERE evaluation_id=?",
+                (score, row["evaluation_id"]),
+            )
+            updated += 1
+    return updated
+
+
 class HybridRow:
     """A database row addressable by column name or numeric position."""
 
@@ -271,6 +306,7 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_evaluation_conversion "
             "ON CallEvaluations(conversion_status)"
         )
+        _backfill_rubric_scores(conn)
         conn.commit()
     finally:
         conn.close()
