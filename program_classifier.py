@@ -53,7 +53,7 @@ METADATA_PROGRAMS = {
 
 def _normalized_metadata_program(metadata: dict) -> str | None:
     for key in (
-        "database_program", "source_program", "primary_program", "program",
+        "database_program", "calibration_hint", "source_program", "primary_program", "program",
         "campaign", "campaign_id", "list_id", "source_id", "vendor_lead_code",
         "script_src", "src", "script_type", "type", "script_name", "recording_source",
     ):

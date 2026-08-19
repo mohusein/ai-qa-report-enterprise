@@ -247,3 +247,25 @@ def test_html_response_is_rejected_as_non_audio(tmp_path):
     path.write_bytes(b"<!doctype html><title>not found</title>")
     with pytest.raises(IOError):
         VicidialRecordingConnector._validate_audio(path)
+
+
+@pytest.mark.parametrize("color, expected", [
+    ("red", "VA"), ("green", "MAGNOLIA"), ("blue", "DEBT"),
+])
+def test_each_dialer_supplies_its_grading_calibration(monkeypatch, color, expected):
+    monkeypatch.setattr(connector_module.config, "VICIDIAL_CLIENT_MAPPING_JSON", "{}")
+    resolved = connector_module.resolve_source_metadata({}, source_route(color))
+    assert resolved["database_program"] == expected
+    assert resolved["calibration_hint"] == expected
+
+
+def test_client_mapping_keeps_dialer_grading_calibration(monkeypatch):
+    monkeypatch.setattr(
+        connector_module.config, "VICIDIAL_CLIENT_MAPPING_JSON",
+        '{"campaign_id":{"CAMPAIGN":{"client_name":"Example Client"}}}',
+    )
+    resolved = connector_module.resolve_source_metadata(
+        {"campaign_id": "CAMPAIGN"}, source_route("green")
+    )
+    assert resolved["client_name"] == "Example Client"
+    assert resolved["database_program"] == "MAGNOLIA"
