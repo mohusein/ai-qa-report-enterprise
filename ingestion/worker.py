@@ -27,6 +27,7 @@ from ingestion.call_grouping import (
     finish_group, recover_stale_grading, store_segment_transcript,
 )
 from program_calibration import grade_program_call
+from ingestion.graded_backup import backup_pending_recordings
 
 
 def two_agent_not_applicable_result(metadata: dict) -> dict:
@@ -102,6 +103,9 @@ def process_downloaded_batch(
         "groups_failed": 0,
         "recovered_stale": recovered,
         "recovered_stale_grading": recovered_grading,
+        "backups_selected": 0,
+        "backed_up": 0,
+        "backups_failed": 0,
     }
 
     def process_one_record(row):
@@ -356,8 +360,12 @@ def process_downloaded_batch(
 
                 stats["groups_failed"] += 1
 
+        backup_stats = backup_pending_recordings(conn, limit=max(1, limit * 3))
+        stats["backups_selected"] = backup_stats["selected"]
+        stats["backed_up"] = backup_stats["backed_up"]
+        stats["backups_failed"] = backup_stats["failed"]
+
     finally:
         conn.close()
 
     return stats
-

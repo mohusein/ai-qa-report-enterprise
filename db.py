@@ -40,6 +40,12 @@ _INGESTION_GROUP_COLUMNS = {
     "transcription_fallback_used": "INTEGER NOT NULL DEFAULT 0",
     "transcription_confidence": "REAL",
     "next_attempt_at": "TEXT",
+    "backup_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "backup_attempts": "INTEGER NOT NULL DEFAULT 0",
+    "backup_remote_path": "TEXT",
+    "backup_checksum_sha256": "TEXT",
+    "backup_error": "TEXT",
+    "backed_up_at": "TEXT",
 }
 
 
@@ -208,6 +214,10 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     status TEXT NOT NULL DEFAULT 'discovered', attempts INTEGER NOT NULL DEFAULT 0,
     download_attempts INTEGER NOT NULL DEFAULT 0,
     processing_attempts INTEGER NOT NULL DEFAULT 0,
+    backup_status TEXT NOT NULL DEFAULT 'pending',
+    backup_attempts INTEGER NOT NULL DEFAULT 0,
+    backup_remote_path TEXT, backup_checksum_sha256 TEXT,
+    backup_error TEXT, backed_up_at TEXT,
     last_error TEXT, metadata_json TEXT NOT NULL DEFAULT '{}',
     discovered_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(source, remote_path)
