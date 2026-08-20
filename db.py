@@ -185,7 +185,10 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     conversion_status TEXT NOT NULL DEFAULT 'unknown', empathy_score INTEGER,
     review_status TEXT NOT NULL DEFAULT 'pending', reviewed_by TEXT,
     reviewed_at TEXT, rubric_version TEXT, model_name TEXT,
-    calibration_program TEXT, overall_status TEXT, pass_rate_credit INTEGER
+    calibration_program TEXT, overall_status TEXT, pass_rate_credit INTEGER,
+    source_dialer TEXT, campaign_id TEXT, list_id TEXT,
+    selected_calibration TEXT, calibration_selection_method TEXT,
+    calibration_routing_error TEXT
 );
 CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -279,6 +282,12 @@ def init_db():
                 "calibration_program": "TEXT",
                 "overall_status": "TEXT",
                 "pass_rate_credit": "INTEGER",
+                "source_dialer": "TEXT",
+                "campaign_id": "TEXT",
+                "list_id": "TEXT",
+                "selected_calibration": "TEXT",
+                "calibration_selection_method": "TEXT",
+                "calibration_routing_error": "TEXT",
             }.items():
                 conn.execute(
                     f"ALTER TABLE CallEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -333,6 +342,12 @@ def _migrate_sqlite(conn):
         "calibration_program": "TEXT",
         "overall_status": "TEXT",
         "pass_rate_credit": "INTEGER",
+        "source_dialer": "TEXT",
+        "campaign_id": "TEXT",
+        "list_id": "TEXT",
+        "selected_calibration": "TEXT",
+        "calibration_selection_method": "TEXT",
+        "calibration_routing_error": "TEXT",
     }.items():
         if name not in evaluation_columns:
             conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
@@ -679,8 +694,9 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             detected_loan_type, category, transcription_text, qa_score,
             qa_feedback, qa_summary, grading_json, conversion_status, empathy_score,
             review_status, rubric_version, model_name, calibration_program,
-            overall_status, pass_rate_credit)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            overall_status, pass_rate_credit, source_dialer, campaign_id, list_id,
+            selected_calibration, calibration_selection_method, calibration_routing_error)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(call_uuid) DO UPDATE SET
             call_group_id=excluded.call_group_id,
             agent_name=excluded.agent_name, agent_id=excluded.agent_id,
@@ -698,7 +714,13 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             model_name=excluded.model_name,
             calibration_program=excluded.calibration_program,
             overall_status=excluded.overall_status,
-            pass_rate_credit=excluded.pass_rate_credit""",
+            pass_rate_credit=excluded.pass_rate_credit,
+            source_dialer=excluded.source_dialer,
+            campaign_id=excluded.campaign_id,
+            list_id=excluded.list_id,
+            selected_calibration=excluded.selected_calibration,
+            calibration_selection_method=excluded.calibration_selection_method,
+            calibration_routing_error=excluded.calibration_routing_error""",
         (call_uuid, metadata.get("call_group_id"), agent_name, metadata.get("agent_id"), metadata.get("lead_phone"),
          metadata.get("call_date"), utc_now(), metadata.get("duration"),
          metadata.get("hangup"), metadata.get("transfer_ext"), analysis.get("loan_type"),
@@ -708,7 +730,13 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          "needs_review" if analysis.get("review_required") else "pending",
          analysis.get("rubric_version"), analysis.get("model_name"),
          analysis.get("program"), analysis.get("overall_status"),
-         None if analysis.get("pass_rate_credit") is None else int(bool(analysis.get("pass_rate_credit")))),
+         None if analysis.get("pass_rate_credit") is None else int(bool(analysis.get("pass_rate_credit"))),
+         analysis.get("source_dialer") or metadata.get("source_dialer"),
+         analysis.get("campaign_id") or metadata.get("campaign_id"),
+         analysis.get("list_id") or metadata.get("list_id"),
+         analysis.get("selected_calibration") or analysis.get("program"),
+         analysis.get("calibration_selection_method"),
+         analysis.get("calibration_routing_error")),
     )
     conn.commit()
 

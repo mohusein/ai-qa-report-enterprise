@@ -11,7 +11,7 @@ from engine import (
     QAEngine, announced_transfer_evidence, completed_transfer_evidence,
     get_openai_client,
 )
-from program_classifier import classify_program
+from calibration_routing import select_calibration
 from call_end_detection import detect_call_end
 from rubric import evidence_is_verifiable
 
@@ -106,21 +106,30 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
     if transfer_announcement:
         metadata["transfer_announced"] = True
         metadata["transfer_announcement_evidence"] = transfer_announcement
-    classification = classify_program(transcript, metadata)
-    program = classification["primary_program"]
-    program = "MAGNOLIA" if program == "MAGVA" else program
+    selection = select_calibration(metadata, transcript)
+    metadata.update(selection)
+    program = selection.get("selected_calibration") or "UNKNOWN"
     call_end = detect_call_end(transcript, metadata)
     call_type = classify_call_type(transcript, metadata, call_end)
-    confidence = float(classification.get("program_confidence") or 0)
-    if program not in PROFILES or classification.get("classification_status") == "manual_review":
-        return _terminal_result("UNKNOWN", call_type, "REVIEW_REQUIRED",
-                                "Unable to determine the correct calibration profile.", confidence)
+    confidence = 1.0 if program in PROFILES else 0.0
+    if program not in PROFILES:
+        result = _terminal_result(
+            "UNKNOWN", call_type, "REVIEW_REQUIRED",
+            selection.get("calibration_routing_error")
+            or "Unable to determine the correct calibration profile.", confidence,
+        )
+        result.update(selection)
+        return result
     if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST"}:
-        return _terminal_result(program, call_type, "NOT_APPLICABLE",
-                                f"{call_type.replace('_', ' ').title()} is not a complete agent-controlled call.", confidence)
+        result = _terminal_result(program, call_type, "NOT_APPLICABLE",
+                                  f"{call_type.replace('_', ' ').title()} is not a complete agent-controlled call.", confidence)
+        result.update(selection)
+        return result
     if call_type in {"INCOMPLETE_RECORDING", "TECHNICAL_FAILURE"}:
-        return _terminal_result(program, call_type, "REVIEW_REQUIRED",
-                                "The recording is incomplete or technically unreliable.", confidence)
+        result = _terminal_result(program, call_type, "REVIEW_REQUIRED",
+                                  "The recording is incomplete or technically unreliable.", confidence)
+        result.update(selection)
+        return result
 
     profile = PROFILES[program]
     options = {"model": QA_MODEL, "messages": [
@@ -195,4 +204,5 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,
         "grading_track": "program_calibration", "loan_type": program.title(),
+        **selection,
     }

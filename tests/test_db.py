@@ -7,6 +7,28 @@ def test_rubric_score_uses_only_applicable_criteria():
         {"status": "not_applicable"},
     ]}) == 50
     assert db.rubric_score({"criteria": []}) is None
+
+
+def test_routing_audit_fields_are_persisted(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "routing.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "route-call", {"call_group_id": "group-1"}, "transcript", {
+        "program": "DEBT", "selected_calibration": "DEBT",
+        "source_dialer": "vicidial_blue", "campaign_id": "DEBT", "list_id": "42",
+        "calibration_selection_method": "source_dialer_plus_campaign",
+        "calibration_routing_error": None, "overall_status": "PASS", "score": 100,
+    })
+    row = conn.execute(
+        "SELECT source_dialer,campaign_id,list_id,selected_calibration,"
+        "calibration_selection_method,calibration_routing_error "
+        "FROM CallEvaluations WHERE call_uuid='route-call'"
+    ).fetchone()
+    conn.close()
+    assert tuple(row) == (
+        "vicidial_blue", "DEBT", "42", "DEBT",
+        "source_dialer_plus_campaign", None,
+    )
 import pandas as pd
 
 

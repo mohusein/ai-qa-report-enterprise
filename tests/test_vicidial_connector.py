@@ -249,14 +249,18 @@ def test_html_response_is_rejected_as_non_audio(tmp_path):
         VicidialRecordingConnector._validate_audio(path)
 
 
-@pytest.mark.parametrize("color, expected", [
-    ("red", "VA"), ("green", "MAGNOLIA"), ("blue", "DEBT"),
-])
-def test_each_dialer_supplies_its_grading_calibration(monkeypatch, color, expected):
+@pytest.mark.parametrize("color", ["red", "green", "blue"])
+def test_client_resolution_does_not_inject_a_calibration(monkeypatch, color):
     monkeypatch.setattr(connector_module.config, "VICIDIAL_CLIENT_MAPPING_JSON", "{}")
     resolved = connector_module.resolve_source_metadata({}, source_route(color))
-    assert resolved["database_program"] == expected
-    assert resolved["calibration_hint"] == expected
+    assert "database_program" not in resolved
+    assert "calibration_hint" not in resolved
+
+
+@pytest.mark.parametrize("color", ["red", "green", "blue"])
+def test_connector_uses_stable_source_dialer_identifier(color):
+    connector = VicidialRecordingConnector(color, source_route(color))
+    assert connector.source_name == f"vicidial_{color}"
 
 
 def test_client_mapping_keeps_dialer_grading_calibration(monkeypatch):
@@ -268,4 +272,4 @@ def test_client_mapping_keeps_dialer_grading_calibration(monkeypatch):
         {"campaign_id": "CAMPAIGN"}, source_route("green")
     )
     assert resolved["client_name"] == "Example Client"
-    assert resolved["database_program"] == "MAGNOLIA"
+    assert "database_program" not in resolved

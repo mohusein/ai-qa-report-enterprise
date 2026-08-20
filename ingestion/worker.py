@@ -322,6 +322,17 @@ def process_downloaded_batch(
                 else:
                     analysis = evaluate_routed_call(engine, transcript, metadata)
 
+                print(
+                    "Calibration route "
+                    f"source_dialer={analysis.get('source_dialer') or 'missing'} "
+                    f"campaign_id={analysis.get('campaign_id') or 'missing'} "
+                    f"list_id={analysis.get('list_id') or 'missing'} "
+                    f"selected_calibration={analysis.get('selected_calibration') or 'UNKNOWN'} "
+                    f"method={analysis.get('calibration_selection_method') or 'unmapped'} "
+                    f"reason={analysis.get('calibration_selection_reason') or analysis.get('calibration_routing_error') or 'none'}",
+                    flush=True,
+                )
+
                 if analysis.get("agent_name"):
                     metadata["agent_name"] = (
                         analysis["agent_name"]

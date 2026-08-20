@@ -16,7 +16,12 @@ export type Call = {
   qa_outcome?: string;
   non_gradable_reason?: string;
   vicidial_system?: string;
+  source_dialer?: string;
   campaign_id?: string;
+  list_id?: string;
+  selected_calibration?: string;
+  calibration_selection_method?: string;
+  calibration_routing_error?: string;
   user_group?: string;
   transfer_status?: string;
   uniqueid?: string;

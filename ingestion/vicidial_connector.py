@@ -105,10 +105,7 @@ def build_ftp_path(route: dict, call_date: datetime, filename: str) -> str:
 
 def resolve_source_metadata(metadata: dict, route: dict) -> dict:
     """Resolve client/program through administrator-owned DB metadata mappings."""
-    fallback = route.get("fallback_calibration")
     resolved = {
-        "calibration_hint": fallback,
-        "database_program": fallback,
         "client_resolution_method": "configured_dialer_fallback",
     }
     try:
@@ -571,6 +568,7 @@ class VicidialRecordingConnector:
                     if use_ftp and self.route else remote.location
                 )
                 metadata = {
+                    "source_dialer": self.source_name,
                     "source_call_id": remote.vicidial_id or remote.recording_id,
                     "record_id": remote.recording_id,
                     "agent_username": remote.agent_username,
