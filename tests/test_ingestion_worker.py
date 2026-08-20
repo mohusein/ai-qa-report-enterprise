@@ -18,7 +18,7 @@ def test_two_agent_result_has_no_score_and_is_not_applicable():
     assert result["qa_outcome"] == "NOT_GRADABLE"
     assert result["non_gradable_reason"] == "TWO_AGENT_CONVERSATION"
     assert result["grading_track"] == "not_applicable_two_agent"
-    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["overall_status"] == "NON_GRADABLE"
     assert result["pass_rate_credit"] is None
 
 

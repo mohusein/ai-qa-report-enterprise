@@ -34,6 +34,7 @@ from config import (
 )
 from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
+from final_result import determine_final_result, pass_rate_credit
 from security import (
     create_session_token, dashboard_credentials, mask_phone,
     verify_password, verify_session_token,
@@ -175,13 +176,31 @@ def _metadata_value(metadata: dict, *keys: str) -> str | None:
     return None
 
 
+def _canonicalize_result(row: dict) -> dict:
+    grading = {}
+    raw = row.get("grading_json")
+    if raw:
+        try:
+            grading = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError, json.JSONDecodeError):
+            grading = {}
+    final = determine_final_result(
+        row.get("qa_score"), row.get("grading_status") or row.get("overall_status"),
+        critical_fail=bool((grading or {}).get("critical_failures")),
+    )
+    row["overall_status"] = final
+    row["grading_status"] = final
+    row["pass_rate_credit"] = pass_rate_credit(final)
+    return row
+
+
 def _dashboard_rows():
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
            e.source_dialer, e.campaign_id AS routed_campaign_id,
            e.selected_calibration, e.calibration_selection_method,
-           e.call_timestamp, r.metadata_json
+           e.call_timestamp, e.grading_status, e.grading_json, r.metadata_json
            FROM CallEvaluations e
            LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
            WHERE r.ingestion_id IS NULL OR r.ingestion_id=(
@@ -206,6 +225,8 @@ def _dashboard_rows():
             "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
             "calibration": row.get("calibration_program") or "Unmapped",
         })
+        _canonicalize_result(row)
+        row.pop("grading_json", None)
         normalized.append(row)
     return normalized
 
@@ -230,7 +251,7 @@ def _dialer_calibration_summary(rows):
             "program": program,
             "evaluated": len(matching),
             "passed": sum(row.get("overall_status") == "PASS" for row in matching),
-            "partial": sum(row.get("overall_status") == "PARTIAL_PASS" for row in matching),
+            "partial": 0,
             "failed": sum(row.get("overall_status") == "FAIL" for row in matching),
             "needs_review": sum(
                 row.get("overall_status") == "REVIEW_REQUIRED"
@@ -395,7 +416,7 @@ def dashboard(
         (not q or q.casefold() in " ".join(str(row.get(k) or "") for k in ("agent", "client", "campaign", "dialer")).casefold()),
     ))]
     total = len(rows)
-    passing = sum(row.get("overall_status") in {"PASS", "PARTIAL_PASS"} for row in rows)
+    passing = sum(row.get("overall_status") == "PASS" for row in rows)
     fail = sum(row.get("overall_status") == "FAIL" for row in rows)
     review = sum(row.get("overall_status") == "REVIEW_REQUIRED" or row.get("review_status") == "needs_review" for row in rows)
     hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in rows)
@@ -644,7 +665,7 @@ def calls(
            e.selected_calibration, e.calibration_selection_method,
            e.calibration_routing_error, e.recording_id, e.disposition,
            e.transcript_status, e.transcript_length, e.grading_status,
-           e.review_reason, e.processing_error, r.metadata_json""" + base + clause +
+           e.review_reason, e.processing_error, e.grading_json, r.metadata_json""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -663,15 +684,22 @@ def calls(
         row["campaign_id"] = row.get("routed_campaign_id") or metadata.get("campaign_id")
         row.pop("routed_campaign_id", None)
         row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
+        _canonicalize_result(row)
+        row.pop("grading_json", None)
     total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
     return {"items": rows, "limit": limit, "offset": offset, "total": total}
 
 
 def _export_rows():
-    return fetch_rows("""SELECT e.evaluation_id, e.call_uuid AS lead_id, e.agent_name,
+    rows = fetch_rows("""SELECT e.evaluation_id, e.call_uuid AS lead_id, e.agent_name,
         e.lead_phone, e.call_date, COALESCE(e.calibration_program,e.detected_loan_type) AS program,
         e.qa_score, e.overall_status, e.review_status, e.reviewed_by, e.reviewed_at,
-        e.qa_summary FROM CallEvaluations e ORDER BY e.call_timestamp DESC""")
+        e.grading_status, e.grading_json, e.qa_summary
+        FROM CallEvaluations e ORDER BY e.call_timestamp DESC""")
+    for row in rows:
+        _canonicalize_result(row)
+        row.pop("grading_json", None)
+    return rows
 
 
 @app.get("/api/v1/exports/calls.csv", dependencies=[Depends(require_api_key)])
@@ -717,6 +745,7 @@ def evaluation(evaluation_id: int):
     if not rows:
         raise HTTPException(status_code=404, detail="Evaluation not found")
     result = rows[0]
+    _canonicalize_result(result)
     if result.get("grading_json"):
         try:
             visible_grading = json.loads(result["grading_json"])

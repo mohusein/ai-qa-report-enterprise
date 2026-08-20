@@ -28,6 +28,7 @@ from ingestion.call_grouping import (
 )
 from program_calibration import grade_program_call, grading_failure_result
 from ingestion.graded_backup import backup_pending_recordings
+from final_result import NON_GRADABLE
 
 
 def two_agent_not_applicable_result(metadata: dict) -> dict:
@@ -35,7 +36,7 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
     return {
         "program": "UNKNOWN",
         "call_type": "HANGUP_DURING_TRANSFER",
-        "overall_status": "NOT_APPLICABLE",
+        "overall_status": NON_GRADABLE,
         "pass_rate_credit": None,
         "confidence": 0.99,
         "critical_failures": [],
@@ -54,6 +55,7 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
         "rubric_version": "not-applicable-two-agent-v1",
         "model_name": None,
         "review_required": False,
+        "grading_status": NON_GRADABLE,
         "qa_outcome": "NOT_GRADABLE",
         "non_gradable_reason": "TWO_AGENT_CONVERSATION",
     }

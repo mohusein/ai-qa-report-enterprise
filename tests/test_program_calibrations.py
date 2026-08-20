@@ -72,7 +72,7 @@ def test_coaching_issue_is_partial_pass_and_gets_pass_credit(monkeypatch, progra
     coaching = next(x for x in profile.criteria if x.severity == "coaching")
     install_response(monkeypatch, response_for(profile, partial=coaching.criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
-    assert result["overall_status"] == "PARTIAL_PASS"
+    assert result["overall_status"] == "PASS"
     assert result["pass_rate_credit"] is True
     assert result["coaching_issues"][0]["criterion_id"] == coaching.criterion_id
     assert 0 < result["score"] < 100
@@ -112,7 +112,7 @@ def test_non_gradeable_call_types_do_not_invoke_model(monkeypatch, text, call_ty
     monkeypatch.setattr(calibration, "get_openai_client", lambda: pytest.fail("model called"))
     result = calibration.grade_program_call(text, metadata("DEBT"))
     assert result["call_type"] == call_type
-    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["overall_status"] == "NON_GRADABLE"
     assert result["score"] is None
 
 
@@ -135,7 +135,7 @@ def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch)
         "Please call me back later about the debt relief program.", metadata("DEBT")
     )
     assert result["call_type"] == "CALLBACK_REQUEST"
-    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["overall_status"] == "NON_GRADABLE"
     assert result["score"] is None
 
 
@@ -213,7 +213,7 @@ def test_structured_status_and_version_are_persisted(tmp_path, monkeypatch):
         "FROM CallEvaluations WHERE call_uuid='call-cal'"
     ).fetchone()
     conn.close()
-    assert tuple(row) == ("DEBT", "PARTIAL_PASS", 1, "DEBT-v1")
+    assert tuple(row) == ("DEBT", "PASS", 1, "DEBT-v1")
 
 
 def test_malformed_grading_response_raises_instead_of_silent_review(monkeypatch):

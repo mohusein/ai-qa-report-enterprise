@@ -1,4 +1,5 @@
 import db
+from final_result import FAIL, PASS
 
 
 def test_rubric_score_uses_only_applicable_criteria():
@@ -102,3 +103,21 @@ def test_review_override_creates_audit_record(tmp_path, monkeypatch):
     conn.close()
     assert tuple(row) == (72, "overridden")
     assert audit_count == 1
+def test_database_persists_shared_final_result_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "final-result.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "score-50", {}, "transcript", {
+        "score": 50, "overall_status": "PASS", "critical_failures": [],
+    })
+    db.save_evaluation(conn, "partial-low", {}, "transcript", {
+        "score": 10, "overall_status": "PARTIAL", "critical_failures": [],
+    })
+    rows = conn.execute(
+        "SELECT call_uuid,overall_status FROM CallEvaluations "
+        "WHERE call_uuid IN ('score-50','partial-low') ORDER BY call_uuid"
+    ).fetchall()
+    conn.close()
+    assert {row["call_uuid"]: row["overall_status"] for row in rows} == {
+        "partial-low": PASS, "score-50": FAIL,
+    }

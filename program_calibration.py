@@ -14,10 +14,9 @@ from engine import (
 from calibration_routing import select_calibration
 from call_end_detection import detect_call_end
 from rubric import evidence_is_verifiable
+from final_result import determine_final_result, pass_rate_credit
 
-STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
-PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
-                    "NOT_APPLICABLE": None, "REVIEW_REQUIRED": None}
+STATUSES = {"PASS", "FAIL", "HANGUP", "NON_GRADABLE", "REVIEW_REQUIRED"}
 UNCERTAIN = re.compile(r"\b(?:maybe|not sure|around|i think|should be|i hope|whatever you say)\b", re.I)
 CLARIFIED = re.compile(r"\b(?:to the best of your knowledge|safe to (?:say|mark)|so (?:that is|it's)|correct\??|is that right)\b", re.I)
 
@@ -59,16 +58,17 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
 
 def _terminal_result(program: str, call_type: str, status: str, reason: str,
                      confidence: float = 1.0) -> dict:
+    final_status = determine_final_result(None, status)
     return {
-        "program": program, "call_type": call_type, "overall_status": status,
-        "pass_rate_credit": PASS_RATE_CREDIT[status], "confidence": confidence,
+        "program": program, "call_type": call_type, "overall_status": final_status,
+        "pass_rate_credit": pass_rate_credit(final_status), "confidence": confidence,
         "critical_failures": [], "passed_requirements": [], "coaching_issues": [],
         "not_applicable_requirements": [], "review_flags": [reason] if reason else [],
         "summary": reason, "criteria": [], "score": None,
-        "category": "Not Applicable" if status == "NOT_APPLICABLE" else "Needs Review",
-        "review_required": status == "REVIEW_REQUIRED", "areas_of_improvement": "",
-        "grading_status": "NON_GRADABLE" if status == "NOT_APPLICABLE" else status,
-        "review_reason": reason if status == "REVIEW_REQUIRED" else None,
+        "category": "Not Applicable" if final_status in {"HANGUP", "NON_GRADABLE"} else "Needs Review",
+        "review_required": final_status == "REVIEW_REQUIRED", "areas_of_improvement": "",
+        "grading_status": final_status,
+        "review_reason": reason if final_status == "REVIEW_REQUIRED" else None,
         "processing_error": None,
         "rubric_version": None, "model_name": None, "grading_track": "program_calibration",
         "loan_type": program.title() if program != "UNKNOWN" else "Unknown",
@@ -124,7 +124,8 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         result.update(selection)
         return result
     if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST"}:
-        result = _terminal_result(program, call_type, "NOT_APPLICABLE",
+        terminal_status = "HANGUP" if call_type == "CUSTOMER_HANGUP" else "NON_GRADABLE"
+        result = _terminal_result(program, call_type, terminal_status,
                                   f"{call_type.replace('_', ' ').title()} is not a complete agent-controlled call.", confidence)
         result.update(selection)
         return result
@@ -181,20 +182,13 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         elif status == "pass": passed.append(entry)
         elif status == "not_applicable": na.append(entry)
         elif status == "review_required": reviews.append(entry)
-    if reviews:
-        overall = "REVIEW_REQUIRED"
-    elif critical_failures:
-        overall = "FAIL"
-    elif coaching:
-        overall = "PARTIAL_PASS"
-    else:
-        overall = "PASS"
+    provisional_status = "review_required" if reviews else "partial" if coaching else None
     uncertain_unresolved = bool(UNCERTAIN.search(transcript or "") and not CLARIFIED.search(transcript or ""))
     if uncertain_unresolved:
         reviews.append({"criterion_id": "GLOBAL_UNCERTAIN_ANSWER", "description": "Unresolved uncertain answer",
                         "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
                         "program_rule": "Uncertain qualification answers must be clarified before proceeding."})
-        if overall == "PASS": overall = "REVIEW_REQUIRED"
+        provisional_status = "review_required"
     # Report a transparent rubric-completion percentage alongside the categorical
     # result. Every applicable criterion has equal weight: pass=1, partial=.5,
     # fail/review=0. Not-applicable branches do not dilute the score.
@@ -204,6 +198,9 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         for item in applicable
     )
     score = round(earned / len(applicable) * 100) if applicable else None
+    overall = determine_final_result(
+        score, provisional_status, critical_fail=bool(critical_failures),
+    )
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     review_reason = "; ".join(
         str(item.get("rationale") or item.get("description") or item)
@@ -211,7 +208,7 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
     ) or None
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
-        "pass_rate_credit": PASS_RATE_CREDIT[overall], "confidence": confidence,
+        "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
         "critical_failures": critical_failures, "passed_requirements": passed,
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,
