@@ -6,8 +6,8 @@ import os
 import stat
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
+from pathlib import PurePosixPath
 
 from config import (
     INGEST_DIR, SFTP_HOST, SFTP_KNOWN_HOSTS_FILE, SFTP_LOOKBACK_DAYS,
@@ -58,6 +58,9 @@ class SFTPRecordingConnector:
         self.source_name = self.server["name"] or dialer
         self.ssh = None
         self.sftp = None
+
+        self.root = self.server["root"]
+        self.program = self.server["program"]
 
     def connect(self):
         if not all(
@@ -115,32 +118,95 @@ class SFTPRecordingConnector:
     def __exit__(self, exc_type, exc, traceback):
         self.close()
 
-    def date_directories(self, now: datetime | None = None) -> list[str]:
-        now = now or datetime.now(ZoneInfo(SFTP_SOURCE_TIMEZONE))
-        if now.tzinfo is not None:
-            now = now.astimezone(ZoneInfo(SFTP_SOURCE_TIMEZONE))
-        return [
-            str(PurePosixPath(SFTP_ROOT) / (now - timedelta(days=offset)).strftime("%Y-%m-%d"))
-            for offset in range(SFTP_LOOKBACK_DAYS)
-        ]
+    def date_directories(
+            self,
+            now: datetime | None = None,
+    ) -> list[str]:
+        if self.sftp is None:
+            raise RuntimeError("SFTP connection is not open.")
+
+        current = now or datetime.now(timezone.utc)
+        cutoff = current.date() - timedelta(days=SFTP_LOOKBACK_DAYS)
+
+        directories: list[str] = []
+
+        try:
+            entries = self.sftp.listdir_attr(self.root)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Unable to read recording root for {self.dialer}: {self.root}"
+            ) from exc
+
+        for entry in entries:
+            if not stat.S_ISDIR(entry.st_mode):
+                continue
+
+            try:
+                folder_date = datetime.strptime(
+                    entry.filename,
+                    "%Y-%m-%d",
+                ).date()
+            except ValueError:
+                continue
+
+            if folder_date >= cutoff:
+                directories.append(
+                    str(PurePosixPath(self.root) / entry.filename)
+                )
+
+        return sorted(directories)
 
     def discover(self, now: datetime | None = None) -> list[RemoteRecording]:
         if self.sftp is None:
             raise RuntimeError("SFTP connection is not open.")
-        found = []
-        for directory in self.date_directories(now):
+
+        found: list[RemoteRecording] = []
+
+        # Newest date folders first.
+        directories = sorted(
+            self.date_directories(now),
+            reverse=True,
+        )
+
+        # We do not need to inventory the entire SFTP server on every sync.
+        # only get a maximum of 200 recordings
+        discovery_limit = max(SFTP_MAX_DOWNLOADS_PER_RUN * 2, 200)
+
+        for directory in directories:
             try:
                 entries = self.sftp.listdir_attr(directory)
             except OSError:
                 continue
+
+            # Newest recordings first.
+            entries = sorted(
+                entries,
+                key=lambda entry: int(entry.st_mtime),
+                reverse=True,
+            )
+
             for entry in entries:
-                if stat.S_ISREG(entry.st_mode) and entry.filename.lower().endswith(".mp3"):
-                    found.append(RemoteRecording(
-                        path=str(PurePosixPath(directory) / entry.filename),
+                if not stat.S_ISREG(entry.st_mode):
+                    continue
+
+                if not entry.filename.lower().endswith(".mp3"):
+                    continue
+
+                found.append(
+                    RemoteRecording(
+                        path=str(
+                            PurePosixPath(directory) / entry.filename
+                        ),
                         filename=entry.filename,
                         size=int(entry.st_size),
                         modified_at=int(entry.st_mtime),
-                    ))
+                    )
+                )
+
+                # Stop scanning the server once we have enough work.
+                if len(found) >= discovery_limit:
+                    return found
+
         return found
 
     def sync_once(self, now: datetime | None = None) -> dict:
@@ -158,7 +224,19 @@ class SFTPRecordingConnector:
                     source_call_id=parsed.get("source_call_id"),
                     record_id=parsed.get("record_id"),
                 )
-                metadata = {**parsed, **api_metadata}
+
+                metadata = {
+                    **parsed,
+                    **api_metadata,
+
+                    "vicidial_system": self.dialer,
+                    "dialer_source": self.dialer,
+                    "dialer": self.dialer,
+
+                    "program": self.program,
+                    "calibration_program": self.program,
+                }
+
                 row = observe_remote_recording(
                     conn, source=self.source_name, remote_path=remote.path,
                     filename=remote.filename, remote_size=remote.size,

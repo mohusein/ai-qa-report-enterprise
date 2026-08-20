@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from engine import QAEngine
@@ -27,7 +28,19 @@ from ingestion.call_grouping import (
     finish_group, recover_stale_grading, store_segment_transcript,
 )
 from program_calibration import grade_program_call
+from DialerCalibrator import get_calibrator
 from ingestion.graded_backup import backup_pending_recordings
+
+
+ENABLE_PHASE_ONE_IDR = os.getenv(
+    "ENABLE_PHASE_ONE_IDR",
+    "false",
+).strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 
 def two_agent_not_applicable_result(metadata: dict) -> dict:
@@ -59,16 +72,99 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
     }
 
 
-def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
-    """Route every call through the active VA, Debt, or Magnolia profiles."""
+def is_existing_idr_result(analysis: dict) -> bool:
+    """
+    Return True when the legacy engine result represents an IDR evaluation.
+    """
+
+    if not isinstance(analysis, dict):
+        return False
+
+    values = {
+        str(analysis.get("program") or "").upper(),
+        str(analysis.get("category") or "").upper(),
+        str(analysis.get("loan_type") or "").upper(),
+        str(analysis.get("detected_loan_type") or "").upper(),
+    }
+
+    grading_track = str(
+        analysis.get("grading_track") or ""
+    ).lower()
+
+    return (
+        "IDR" in values
+        or "IDRDEBT" in values
+        or grading_track.startswith("idr")
+    )
+
+
+
+def evaluate_routed_call(
+    engine: QAEngine,
+    transcript: str,
+    metadata: dict,
+) -> dict:
+    """
+    Route calls to the calibration assigned to their VICIdial server.
+
+    Red Vici   -> VA
+    Blue Vici  -> DEBT
+    Green Vici -> VA
+
+    Calls without one of those dialer identities retain the existing
+    grading/classification fallback.
+    """
+
     if not metadata.get("agent_name"):
         identity = engine.extract_agent_name(transcript, metadata)
+
         if identity.get("agent_name"):
             metadata["agent_name"] = identity["agent_name"]
             metadata["agent_name_confidence"] = identity.get("confidence")
             metadata["agent_name_evidence"] = identity.get("evidence")
-    return grade_program_call(transcript, metadata)
 
+    dialer = (
+        metadata.get("vicidial_system")
+        or metadata.get("dialer_source")
+        or metadata.get("dialer")
+    )
+
+    if dialer:
+        try:
+            calibrator = get_calibrator(str(dialer))
+            return calibrator.grade(transcript, metadata)
+        except ValueError:
+            # Preserve existing behavior for sources that do not have
+            # an explicit dialer calibration.
+            pass
+
+    routed = classify_non_idr(transcript, metadata)
+
+    reliable_non_idr = (
+        routed.get("classification_method") == "reliable_metadata"
+        and routed.get("primary_program") in {"VA", "DEBT", "MAGNOLIA"}
+    )
+
+    if reliable_non_idr:
+        return grade_program_call(transcript, metadata)
+
+    analysis = engine.evaluate_call(transcript, metadata)
+
+    if not ENABLE_PHASE_ONE_IDR and is_existing_idr_result(analysis):
+        analysis["review_required"] = True
+        analysis["overall_status"] = "REVIEW_REQUIRED"
+        analysis["review_reason"] = (
+            "IDR grading is disabled during Phase One"
+        )
+        analysis["grading_track"] = "phase_one_idr_disabled"
+        analysis["qa_score"] = None
+        return analysis
+
+    return (
+        analysis
+        if is_existing_idr_result(analysis)
+        else grade_program_call(transcript, metadata)
+    )
 
 # Uses concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
