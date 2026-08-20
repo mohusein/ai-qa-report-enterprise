@@ -3,6 +3,11 @@ import json
 import api.main as api
 
 
+def test_api_uses_shared_final_result_rule():
+    row = {"qa_score": 50, "overall_status": "PASS", "grading_json": "{}"}
+    assert api._canonicalize_result(row)["overall_status"] == "FAIL"
+
+
 def test_evaluation_filters_legacy_empathy_without_crashing(monkeypatch):
     grading = {"criteria": [
         {"key": "empathy", "status": "pass"},
@@ -42,6 +47,7 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
                 "transcript_status": "completed",
                 "transcript_length": 4567,
                 "grading_status": "PASS",
+                "qa_score": 100,
                 "review_reason": None,
                 "processing_error": None,
             }]

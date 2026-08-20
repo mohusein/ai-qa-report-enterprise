@@ -335,9 +335,34 @@ def init_db():
             "ON CallEvaluations(conversion_status)"
         )
         _backfill_rubric_scores(conn)
+        _backfill_final_results(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _backfill_final_results(conn) -> None:
+    """Normalize legacy results through the same rule used for new writes."""
+    from final_result import determine_final_result, pass_rate_credit
+    rows = conn.execute(
+        "SELECT evaluation_id,qa_score,overall_status,grading_status,grading_json "
+        "FROM CallEvaluations"
+    ).fetchall()
+    for row in rows:
+        try:
+            grading = json.loads(row["grading_json"] or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            grading = {}
+        final = determine_final_result(
+            row["qa_score"], row["grading_status"] or row["overall_status"],
+            critical_fail=bool(grading.get("critical_failures")),
+        )
+        conn.execute(
+            "UPDATE CallEvaluations SET overall_status=?,grading_status=?,pass_rate_credit=? "
+            "WHERE evaluation_id=?",
+            (final, final, None if pass_rate_credit(final) is None else int(pass_rate_credit(final)),
+             row["evaluation_id"]),
+        )
 
 
 def _migrate_sqlite(conn):
@@ -700,6 +725,15 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
 
 
 def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
+    from final_result import determine_final_result, pass_rate_credit
+    final_status = determine_final_result(
+        analysis.get("score"), analysis.get("grading_status") or analysis.get("overall_status"),
+        critical_fail=bool(analysis.get("critical_failures")),
+    )
+    analysis["overall_status"] = final_status
+    analysis["grading_status"] = final_status
+    analysis["pass_rate_credit"] = pass_rate_credit(final_status)
+    analysis["review_required"] = final_status == "REVIEW_REQUIRED"
     agent_name = metadata.get("agent_name") or analysis.get("agent_name")
     # Retained only for schema compatibility; empathy is no longer graded.
     empathy_score = None
