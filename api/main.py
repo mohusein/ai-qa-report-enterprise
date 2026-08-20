@@ -184,8 +184,14 @@ def _canonicalize_result(row: dict) -> dict:
             grading = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError, json.JSONDecodeError):
             grading = {}
+    unresolved_error = bool(
+        row.get("processing_error") or row.get("calibration_routing_error")
+        or row.get("review_reason")
+        or row.get("transcript_status") not in (None, "", "completed")
+    )
     final = determine_final_result(
-        row.get("qa_score"), row.get("grading_status") or row.get("overall_status"),
+        None if unresolved_error else row.get("qa_score"),
+        row.get("grading_status") or row.get("overall_status"),
         critical_fail=bool((grading or {}).get("critical_failures")),
     )
     row["overall_status"] = final
@@ -200,7 +206,9 @@ def _dashboard_rows():
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
            e.source_dialer, e.campaign_id AS routed_campaign_id,
            e.selected_calibration, e.calibration_selection_method,
-           e.call_timestamp, e.grading_status, e.grading_json, r.metadata_json
+           e.call_timestamp, e.grading_status, e.grading_json,
+           e.processing_error, e.calibration_routing_error, e.review_reason,
+           e.transcript_status, r.metadata_json
            FROM CallEvaluations e
            LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
            WHERE r.ingestion_id IS NULL OR r.ingestion_id=(
@@ -694,7 +702,8 @@ def _export_rows():
     rows = fetch_rows("""SELECT e.evaluation_id, e.call_uuid AS lead_id, e.agent_name,
         e.lead_phone, e.call_date, COALESCE(e.calibration_program,e.detected_loan_type) AS program,
         e.qa_score, e.overall_status, e.review_status, e.reviewed_by, e.reviewed_at,
-        e.grading_status, e.grading_json, e.qa_summary
+        e.grading_status, e.grading_json, e.processing_error,
+        e.calibration_routing_error, e.review_reason, e.transcript_status, e.qa_summary
         FROM CallEvaluations e ORDER BY e.call_timestamp DESC""")
     for row in rows:
         _canonicalize_result(row)
