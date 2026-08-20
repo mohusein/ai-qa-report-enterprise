@@ -67,6 +67,9 @@ def _terminal_result(program: str, call_type: str, status: str, reason: str,
         "summary": reason, "criteria": [], "score": None,
         "category": "Not Applicable" if status == "NOT_APPLICABLE" else "Needs Review",
         "review_required": status == "REVIEW_REQUIRED", "areas_of_improvement": "",
+        "grading_status": "NON_GRADABLE" if status == "NOT_APPLICABLE" else status,
+        "review_reason": reason if status == "REVIEW_REQUIRED" else None,
+        "processing_error": None,
         "rubric_version": None, "model_name": None, "grading_track": "program_calibration",
         "loan_type": program.title() if program != "UNKNOWN" else "Unknown",
     }
@@ -142,6 +145,8 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         options["response_format"] = {"type": "json_object"}
     response = get_openai_client().chat.completions.create(**options)
     raw = QAEngine()._parse_llm_json(response.choices[0].message.content)
+    if not isinstance(raw.get("criteria"), list):
+        raise ValueError("Grading response did not contain a criteria array")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:
@@ -159,6 +164,10 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         verified = bool(evidence) and evidence_is_verifiable(evidence, transcript)
         if evidence and not verified:
             status, evidence = "review_required", ""
+            item["rationale"] = (
+                "The grading provider returned evidence that could not be verified "
+                "against the saved transcript. " + str(item.get("rationale") or "")
+            ).strip()
         entry = {**asdict(criterion), "status": status, "evidence": evidence,
                  "timestamp": item.get("timestamp"), "rationale": str(item.get("rationale") or "").strip(),
                  "program_rule": criterion.rule, "evidence_verified": verified}
@@ -192,6 +201,10 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
     )
     score = round(earned / len(applicable) * 100) if applicable else None
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
+    review_reason = "; ".join(
+        str(item.get("rationale") or item.get("description") or item)
+        for item in reviews[:5]
+    ) or None
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
         "pass_rate_credit": PASS_RATE_CREDIT[overall], "confidence": confidence,
@@ -204,5 +217,22 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,
         "grading_track": "program_calibration", "loan_type": program.title(),
+        "grading_status": overall, "review_reason": review_reason,
+        "processing_error": None,
         **selection,
     }
+
+
+def grading_failure_result(transcript: str, metadata: dict, error: Exception) -> dict:
+    """Persist an explicit, auditable grading failure instead of silently dropping it."""
+    selection = select_calibration(metadata or {}, transcript or "")
+    program = selection.get("selected_calibration") or "UNKNOWN"
+    message = f"Grading failed: {type(error).__name__}"
+    result = _terminal_result(program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED", message)
+    result.update(selection)
+    result.update({
+        "processing_error": message,
+        "grading_status": "GRADING_ERROR",
+        "review_reason": message,
+    })
+    return result

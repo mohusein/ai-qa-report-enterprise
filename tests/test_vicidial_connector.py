@@ -203,7 +203,7 @@ def test_transfer_selection_is_xfer_only_and_honors_campaign_exclusions(monkeypa
     assert len(rows) == 1
     assert rows[0].transfer_status == "XFER"
     assert rows[0].list_id == "4"
-    transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(status)" in sql]
+    transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(TRIM(status))" in sql]
     assert transfer_queries
     assert all(params[1:] == ("XFER",) for _, params in transfer_queries)
 

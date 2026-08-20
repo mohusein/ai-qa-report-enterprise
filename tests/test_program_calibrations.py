@@ -214,3 +214,22 @@ def test_structured_status_and_version_are_persisted(tmp_path, monkeypatch):
     ).fetchone()
     conn.close()
     assert tuple(row) == ("DEBT", "PARTIAL_PASS", 1, "DEBT-v1")
+
+
+def test_malformed_grading_response_raises_instead_of_silent_review(monkeypatch):
+    response = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=json.dumps({"summary": "missing criteria"}))
+    )])
+    install_response(monkeypatch, response)
+    with pytest.raises(ValueError, match="criteria array"):
+        calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+
+
+def test_grading_failure_has_explicit_safe_reason():
+    result = calibration.grading_failure_result(
+        COMPLETE_TRANSCRIPT, metadata("DEBT"), ValueError("private provider detail")
+    )
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["grading_status"] == "GRADING_ERROR"
+    assert result["review_reason"] == "Grading failed: ValueError"
+    assert "private provider detail" not in result["processing_error"]

@@ -26,7 +26,7 @@ from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
 )
-from program_calibration import grade_program_call
+from program_calibration import grade_program_call, grading_failure_result
 from ingestion.graded_backup import backup_pending_recordings
 
 
@@ -363,12 +363,22 @@ def process_downloaded_batch(
                 stats["groups_graded"] += 1
 
             except Exception as exc:
-                finish_group(
-                    conn,
-                    group_id,
-                    str(exc)[:1000],
+                error_result = grading_failure_result(
+                    locals().get("transcript", ""), locals().get("metadata", {}), exc,
                 )
-
+                save_evaluation(
+                    conn, group_id, locals().get("metadata", {}),
+                    locals().get("transcript", ""), error_result,
+                )
+                print(json.dumps({
+                    "event": "grading_failed", "call_group_id": group_id,
+                    "source_dialer": error_result.get("source_dialer"),
+                    "campaign_id": error_result.get("campaign_id"),
+                    "selected_calibration": error_result.get("selected_calibration"),
+                    "grading_status": "GRADING_ERROR",
+                    "error_type": type(exc).__name__,
+                }), flush=True)
+                finish_group(conn, group_id)
                 stats["groups_failed"] += 1
 
         backup_stats = backup_pending_recordings(conn, limit=max(1, limit * 3))
