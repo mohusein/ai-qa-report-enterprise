@@ -32,3 +32,7 @@ def test_non_gradable_remains_separate():
 
 def test_critical_failure_overrides_high_score():
     assert determine_final_result(99, critical_fail=True) == "FAIL"
+
+
+def test_stale_review_label_does_not_override_valid_score():
+    assert determine_final_result(51, "review_required") == "PASS"

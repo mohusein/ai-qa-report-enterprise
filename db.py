@@ -345,7 +345,8 @@ def _backfill_final_results(conn) -> None:
     """Normalize legacy results through the same rule used for new writes."""
     from final_result import determine_final_result, pass_rate_credit
     rows = conn.execute(
-        "SELECT evaluation_id,qa_score,overall_status,grading_status,grading_json "
+        "SELECT evaluation_id,qa_score,overall_status,grading_status,grading_json,"
+        "processing_error,calibration_routing_error,review_reason,transcript_status "
         "FROM CallEvaluations"
     ).fetchall()
     for row in rows:
@@ -353,8 +354,13 @@ def _backfill_final_results(conn) -> None:
             grading = json.loads(row["grading_json"] or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             grading = {}
+        unresolved_error = bool(
+            row["processing_error"] or row["calibration_routing_error"] or row["review_reason"]
+            or row["transcript_status"] not in (None, "", "completed")
+        )
         final = determine_final_result(
-            row["qa_score"], row["grading_status"] or row["overall_status"],
+            None if unresolved_error else row["qa_score"],
+            row["grading_status"] or row["overall_status"],
             critical_fail=bool(grading.get("critical_failures")),
         )
         conn.execute(
@@ -726,8 +732,13 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
 
 def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
     from final_result import determine_final_result, pass_rate_credit
+    unresolved_error = bool(
+        analysis.get("processing_error") or analysis.get("calibration_routing_error")
+        or analysis.get("review_reason")
+    )
     final_status = determine_final_result(
-        analysis.get("score"), analysis.get("grading_status") or analysis.get("overall_status"),
+        None if unresolved_error else analysis.get("score"),
+        analysis.get("grading_status") or analysis.get("overall_status"),
         critical_fail=bool(analysis.get("critical_failures")),
     )
     analysis["overall_status"] = final_status

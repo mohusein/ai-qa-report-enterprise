@@ -199,7 +199,8 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
     )
     score = round(earned / len(applicable) * 100) if applicable else None
     overall = determine_final_result(
-        score, provisional_status, critical_fail=bool(critical_failures),
+        None if reviews else score, provisional_status,
+        critical_fail=bool(critical_failures),
     )
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     review_reason = "; ".join(

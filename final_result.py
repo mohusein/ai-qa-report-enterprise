@@ -20,8 +20,6 @@ def determine_final_result(score, status=None, critical_fail: bool = False) -> s
         return HANGUP
     if normalized in {"non_gradable", "not_gradable", "not_applicable"}:
         return NON_GRADABLE
-    if normalized in {"review", "review_required", "grading_error", "technical_failure"}:
-        return REVIEW_REQUIRED
     if critical_fail:
         return FAIL
     if normalized in {"partial", "partial_pass"}:
