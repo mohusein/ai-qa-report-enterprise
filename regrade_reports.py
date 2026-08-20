@@ -7,13 +7,14 @@ import json
 from db import get_connection, init_db, save_evaluation
 from engine import QAEngine
 from ingestion.call_grouping import combined_group_transcript
-from ingestion.worker import two_agent_not_applicable_result
+from ingestion.worker import evaluate_routed_call, two_agent_not_applicable_result
 
 
-def regrade_reports(include_reviewed: bool = False) -> dict[str, int]:
+def regrade_reports(include_reviewed: bool = False, evaluation_id: int | None = None) -> dict[str, int]:
     init_db()
     conn = get_connection()
     review_filter = "" if include_reviewed else "AND review_status IN ('pending', 'needs_review')"
+    evaluation_filter = "AND evaluation_id=?" if evaluation_id is not None else ""
     rows = conn.execute(
         f"""
         SELECT *
@@ -21,8 +22,9 @@ def regrade_reports(include_reviewed: bool = False) -> dict[str, int]:
         WHERE transcription_text IS NOT NULL
           AND transcription_text <> ''
           {review_filter}
+          {evaluation_filter}
         ORDER BY evaluation_id
-        """
+        """, (evaluation_id,) if evaluation_id is not None else ()
     ).fetchall()
     engine = QAEngine()
     stats = {"selected": len(rows), "completed": 0, "failed": 0}
@@ -48,7 +50,7 @@ def regrade_reports(include_reviewed: bool = False) -> dict[str, int]:
                 analysis = (
                     two_agent_not_applicable_result(metadata)
                     if metadata.get("two_agent_conversation") is True
-                    else engine.evaluate_call(transcript, metadata)
+                    else evaluate_routed_call(engine, transcript, metadata)
                 )
                 save_evaluation(
                     conn, row["call_uuid"], metadata,
@@ -79,5 +81,8 @@ def regrade_reports(include_reviewed: bool = False) -> dict[str, int]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="Include approved/reviewed calls")
+    parser.add_argument("--evaluation-id", type=int, help="Regrade only one saved evaluation")
     args = parser.parse_args()
-    print(json.dumps(regrade_reports(include_reviewed=args.all), indent=2))
+    print(json.dumps(regrade_reports(
+        include_reviewed=args.all, evaluation_id=args.evaluation_id,
+    ), indent=2))
