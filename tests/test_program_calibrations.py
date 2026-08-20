@@ -61,7 +61,12 @@ def test_every_critical_rule_causes_fail(monkeypatch, program, criterion_id):
     assert 0 <= result["score"] < 100
 
 
-@pytest.mark.parametrize("program", PROFILES)
+@pytest.mark.parametrize(
+    "program", [
+        program for program, profile in PROFILES.items()
+        if any(criterion.severity == "coaching" for criterion in profile.criteria)
+    ],
+)
 def test_coaching_issue_is_partial_pass_and_gets_pass_credit(monkeypatch, program):
     profile = PROFILES[program]
     coaching = next(x for x in profile.criteria if x.severity == "coaching")
@@ -135,8 +140,10 @@ def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch)
 
 
 @pytest.mark.parametrize("program,criterion_id", [
-    ("DEBT", "DEBT_TRANSFER_CONSENT"),
-    ("VA", "VA_TRANSFER_CONSENT"),
+    (program, criterion.criterion_id)
+    for program, profile in PROFILES.items()
+    for criterion in profile.criteria
+    if criterion.criterion_id.endswith("TRANSFER_CONSENT")
 ])
 def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program, criterion_id):
     response = response_for(PROFILES[program])

@@ -435,6 +435,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "transfer_evidence": final_segment_metadata.get("transfer_evidence"),
     }
     for key in (
+        "source_dialer", "vicidial_system", "dialer_source", "source_color",
         "database_program", "program", "campaign", "campaign_id", "list_id",
         "script_name", "recording_source", "filename_loan_hint", "loan_hint_reliable",
     ):

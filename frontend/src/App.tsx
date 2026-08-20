@@ -27,10 +27,15 @@ type Filters = {
 
 // only print the valid dialers
 const VALID_DIALERS = [
-  "Red Vici (VA) ",
-  "Blue Vici (Debt)",
-  "Green Vici (Mortgage)",
+  "vicidial_red",
+  "vicidial_green",
+  "vicidial_blue",
 ] as const;
+const DIALER_LABELS: Record<string, string> = {
+  vicidial_red: "Red Vici (VA)",
+  vicidial_green: "Green Vici (Mortgage)",
+  vicidial_blue: "Blue Vici (Debt)",
+};
 
 const emptyFilters: Filters = {
   dialer: "all",
@@ -203,7 +208,7 @@ function Filters({
         <option value="all">All</option>
         {values.map((value) => (
           <option key={value} value={value}>
-            {value
+            {DIALER_LABELS[value] || value
                 .replaceAll("_", " ")
                 .replace(/\b\w/g, (c) => c.toUpperCase())}
           </option>
@@ -575,6 +580,14 @@ function Drawer({
                 detail={item.rubric_version || "Version unavailable"}
               />
             </div>
+            <section className="panel metadata-panel">
+              <p className="eyebrow">CALIBRATION ROUTING</p>
+              <div><span>Source dialer</span><b>{item.source_dialer || item.vicidial_system || "Unknown"}</b></div>
+              <div><span>Campaign / list</span><b>{item.campaign_id || "—"} / {item.list_id || "—"}</b></div>
+              <div><span>Selected calibration</span><b>{item.selected_calibration || item.calibration_program || "Unknown"}</b></div>
+              <div><span>Selection method</span><b>{(item.calibration_selection_method || "Unmapped").replaceAll("_", " ")}</b></div>
+              {item.calibration_routing_error && <div><span>Routing error</span><b>{item.calibration_routing_error}</b></div>}
+            </section>
             {(item.client_names?.length || 0) > 0 && (
               <section className="panel">
                 <h3>Associated clients</h3>

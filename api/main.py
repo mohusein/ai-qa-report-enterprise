@@ -179,6 +179,8 @@ def _dashboard_rows():
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
+           e.source_dialer, e.campaign_id AS routed_campaign_id,
+           e.selected_calibration, e.calibration_selection_method,
            e.call_timestamp, r.metadata_json
            FROM CallEvaluations e
            LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
@@ -197,8 +199,8 @@ def _dashboard_rows():
         row.update({
             "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
             "client_names": metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else [],
-            "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "unknown dialer",
-            "campaign": _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
+            "dialer": row.get("source_dialer") or _metadata_value(metadata, "source_dialer", "dialer", "vicidial_system", "source") or "unknown dialer",
+            "campaign": row.get("routed_campaign_id") or _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
             "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
             "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
@@ -209,9 +211,9 @@ def _dashboard_rows():
 
 
 DIALER_CALIBRATIONS = (
-    ("Red Vici", "VA"),
-    ("Green Vici", "MAGNOLIA"),
-    ("Blue Vici", "DEBT"),
+    ("vicidial_red", "VA"),
+    ("vicidial_green", "MAGNOLIA"),
+    ("vicidial_blue", "DEBT"),
 )
 
 
@@ -268,11 +270,7 @@ def dashboard_filter_options(
         grouped.setdefault(row["team"], set()).add(row["agent"])
 
     # Canonical dialer names used by the dashboard.
-    dialers = [
-        "Red Vici",
-        "Blue Vici",
-        "Green Vici",
-    ]
+    dialers = [dialer for dialer, _ in DIALER_CALIBRATIONS]
 
     return {
         "dialers": dialers,
@@ -641,7 +639,10 @@ def calls(
         """SELECT DISTINCT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
            e.category, e.calibration_program, e.overall_status, e.pass_rate_credit,
-           e.qa_score, e.review_status, e.call_timestamp, r.metadata_json""" + base + clause +
+           e.qa_score, e.review_status, e.call_timestamp, e.source_dialer,
+           e.campaign_id AS routed_campaign_id, e.list_id,
+           e.selected_calibration, e.calibration_selection_method,
+           e.calibration_routing_error, r.metadata_json""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -656,6 +657,9 @@ def calls(
                     "client_names", "partners", "primary_client_name",
                     "boberdoo_response_status", "program_code", "payout_code"):
             row[key] = metadata.get(key)
+        row["source_dialer"] = row.get("source_dialer") or metadata.get("source_dialer") or metadata.get("vicidial_system")
+        row["campaign_id"] = row.get("routed_campaign_id") or metadata.get("campaign_id")
+        row.pop("routed_campaign_id", None)
         row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
     total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
     return {"items": rows, "limit": limit, "offset": offset, "total": total}
@@ -698,7 +702,9 @@ def evaluation(evaluation_id: int):
            e.qa_score,
            e.qa_feedback, e.qa_summary, e.grading_json, e.review_status,
            e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
-           e.calibration_program, e.overall_status, e.pass_rate_credit
+           e.calibration_program, e.overall_status, e.pass_rate_credit,
+           e.source_dialer, e.campaign_id, e.list_id, e.selected_calibration,
+           e.calibration_selection_method, e.calibration_routing_error
            FROM CallEvaluations e
            WHERE e.evaluation_id=?""",
         (evaluation_id,),
@@ -741,8 +747,10 @@ def evaluation(evaluation_id: int):
         result["client"] = _metadata_value(metadata, "client", "client_name") or "Unmapped Client"
         result["client_names"] = metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else []
         result["partners"] = metadata.get("partners") if isinstance(metadata.get("partners"), list) else []
-        result["vicidial_system"] = _metadata_value(metadata, "dialer", "vicidial_system", "source")
-        result["campaign_id"] = _metadata_value(metadata, "campaign_id", "campaign")
+        result["source_dialer"] = result.get("source_dialer") or _metadata_value(metadata, "source_dialer", "vicidial_system", "source")
+        result["vicidial_system"] = result["source_dialer"]
+        result["campaign_id"] = result.get("campaign_id") or _metadata_value(metadata, "campaign_id", "campaign")
+        result["list_id"] = result.get("list_id") or _metadata_value(metadata, "list_id")
         result["user_group"] = _metadata_value(metadata, "team", "user_group")
         result["lead_id"] = _metadata_value(metadata, "lead_id")
         result["transfer_status"] = _metadata_value(metadata, "transfer_status", "disposition")

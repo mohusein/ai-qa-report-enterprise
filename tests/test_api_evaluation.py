@@ -21,3 +21,34 @@ def test_evaluation_filters_legacy_empathy_without_crashing(monkeypatch):
     result = api.evaluation(103)
     visible = json.loads(result["grading_json"])
     assert [item["key"] for item in visible["criteria"]] == ["program_overview"]
+
+
+def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
+    def rows(sql, params=()):
+        if "FROM CallEvaluations e" in sql:
+            return [{
+                "evaluation_id": 104,
+                "call_group_id": "group-104",
+                "grading_json": "{}",
+                "source_dialer": "vicidial_green",
+                "campaign_id": "MOR",
+                "list_id": "202608071",
+                "selected_calibration": "MAGNOLIA",
+                "calibration_program": "MAGNOLIA",
+                "calibration_selection_method": "source_dialer_plus_campaign",
+                "calibration_routing_error": None,
+            }]
+        if "SELECT r.ingestion_id" in sql:
+            return []
+        if "SELECT metadata_json" in sql:
+            return [{"metadata_json": json.dumps({
+                "source_dialer": "vicidial_green", "campaign_id": "MOR",
+                "list_id": "202608071",
+            })}]
+        return []
+
+    monkeypatch.setattr(api, "fetch_rows", rows)
+    result = api.evaluation(104)
+    assert result["source_dialer"] == "vicidial_green"
+    assert result["selected_calibration"] == "MAGNOLIA"
+    assert result["calibration_selection_method"] == "source_dialer_plus_campaign"
