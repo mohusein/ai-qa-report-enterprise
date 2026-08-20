@@ -92,7 +92,7 @@ SFTP_PRIVATE_KEY_FILE = os.getenv("SFTP_PRIVATE_KEY_FILE", "")
 SFTP_KNOWN_HOSTS_FILE = os.getenv("SFTP_KNOWN_HOSTS_FILE", "")
 SFTP_ROOT = os.getenv("SFTP_ROOT", "/home/archive")
 SFTP_SOURCE_TIMEZONE = os.getenv("SFTP_SOURCE_TIMEZONE", "UTC")
-SFTP_LOOKBACK_DAYS = int(os.getenv("SFTP_LOOKBACK_DAYS", "2"))
+SFTP_LOOKBACK_DAYS = int(os.getenv("SFTP_LOOKBACK_DAYS", "30"))
 SFTP_MIN_FILE_AGE_SECONDS = int(os.getenv("SFTP_MIN_FILE_AGE_SECONDS", "120"))
 SFTP_MAX_DOWNLOADS_PER_RUN = int(os.getenv("SFTP_MAX_DOWNLOADS_PER_RUN", "100"))
 SFTP_MAX_ATTEMPTS = int(os.getenv("SFTP_MAX_ATTEMPTS", "3"))
@@ -129,7 +129,7 @@ RED_SFTP_NAME = os.getenv("RED_SFTP_NAME", "")
 RED_SFTP_USER = os.getenv("RED_SFTP_USER", "")
 RED_SFTP_PASSWORD = os.getenv("RED_SFTP_PASSWORD", "")
 
-# --- VICIdial dialer server mapping ---
+# --- VICIdial dialer recording server mapping ---
 DIALER_SERVERS = {
     "Red Vici": {
         "host": RED_SFTP_SERVER,
@@ -137,20 +137,28 @@ DIALER_SERVERS = {
         "name": RED_SFTP_NAME,
         "username": RED_SFTP_USER,
         "password": RED_SFTP_PASSWORD,
+        "root": os.getenv("RED_SFTP_ROOT", "/home/recordings/VA"),
+        "program": "VA",
     },
+
     "Blue Vici": {
         "host": BLUE_SFTP_SERVER,
         "port": BLUE_SFTP_PORT,
         "name": BLUE_SFTP_NAME,
         "username": BLUE_SFTP_USER,
         "password": BLUE_SFTP_PASSWORD,
+        "root": os.getenv("BLUE_SFTP_ROOT", "/home/archive/DEBT"),
+        "program": "DEBT",
     },
+
     "Green Vici": {
         "host": GREEN_SFTP_SERVER,
         "port": GREEN_SFTP_PORT,
         "name": GREEN_SFTP_NAME,
         "username": GREEN_SFTP_USER,
         "password": GREEN_SFTP_PASSWORD,
+        "root": os.getenv("GREEN_SFTP_ROOT", "/home/recordings/DEBT_MAG"),
+        "program": "VA",
     },
 }
 
