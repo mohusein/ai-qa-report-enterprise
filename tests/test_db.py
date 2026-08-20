@@ -1,4 +1,5 @@
 import db
+from final_result import FAIL, PASS
 
 
 def test_rubric_score_uses_only_applicable_criteria():
@@ -7,6 +8,28 @@ def test_rubric_score_uses_only_applicable_criteria():
         {"status": "not_applicable"},
     ]}) == 50
     assert db.rubric_score({"criteria": []}) is None
+
+
+def test_routing_audit_fields_are_persisted(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "routing.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "route-call", {"call_group_id": "group-1"}, "transcript", {
+        "program": "DEBT", "selected_calibration": "DEBT",
+        "source_dialer": "vicidial_blue", "campaign_id": "DEBT", "list_id": "42",
+        "calibration_selection_method": "source_dialer_plus_campaign",
+        "calibration_routing_error": None, "overall_status": "PASS", "score": 100,
+    })
+    row = conn.execute(
+        "SELECT source_dialer,campaign_id,list_id,selected_calibration,"
+        "calibration_selection_method,calibration_routing_error "
+        "FROM CallEvaluations WHERE call_uuid='route-call'"
+    ).fetchone()
+    conn.close()
+    assert tuple(row) == (
+        "vicidial_blue", "DEBT", "42", "DEBT",
+        "source_dialer_plus_campaign", None,
+    )
 import pandas as pd
 
 
@@ -80,3 +103,21 @@ def test_review_override_creates_audit_record(tmp_path, monkeypatch):
     conn.close()
     assert tuple(row) == (72, "overridden")
     assert audit_count == 1
+def test_database_persists_shared_final_result_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "final-result.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "score-50", {}, "transcript", {
+        "score": 50, "overall_status": "PASS", "critical_failures": [],
+    })
+    db.save_evaluation(conn, "partial-low", {}, "transcript", {
+        "score": 10, "overall_status": "PARTIAL", "critical_failures": [],
+    })
+    rows = conn.execute(
+        "SELECT call_uuid,overall_status FROM CallEvaluations "
+        "WHERE call_uuid IN ('score-50','partial-low') ORDER BY call_uuid"
+    ).fetchall()
+    conn.close()
+    assert {row["call_uuid"]: row["overall_status"] for row in rows} == {
+        "partial-low": PASS, "score-50": FAIL,
+    }

@@ -61,13 +61,18 @@ def test_every_critical_rule_causes_fail(monkeypatch, program, criterion_id):
     assert 0 <= result["score"] < 100
 
 
-@pytest.mark.parametrize("program", PROFILES)
+@pytest.mark.parametrize(
+    "program", [
+        program for program, profile in PROFILES.items()
+        if any(criterion.severity == "coaching" for criterion in profile.criteria)
+    ],
+)
 def test_coaching_issue_is_partial_pass_and_gets_pass_credit(monkeypatch, program):
     profile = PROFILES[program]
     coaching = next(x for x in profile.criteria if x.severity == "coaching")
     install_response(monkeypatch, response_for(profile, partial=coaching.criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
-    assert result["overall_status"] == "PARTIAL_PASS"
+    assert result["overall_status"] == "PASS"
     assert result["pass_rate_credit"] is True
     assert result["coaching_issues"][0]["criterion_id"] == coaching.criterion_id
     assert 0 < result["score"] < 100
@@ -107,7 +112,7 @@ def test_non_gradeable_call_types_do_not_invoke_model(monkeypatch, text, call_ty
     monkeypatch.setattr(calibration, "get_openai_client", lambda: pytest.fail("model called"))
     result = calibration.grade_program_call(text, metadata("DEBT"))
     assert result["call_type"] == call_type
-    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["overall_status"] == "NON_GRADABLE"
     assert result["score"] is None
 
 
@@ -130,13 +135,15 @@ def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch)
         "Please call me back later about the debt relief program.", metadata("DEBT")
     )
     assert result["call_type"] == "CALLBACK_REQUEST"
-    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["overall_status"] == "NON_GRADABLE"
     assert result["score"] is None
 
 
 @pytest.mark.parametrize("program,criterion_id", [
-    ("DEBT", "DEBT_TRANSFER_CONSENT"),
-    ("VA", "VA_TRANSFER_CONSENT"),
+    (program, criterion.criterion_id)
+    for program, profile in PROFILES.items()
+    for criterion in profile.criteria
+    if criterion.criterion_id.endswith("TRANSFER_CONSENT")
 ])
 def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program, criterion_id):
     response = response_for(PROFILES[program])
@@ -206,4 +213,48 @@ def test_structured_status_and_version_are_persisted(tmp_path, monkeypatch):
         "FROM CallEvaluations WHERE call_uuid='call-cal'"
     ).fetchone()
     conn.close()
-    assert tuple(row) == ("DEBT", "PARTIAL_PASS", 1, "DEBT-v1")
+    assert tuple(row) == ("DEBT", "PASS", 1, "DEBT-v1")
+
+
+def test_malformed_grading_response_raises_instead_of_silent_review(monkeypatch):
+    response = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=json.dumps({"summary": "missing criteria"}))
+    )])
+    install_response(monkeypatch, response)
+    with pytest.raises(ValueError, match="criteria array"):
+        calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+
+
+def test_grading_failure_has_explicit_safe_reason():
+    result = calibration.grading_failure_result(
+        COMPLETE_TRANSCRIPT, metadata("DEBT"), ValueError("private provider detail")
+    )
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["grading_status"] == "GRADING_ERROR"
+    assert result["review_reason"] == "Grading failed: ValueError"
+    assert "private provider detail" not in result["processing_error"]
+
+
+def test_unverifiable_positive_evidence_does_not_force_review(monkeypatch):
+    response = response_for(PROFILES["DEBT"])
+    payload = json.loads(response.choices[0].message.content)
+    payload["criteria"][0]["evidence"] = "a paraphrase that is not in the transcript"
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+    assert result["overall_status"] == "PASS"
+    assert result["criteria"][0]["evidence_verified"] is False
+    assert result["criteria"][0]["evidence_validation_warning"]
+
+
+def test_unverifiable_adverse_evidence_requires_review(monkeypatch):
+    profile = PROFILES["DEBT"]
+    critical = next(item for item in profile.criteria if item.severity == "critical")
+    response = response_for(profile, fail=critical.criterion_id)
+    payload = json.loads(response.choices[0].message.content)
+    target = next(x for x in payload["criteria"] if x["criterion_id"] == critical.criterion_id)
+    target["evidence"] = "invented adverse evidence"
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+    assert result["overall_status"] == "REVIEW_REQUIRED"

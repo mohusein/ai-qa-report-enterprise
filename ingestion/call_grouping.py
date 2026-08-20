@@ -408,7 +408,12 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "call_date": next(((r["call_started_at"] or "")[:10] for r in rows if r["call_started_at"]), None),
         "duration": sum(row_duration(row) for row in rows),
         "recording_ids": [r["record_id"] or str(r["ingestion_id"]) for r in rows],
+        "recording_id": rows[0]["record_id"] if rows else None,
         "recording_segment_count": len(rows),
+        "transcript_status": "completed" if rows and all(
+            r["transcription_status"] == "completed" for r in rows
+        ) else "incomplete",
+        "transcript_length": len("\n\n".join(sections)),
         "agent_usernames": agent_usernames,
         "is_transfer": is_transfer,
         "two_agent_conversation": two_agent_conversation,
@@ -435,7 +440,9 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "transfer_evidence": final_segment_metadata.get("transfer_evidence"),
     }
     for key in (
+        "source_dialer", "vicidial_system", "dialer_source", "source_color",
         "database_program", "program", "campaign", "campaign_id", "list_id",
+        "transfer_status", "disposition",
         "script_name", "recording_source", "filename_loan_hint", "loan_hint_reliable",
     ):
         value = next(

@@ -215,9 +215,14 @@ def _normalize(value: str) -> str:
 
 
 def evidence_is_verifiable(evidence: str, transcript: str) -> bool:
-    """Require a meaningful quote that occurs in the transcript."""
-    quote = _normalize(evidence).strip('"\'')
-    source = _normalize(transcript)
+    """Require a meaningful quote, tolerating transcription punctuation only."""
+    def spoken(value: str) -> str:
+        value = re.sub(r"^\s*(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*)+", "", value or "")
+        value = re.sub(r"\b(?:agent|customer|specialist|speaker\s+\w+)\s*:\s*", " ", value, flags=re.I)
+        return re.sub(r"[^\w]+", " ", value, flags=re.UNICODE).strip().casefold()
+
+    quote = spoken(evidence).strip('"\'')
+    source = spoken(transcript)
     return len(quote) >= 8 and quote in source
 
 
@@ -248,7 +253,8 @@ def score_criteria(raw_results: object, transcript: str) -> dict:
         # A pass/partial without transcript evidence is not defensible.
         if status == "partial":
             status = "pass"
-
+        if status == "pass" and not verified:
+            status = "fail"
 
         multiplier = STATUS_MULTIPLIERS[status]
         if multiplier is None:
