@@ -233,3 +233,28 @@ def test_grading_failure_has_explicit_safe_reason():
     assert result["grading_status"] == "GRADING_ERROR"
     assert result["review_reason"] == "Grading failed: ValueError"
     assert "private provider detail" not in result["processing_error"]
+
+
+def test_unverifiable_positive_evidence_does_not_force_review(monkeypatch):
+    response = response_for(PROFILES["DEBT"])
+    payload = json.loads(response.choices[0].message.content)
+    payload["criteria"][0]["evidence"] = "a paraphrase that is not in the transcript"
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+    assert result["overall_status"] == "PASS"
+    assert result["criteria"][0]["evidence_verified"] is False
+    assert result["criteria"][0]["evidence_validation_warning"]
+
+
+def test_unverifiable_adverse_evidence_requires_review(monkeypatch):
+    profile = PROFILES["DEBT"]
+    critical = next(item for item in profile.criteria if item.severity == "critical")
+    response = response_for(profile, fail=critical.criterion_id)
+    payload = json.loads(response.choices[0].message.content)
+    target = next(x for x in payload["criteria"] if x["criterion_id"] == critical.criterion_id)
+    target["evidence"] = "invented adverse evidence"
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+    assert result["overall_status"] == "REVIEW_REQUIRED"

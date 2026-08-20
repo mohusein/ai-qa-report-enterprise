@@ -162,15 +162,19 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
                 "The agent clearly informed the customer that the call was being transferred."
             )
         verified = bool(evidence) and evidence_is_verifiable(evidence, transcript)
+        evidence_warning = None
         if evidence and not verified:
-            status, evidence = "review_required", ""
-            item["rationale"] = (
-                "The grading provider returned evidence that could not be verified "
-                "against the saved transcript. " + str(item.get("rationale") or "")
-            ).strip()
+            evidence = ""
+            evidence_warning = "Provider evidence was not a literal saved-transcript quote."
+            # Never allow unverifiable evidence to create an adverse finding.
+            # Positive aggregate and absence checks can legitimately have no
+            # single quote, so retain those findings with a visible warning.
+            if status in {"fail", "partial"}:
+                status = "review_required"
         entry = {**asdict(criterion), "status": status, "evidence": evidence,
                  "timestamp": item.get("timestamp"), "rationale": str(item.get("rationale") or "").strip(),
-                 "program_rule": criterion.rule, "evidence_verified": verified}
+                 "program_rule": criterion.rule, "evidence_verified": verified,
+                 "evidence_validation_warning": evidence_warning}
         criteria.append(entry)
         if status == "fail" and criterion.severity == "critical": critical_failures.append(entry)
         elif status in {"partial", "fail"} and criterion.severity == "coaching": coaching.append(entry)
