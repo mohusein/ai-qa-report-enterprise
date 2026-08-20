@@ -105,10 +105,7 @@ def build_ftp_path(route: dict, call_date: datetime, filename: str) -> str:
 
 def resolve_source_metadata(metadata: dict, route: dict) -> dict:
     """Resolve client/program through administrator-owned DB metadata mappings."""
-    fallback = route.get("fallback_calibration")
     resolved = {
-        "calibration_hint": fallback,
-        "database_program": fallback,
         "client_resolution_method": "configured_dialer_fallback",
     }
     try:
@@ -336,13 +333,13 @@ class VicidialRecordingConnector:
                        {date_column} AS call_date{close_select}
                        FROM {table}
                        WHERE {date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
-                         AND UPPER(status) IN ({placeholders})
+                         AND UPPER(TRIM(status)) IN ({placeholders})
                        ORDER BY {date_column} DESC"""
             with source_conn.cursor() as cursor:
                 cursor.execute(sql, (max(1, config.VICIDIAL_LOOKBACK_DAYS), *statuses))
                 rows = cursor.fetchall()
             for row in rows:
-                campaign = str(row.get("campaign_id") or "").upper()
+                campaign = str(row.get("campaign_id") or "").strip().upper()
                 if campaign in config.VICIDIAL_EXCLUDED_CAMPAIGNS:
                     continue
                 if config.VICIDIAL_ENABLED_CAMPAIGNS and campaign not in config.VICIDIAL_ENABLED_CAMPAIGNS:
@@ -379,7 +376,7 @@ class VicidialRecordingConnector:
                 call_status=call.get("status"),
                 campaign_id=call.get("campaign_id"),
                 user_group=call.get("user_group"),
-                transfer_status=call.get("status"),
+                transfer_status=str(call.get("status") or "").strip().upper() or None,
                 source_table=call.get("source_table"),
                 list_id=str(enrichment["list_id"]) if enrichment.get("list_id") is not None else None,
                 source_id=enrichment.get("source_id"),
@@ -571,6 +568,7 @@ class VicidialRecordingConnector:
                     if use_ftp and self.route else remote.location
                 )
                 metadata = {
+                    "source_dialer": self.source_name,
                     "source_call_id": remote.vicidial_id or remote.recording_id,
                     "record_id": remote.recording_id,
                     "agent_username": remote.agent_username,

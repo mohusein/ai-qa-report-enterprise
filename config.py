@@ -1,6 +1,7 @@
 """
 Central configuration for the QA Report system.
 """
+import json
 import os
 from pathlib import Path
 
@@ -228,7 +229,6 @@ def _ftp_route(color: str, default_host: str, default_root: str, rewrites: dict)
         "ftp_tls": os.getenv(f"{prefix}_FTP_TLS", "false").lower()
         in {"1", "true", "yes", "on"},
         "http_rewrites": rewrites,
-        "fallback_calibration": {"RED": "VA", "GREEN": "MAGNOLIA", "BLUE": "DEBT"}[prefix],
     }
 
 
@@ -245,6 +245,37 @@ VICIDIAL_SOURCE_ROUTES = {
     }),
 }
 VICIDIAL_CLIENT_MAPPING_JSON = os.getenv("VICIDIAL_CLIENT_MAPPING_JSON", "{}")
+
+
+def _json_mapping(name: str, defaults: dict) -> dict:
+    try:
+        configured = json.loads(os.getenv(name, "{}") or "{}")
+    except json.JSONDecodeError:
+        configured = {}
+    return {**defaults, **configured} if isinstance(configured, dict) else dict(defaults)
+
+
+# These are the stable source identifiers persisted by the three active
+# VICIdial connectors. Environment JSON can add or override routes safely.
+DIALER_CALIBRATION_MAP = {
+    str(key).strip().casefold(): str(value).strip().upper()
+    for key, value in _json_mapping("DIALER_CALIBRATION_MAP_JSON", {
+        "vicidial_red": "VA",
+        "vicidial_green": "MAGNOLIA",
+        "vicidial_blue": "DEBT",
+    }).items()
+}
+_ROUTE_DEFAULTS = {
+    "vicidial_red|campaign:VA": "VA",
+    "vicidial_green|campaign:MOR": "MAGNOLIA",
+    "vicidial_blue|campaign:DEBT": "DEBT",
+}
+_ROUTE_CONFIG = _json_mapping("CALIBRATION_ROUTES_JSON", _ROUTE_DEFAULTS)
+CALIBRATION_ROUTES = {
+    tuple(part.strip().casefold() for part in key.split("|", 1)): str(value).strip().upper()
+    for key, value in _ROUTE_CONFIG.items()
+    if isinstance(key, str) and "|" in key
+}
 VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")
 VICIDIAL_DB_PORT = int(os.getenv("VICIDIAL_DB_PORT", "3306"))
 VICIDIAL_DB_NAME = os.getenv("VICIDIAL_DB_NAME", "asterisk")

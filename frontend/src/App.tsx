@@ -27,10 +27,15 @@ type Filters = {
 
 // only print the valid dialers
 const VALID_DIALERS = [
-  "Red Vici (VA) ",
-  "Blue Vici (Debt)",
-  "Green Vici (Mortgage)",
+  "vicidial_red",
+  "vicidial_green",
+  "vicidial_blue",
 ] as const;
+const DIALER_LABELS: Record<string, string> = {
+  vicidial_red: "Red Vici (VA)",
+  vicidial_green: "Green Vici (Mortgage)",
+  vicidial_blue: "Blue Vici (Debt)",
+};
 
 const emptyFilters: Filters = {
   dialer: "all",
@@ -203,7 +208,7 @@ function Filters({
         <option value="all">All</option>
         {values.map((value) => (
           <option key={value} value={value}>
-            {value
+            {DIALER_LABELS[value] || value
                 .replaceAll("_", " ")
                 .replace(/\b\w/g, (c) => c.toUpperCase())}
           </option>
@@ -308,7 +313,7 @@ function Calls({
                 <td>{call.transfer_status || "XFER"}</td>
                 <td>{call.qa_score == null ? "-" : call.qa_score}</td>
                 <td>
-                  <Badge value={call.overall_status || "REVIEW_REQUIRED"} />
+                  <Badge value={call.overall_status || call.grading_status || "PROCESSING"} />
                 </td>
                 <td>{call.calibration_program || "Unmapped"}</td>
                 <td>
@@ -336,8 +341,8 @@ function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number)
   return <div className="evaluation-list">
     {items.map((call) => <button className="evaluation-row" key={call.evaluation_id} onClick={() => onOpen(call.evaluation_id)}>
       <span className="call-mark">{(call.calibration_program || call.client || "QA").slice(0, 2).toUpperCase()}</span>
-      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.non_gradable_reason || `${(call.overall_status || "Review required").replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.`}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
-      <Badge value={call.overall_status || "REVIEW_REQUIRED"} />
+      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
+      <Badge value={call.overall_status || call.grading_status || "PROCESSING"} />
     </button>)}
     {!items.length && <div className="empty">No calls match the current filters.</div>}
   </div>;
@@ -561,7 +566,7 @@ function Drawer({
             <div className="drawer-summary">
               <Metric
                 label="Result"
-                value={(item.overall_status || "REVIEW_REQUIRED").replaceAll(
+                value={(item.overall_status || item.grading_status || "PROCESSING").replaceAll(
                   "_",
                   " ",
                 )}
@@ -575,6 +580,17 @@ function Drawer({
                 detail={item.rubric_version || "Version unavailable"}
               />
             </div>
+            <section className="panel metadata-panel">
+              <p className="eyebrow">CALIBRATION ROUTING</p>
+              <div><span>Source dialer</span><b>{item.source_dialer || item.vicidial_system || "Unknown"}</b></div>
+              <div><span>Campaign / list</span><b>{item.campaign_id || "—"} / {item.list_id || "—"}</b></div>
+              <div><span>Selected calibration</span><b>{item.selected_calibration || item.calibration_program || "Unknown"}</b></div>
+              <div><span>Selection method</span><b>{(item.calibration_selection_method || "Unmapped").replaceAll("_", " ")}</b></div>
+              <div><span>Disposition</span><b>{item.disposition || item.transfer_status || "Unavailable"}</b></div>
+              <div><span>Transcript</span><b>{item.transcript_status || "Unavailable"}{item.transcript_length != null ? ` · ${item.transcript_length} chars` : ""}</b></div>
+              <div><span>Grading status</span><b>{item.grading_status || item.overall_status || "Processing"}</b></div>
+              {item.calibration_routing_error && <div><span>Routing error</span><b>{item.calibration_routing_error}</b></div>}
+            </section>
             {(item.client_names?.length || 0) > 0 && (
               <section className="panel">
                 <h3>Associated clients</h3>
@@ -606,7 +622,7 @@ function Drawer({
                           criterion.description ||
                           criterion.key}
                       </b>
-                      <Badge value={criterion.status || "REVIEW_REQUIRED"} />
+                      <Badge value={criterion.status || "UNAVAILABLE"} />
                     </summary>
                     <p>
                       {criterion.evidence ||
