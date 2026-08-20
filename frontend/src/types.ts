@@ -22,6 +22,13 @@ export type Call = {
   selected_calibration?: string;
   calibration_selection_method?: string;
   calibration_routing_error?: string;
+  recording_id?: string;
+  disposition?: string;
+  transcript_status?: string;
+  transcript_length?: number;
+  grading_status?: string;
+  review_reason?: string;
+  processing_error?: string;
   user_group?: string;
   transfer_status?: string;
   uniqueid?: string;
@@ -38,6 +45,8 @@ export type Recording = {
   segment_order?: number;
   transcription_provider?: string;
   transcription_model?: string;
+  transcription_status?: string;
+  transcript_length?: number;
 };
 export type Criterion = {
   criterion_id?: string;

@@ -37,6 +37,13 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
                 "calibration_program": "MAGNOLIA",
                 "calibration_selection_method": "source_dialer_plus_campaign",
                 "calibration_routing_error": None,
+                "recording_id": "rec-104",
+                "disposition": "XFER",
+                "transcript_status": "completed",
+                "transcript_length": 4567,
+                "grading_status": "PASS",
+                "review_reason": None,
+                "processing_error": None,
             }]
         if "SELECT r.ingestion_id" in sql:
             return []
@@ -52,3 +59,6 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
     assert result["source_dialer"] == "vicidial_green"
     assert result["selected_calibration"] == "MAGNOLIA"
     assert result["calibration_selection_method"] == "source_dialer_plus_campaign"
+    assert result["recording_id"] == "rec-104"
+    assert result["transcript_status"] == "completed"
+    assert result["grading_status"] == "PASS"

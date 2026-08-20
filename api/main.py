@@ -642,7 +642,9 @@ def calls(
            e.qa_score, e.review_status, e.call_timestamp, e.source_dialer,
            e.campaign_id AS routed_campaign_id, e.list_id,
            e.selected_calibration, e.calibration_selection_method,
-           e.calibration_routing_error, r.metadata_json""" + base + clause +
+           e.calibration_routing_error, e.recording_id, e.disposition,
+           e.transcript_status, e.transcript_length, e.grading_status,
+           e.review_reason, e.processing_error, r.metadata_json""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -704,7 +706,10 @@ def evaluation(evaluation_id: int):
            e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
            e.calibration_program, e.overall_status, e.pass_rate_credit,
            e.source_dialer, e.campaign_id, e.list_id, e.selected_calibration,
-           e.calibration_selection_method, e.calibration_routing_error
+           e.calibration_selection_method, e.calibration_routing_error,
+           e.recording_id, e.disposition, e.transcript_status,
+           e.transcript_length, e.grading_status, e.review_reason,
+           e.processing_error
            FROM CallEvaluations e
            WHERE e.evaluation_id=?""",
         (evaluation_id,),
@@ -728,6 +733,7 @@ def evaluation(evaluation_id: int):
                       r.call_ended_at, r.transcription_provider,
                       r.transcription_model, r.transcription_segments_json,
                       r.transcription_language, r.transcription_fallback_used,
+                      r.transcription_status, LENGTH(COALESCE(r.transcription_text,'')) AS transcript_length,
                       m.segment_order
                FROM CallGroupRecordings m JOIN IngestedRecordings r
                  ON r.ingestion_id=m.ingestion_id
@@ -754,6 +760,7 @@ def evaluation(evaluation_id: int):
         result["user_group"] = _metadata_value(metadata, "team", "user_group")
         result["lead_id"] = _metadata_value(metadata, "lead_id")
         result["transfer_status"] = _metadata_value(metadata, "transfer_status", "disposition")
+        result["disposition"] = result.get("disposition") or result["transfer_status"]
         result["lead_phone"] = mask_phone(result.get("lead_phone") or _metadata_value(metadata, "lead_phone", "phone"))
     else:
         result["recordings"] = []
