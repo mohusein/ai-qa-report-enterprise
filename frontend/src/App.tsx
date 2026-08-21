@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, ApiError, audioUrl, transcriptUrl } from "./api";
+import { api, audioUrl, transcriptUrl } from "./api";
 import type {
   Call,
   ConnectorHealth,
@@ -504,6 +504,20 @@ function IntakePage() {
   );
 }
 
+// Timestamp helper for call evaluations
+function formatTimestamp(seconds?: number | null) {
+  if (seconds == null || Number.isNaN(seconds)) {
+    return "--:--";
+  }
+
+  const total = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(total / 60);
+  const secs = total % 60;
+
+  return `${minutes}:${String(secs).padStart(2, "0")}`;
+}
+
+
 
 function Drawer({
   id,
@@ -605,6 +619,29 @@ function Drawer({
                 src={audioUrl(recording.ingestion_id)}
               />
             ))}
+            <section className="panel">
+              <p className="eyebrow">TIMESTAMPED TRANSCRIPT</p>
+
+              {segments.length ? (
+                <div className="timestamped-transcript">
+                  {segments.map((segment, index) => (
+                    <div className="transcript-row" key={index}>
+                      <span className="transcript-time">
+                        [{formatTimestamp(segment.start)}]
+                      </span>
+                      <b className="transcript-speaker">
+                        Speaker {segment.speaker}:
+                      </b>
+                      <span className="transcript-text">{segment.text}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p>No timestamped transcript available.</p>
+              )}
+            </section>
+
+
             <section className="panel">
               <p className="eyebrow">QA SUMMARY</p>
               <p>
@@ -817,4 +854,5 @@ function App() {
     </div>
   );
 }
+
 export default App;
