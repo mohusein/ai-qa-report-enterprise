@@ -163,9 +163,10 @@ def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program,
     assert consent["evidence_verified"] is True
 
 
-def test_unresolved_uncertain_label_cannot_override_valid_score(monkeypatch):
+def test_unresolved_uncertain_label_cannot_override_numeric_score(monkeypatch):
     install_response(monkeypatch, response_for(PROFILES["DEBT"]))
     result = calibration.grade_program_call("yes, around that amount", metadata("DEBT"))
+    assert result["score"] == 100
     assert result["overall_status"] == "PASS"
     assert result["review_flags"][-1]["criterion_id"] == "GLOBAL_UNCERTAIN_ANSWER"
 
@@ -231,7 +232,7 @@ def test_grading_failure_has_explicit_safe_reason():
         COMPLETE_TRANSCRIPT, metadata("DEBT"), ValueError("private provider detail")
     )
     assert result["overall_status"] == "REVIEW_REQUIRED"
-    assert result["grading_status"] == "GRADING_ERROR"
+    assert result["grading_status"] == "REVIEW_REQUIRED"
     assert result["review_reason"] == "Grading failed: ValueError"
     assert "private provider detail" not in result["processing_error"]
 
