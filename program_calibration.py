@@ -102,7 +102,7 @@ Criteria:
 Return strict JSON with a criteria array and a short summary."""
 
 
-def grade_program_call(transcript: str, metadata: dict) -> dict:
+def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
     metadata = dict(metadata or {})
     deterministic_transfer = completed_transfer_evidence(transcript)
     transfer_announcement = announced_transfer_evidence(transcript)
@@ -113,12 +113,12 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         metadata["transfer_announced"] = True
         metadata["transfer_announcement_evidence"] = transfer_announcement
     classification = classify_program(transcript, metadata)
-    program = classification["primary_program"]
+    program = str(forced_program or classification["primary_program"]).strip().upper()
     program = "MAGNOLIA" if program == "MAGVA" else program
     call_end = detect_call_end(transcript, metadata)
     call_type = classify_call_type(transcript, metadata, call_end)
-    confidence = float(classification.get("program_confidence") or 0)
-    if program not in PROFILES or classification.get("classification_status") == "manual_review":
+    confidence = 1.0 if forced_program and program in PROFILES else float(classification.get("program_confidence") or 0)
+    if program not in PROFILES or (not forced_program and classification.get("classification_status") == "manual_review"):
         return _terminal_result("UNKNOWN", call_type, "REVIEW_REQUIRED",
                                 "Unable to determine the correct calibration profile.", confidence)
     if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST"}:

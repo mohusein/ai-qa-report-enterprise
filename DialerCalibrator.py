@@ -63,7 +63,7 @@ class GreenMortCalibrator(DialerCalibrator):
     """
 
     dialer = "Green Vici"
-    program = "VA"
+    program = "MAGNOLIA"
 
     def grade(self, transcript: str, metadata: dict) -> dict:
         return grade_program_call(
