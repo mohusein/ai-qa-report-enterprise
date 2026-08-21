@@ -382,20 +382,22 @@ def _backfill_final_results(conn) -> dict[str, int]:
                    ON CONFLICT(evaluation_id,migration_version) DO NOTHING""",
                 (row["evaluation_id"], "numeric-score-v2", previous, final, score, utc_now()),
             )
-        conn.execute(
-            """UPDATE CallEvaluations SET qa_score=?, overall_status=?,grading_status=?,
-               pass_rate_credit=?, review_status=CASE
-                 WHEN ? IS NOT NULL AND review_status='needs_review' THEN 'pending'
-                 ELSE review_status END,
-               review_reason=CASE WHEN ? IS NOT NULL THEN NULL ELSE review_reason END,
-               processing_error=CASE WHEN ? IS NOT NULL THEN NULL ELSE processing_error END,
-               calibration_routing_error=CASE WHEN ? IS NOT NULL THEN NULL ELSE calibration_routing_error END
-               """
-            "WHERE evaluation_id=?",
-            (score, final, final,
-             None if pass_rate_credit(final) is None else int(pass_rate_credit(final)),
-             score, score, score, score, row["evaluation_id"]),
-        )
+        credit = None if pass_rate_credit(final) is None else int(pass_rate_credit(final))
+        if score is not None:
+            conn.execute(
+                """UPDATE CallEvaluations SET qa_score=?, overall_status=?,grading_status=?,
+                   pass_rate_credit=?,
+                   review_status=CASE WHEN review_status='needs_review' THEN 'pending' ELSE review_status END,
+                   review_reason=NULL, processing_error=NULL, calibration_routing_error=NULL
+                   WHERE evaluation_id=?""",
+                (score, final, final, credit, row["evaluation_id"]),
+            )
+        else:
+            conn.execute(
+                """UPDATE CallEvaluations SET qa_score=NULL, overall_status=?,grading_status=?,
+                   pass_rate_credit=? WHERE evaluation_id=?""",
+                (final, final, credit, row["evaluation_id"]),
+            )
     return {"inspected": len(rows), "changed": changed}
 
 
