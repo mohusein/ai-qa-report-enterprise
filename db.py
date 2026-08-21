@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     call_timestamp TEXT DEFAULT (datetime('now')),
     duration_seconds INTEGER, hangup_source TEXT, transfer_destination TEXT,
     detected_loan_type TEXT, category TEXT, transcription_text TEXT,
-    qa_score INTEGER, qa_feedback TEXT, qa_summary TEXT, grading_json TEXT,
+    qa_score REAL, qa_feedback TEXT, qa_summary TEXT, grading_json TEXT,
     conversion_status TEXT NOT NULL DEFAULT 'unknown', empathy_score INTEGER,
     review_status TEXT NOT NULL DEFAULT 'pending', reviewed_by TEXT,
     reviewed_at TEXT, rubric_version TEXT, model_name TEXT,
@@ -273,6 +273,10 @@ def init_db():
             _migrate_sqlite(conn)
         else:
             conn.execute(
+                "ALTER TABLE CallEvaluations ALTER COLUMN qa_score TYPE DOUBLE PRECISION "
+                "USING qa_score::double precision"
+            )
+            conn.execute(
                 """ALTER TABLE CallEvaluations
                    ADD COLUMN IF NOT EXISTS conversion_status TEXT NOT NULL DEFAULT 'unknown'"""
             )
@@ -335,40 +339,64 @@ def init_db():
             "ON CallEvaluations(conversion_status)"
         )
         _backfill_rubric_scores(conn)
-        _backfill_final_results(conn)
+        final_result_report = _backfill_final_results(conn)
+        print(json.dumps({"event": "final_result_backfill", **final_result_report}), flush=True)
         conn.commit()
     finally:
         conn.close()
 
 
-def _backfill_final_results(conn) -> None:
-    """Normalize legacy results through the same rule used for new writes."""
-    from final_result import determine_final_result, pass_rate_credit
+def _backfill_final_results(conn) -> dict[str, int]:
+    """Idempotently normalize and audit every legacy result."""
+    from final_result import determine_final_result, numeric_score, pass_rate_credit
+    conn.execute("""CREATE TABLE IF NOT EXISTS FinalResultBackfillAudit (
+        evaluation_id INTEGER NOT NULL,
+        migration_version TEXT NOT NULL, previous_result TEXT,
+        corrected_result TEXT NOT NULL, normalized_score REAL,
+        corrected_at TEXT NOT NULL, PRIMARY KEY(evaluation_id, migration_version)
+    )""")
     rows = conn.execute(
         "SELECT evaluation_id,qa_score,overall_status,grading_status,grading_json,"
         "processing_error,calibration_routing_error,review_reason,transcript_status "
         "FROM CallEvaluations"
     ).fetchall()
+    changed = 0
     for row in rows:
         try:
             grading = json.loads(row["grading_json"] or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             grading = {}
-        unresolved_error = bool(
-            row["processing_error"] or row["calibration_routing_error"] or row["review_reason"]
-            or row["transcript_status"] not in (None, "", "completed")
-        )
+        score = numeric_score(row["qa_score"])
+        previous = row["overall_status"]
         final = determine_final_result(
-            None if unresolved_error else row["qa_score"],
-            row["grading_status"] or row["overall_status"],
-            critical_fail=bool(grading.get("critical_failures")),
+            score,
+            is_hangup=previous == "HANGUP",
+            is_gradable=previous != "NON_GRADABLE",
         )
+        if previous != final or row["grading_status"] != final:
+            changed += 1
+            conn.execute(
+                """INSERT INTO FinalResultBackfillAudit
+                   (evaluation_id,migration_version,previous_result,corrected_result,
+                    normalized_score,corrected_at) VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(evaluation_id,migration_version) DO NOTHING""",
+                (row["evaluation_id"], "numeric-score-v2", previous, final, score, utc_now()),
+            )
         conn.execute(
-            "UPDATE CallEvaluations SET overall_status=?,grading_status=?,pass_rate_credit=? "
+            """UPDATE CallEvaluations SET qa_score=?, overall_status=?,grading_status=?,
+               pass_rate_credit=?, review_status=CASE
+                 WHEN ? IS NOT NULL AND review_status='needs_review' THEN 'pending'
+                 ELSE review_status END,
+               review_reason=CASE WHEN ? IS NOT NULL THEN NULL ELSE review_reason END,
+               processing_error=CASE WHEN ? IS NOT NULL THEN NULL ELSE processing_error END,
+               calibration_routing_error=CASE WHEN ? IS NOT NULL THEN NULL ELSE calibration_routing_error END
+               """
             "WHERE evaluation_id=?",
-            (final, final, None if pass_rate_credit(final) is None else int(pass_rate_credit(final)),
-             row["evaluation_id"]),
+            (score, final, final,
+             None if pass_rate_credit(final) is None else int(pass_rate_credit(final)),
+             score, score, score, score, row["evaluation_id"]),
         )
+    return {"inspected": len(rows), "changed": changed}
 
 
 def _migrate_sqlite(conn):
@@ -731,20 +759,25 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
 
 
 def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
-    from final_result import determine_final_result, pass_rate_credit
-    unresolved_error = bool(
-        analysis.get("processing_error") or analysis.get("calibration_routing_error")
-        or analysis.get("review_reason")
-    )
+    from final_result import determine_final_result, numeric_score, pass_rate_credit
+    score = numeric_score(analysis.get("score"))
+    call_type = str(analysis.get("call_type") or "").upper()
     final_status = determine_final_result(
-        None if unresolved_error else analysis.get("score"),
-        analysis.get("grading_status") or analysis.get("overall_status"),
-        critical_fail=bool(analysis.get("critical_failures")),
+        score,
+        is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
+        is_gradable=call_type not in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CALLBACK_REQUEST"},
     )
+    analysis["score"] = score
     analysis["overall_status"] = final_status
     analysis["grading_status"] = final_status
     analysis["pass_rate_credit"] = pass_rate_credit(final_status)
     analysis["review_required"] = final_status == "REVIEW_REQUIRED"
+    if score is not None:
+        analysis["review_reason"] = None
+        analysis["processing_error"] = None
+        analysis["calibration_routing_error"] = None
+    elif final_status == "REVIEW_REQUIRED" and not analysis.get("review_reason"):
+        analysis["review_reason"] = "Final score is missing or invalid."
     agent_name = metadata.get("agent_name") or analysis.get("agent_name")
     # Retained only for schema compatibility; empathy is no longer graded.
     empathy_score = None

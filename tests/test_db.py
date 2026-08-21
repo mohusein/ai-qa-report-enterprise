@@ -110,14 +110,41 @@ def test_database_persists_shared_final_result_rule(tmp_path, monkeypatch):
     db.save_evaluation(conn, "score-50", {}, "transcript", {
         "score": 50, "overall_status": "PASS", "critical_failures": [],
     })
-    db.save_evaluation(conn, "partial-low", {}, "transcript", {
-        "score": 10, "overall_status": "PARTIAL", "critical_failures": [],
+    db.save_evaluation(conn, "ai-fail-89", {}, "transcript", {
+        "score": "89", "overall_status": "FAIL",
+        "critical_failures": [{"criterion_id": "AI_CRITICAL_LABEL"}],
     })
     rows = conn.execute(
         "SELECT call_uuid,overall_status FROM CallEvaluations "
-        "WHERE call_uuid IN ('score-50','partial-low') ORDER BY call_uuid"
+        "WHERE call_uuid IN ('score-50','ai-fail-89') ORDER BY call_uuid"
     ).fetchall()
     conn.close()
     assert {row["call_uuid"]: row["overall_status"] for row in rows} == {
-        "partial-low": PASS, "score-50": FAIL,
+        "ai-fail-89": PASS, "score-50": FAIL,
     }
+
+
+def test_backfill_corrects_and_audits_historical_inconsistent_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "backfill.db")
+    db.init_db()
+    conn = db.get_connection()
+    conn.execute(
+        """INSERT INTO CallEvaluations
+           (call_uuid,qa_score,overall_status,grading_status,review_status,review_reason)
+           VALUES ('old-review-89',89,'REVIEW_REQUIRED','REVIEW_REQUIRED','needs_review','stale')"""
+    )
+    conn.commit()
+    first_report = db._backfill_final_results(conn)
+    second_report = db._backfill_final_results(conn)
+    row = conn.execute(
+        "SELECT overall_status,grading_status,review_status,review_reason "
+        "FROM CallEvaluations WHERE call_uuid='old-review-89'"
+    ).fetchone()
+    audits = conn.execute(
+        "SELECT COUNT(*) FROM FinalResultBackfillAudit WHERE migration_version='numeric-score-v2'"
+    ).fetchone()[0]
+    conn.close()
+    assert tuple(row) == ("PASS", "PASS", "pending", None)
+    assert audits == 1
+    assert first_report == {"inspected": 1, "changed": 1}
+    assert second_report == {"inspected": 1, "changed": 0}
