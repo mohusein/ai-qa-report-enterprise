@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import argparse
+import time
 from datetime import datetime, timedelta, timezone
 
 from db import get_connection, save_evaluation, utc_now
@@ -171,3 +173,19 @@ def process_regrade_batch(limit: int = 1) -> dict:
         return stats
     finally:
         conn.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--continuous", action="store_true")
+    parser.add_argument("--limit", type=int, default=1)
+    args = parser.parse_args()
+    while True:
+        report = process_regrade_batch(max(1, args.limit))
+        print(json.dumps(report), flush=True)
+        if not args.continuous:
+            break
+        current = job_status()
+        if current.get("status") not in {"running", "paused"}:
+            break
+        time.sleep(1 if report["selected"] else 5)
