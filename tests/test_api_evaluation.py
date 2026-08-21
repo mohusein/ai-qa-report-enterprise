@@ -54,6 +54,13 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
                 "qa_score": 100,
                 "review_reason": None,
                 "processing_error": None,
+                "is_gradable": True,
+                "non_gradable_reason_code": None,
+                "non_gradable_reason_detail": None,
+                "audio_format": "mp3",
+                "audio_duration_seconds": 187,
+                "audio_validation_status": "valid",
+                "transcript_word_count": 420,
             }]
         if "SELECT r.ingestion_id" in sql:
             return []
@@ -72,3 +79,5 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
     assert result["recording_id"] == "rec-104"
     assert result["transcript_status"] == "completed"
     assert result["grading_status"] == "PASS"
+    assert result["audio_format"] == "mp3"
+    assert result["transcript_word_count"] == 420

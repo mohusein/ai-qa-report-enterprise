@@ -82,7 +82,8 @@ class HTTPArchiveConnector:
         recordings = []
         for href in parser.links:
             filename = Path(unquote(urlparse(href).path)).name
-            if not filename.lower().endswith(".mp3"):
+            suffix = Path(filename).suffix.casefold()
+            if suffix and suffix not in {".mp3", ".wav", ".gsm", ".ogg", ".flac", ".m4a", ".aac"}:
                 continue
             file_url = urljoin(directory_url, href)
             with self._head(file_url) as response:

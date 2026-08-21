@@ -341,7 +341,7 @@ function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number)
   return <div className="evaluation-list">
     {items.map((call) => <button className="evaluation-row" key={call.evaluation_id} onClick={() => onOpen(call.evaluation_id)}>
       <span className="call-mark">{(call.calibration_program || call.client || "QA").slice(0, 2).toUpperCase()}</span>
-      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
+      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.non_gradable_reason_detail || call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
       <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
     </button>)}
     {!items.length && <div className="empty">No calls match the current filters.</div>}
@@ -589,6 +589,7 @@ function Drawer({
               <div><span>Disposition</span><b>{item.disposition || item.transfer_status || "Unavailable"}</b></div>
               <div><span>Transcript</span><b>{item.transcript_status || "Unavailable"}{item.transcript_length != null ? ` · ${item.transcript_length} chars` : ""}</b></div>
               <div><span>Grading status</span><b>{item.grading_status || item.overall_status || "Processing"}</b></div>
+              {item.non_gradable_reason_code && <div><span>Non-gradable reason</span><b>{item.non_gradable_reason_code.replaceAll("_", " ")}: {item.non_gradable_reason_detail || "No additional detail"}</b></div>}
               {item.calibration_routing_error && <div><span>Routing error</span><b>{item.calibration_routing_error}</b></div>}
             </section>
             {(item.client_names?.length || 0) > 0 && (

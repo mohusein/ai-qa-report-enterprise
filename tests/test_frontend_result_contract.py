@@ -9,3 +9,5 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
     assert "item.final_result || item.overall_status" in source
     assert "qa_score > 50" not in source
     assert "qa_score <= 50" not in source
+    assert "non_gradable_reason_detail" in source
+    assert "non_gradable_reason_code" in source

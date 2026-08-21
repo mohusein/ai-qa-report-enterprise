@@ -443,6 +443,8 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "source_dialer", "vicidial_system", "dialer_source", "source_color",
         "database_program", "program", "campaign", "campaign_id", "list_id",
         "transfer_status", "disposition",
+        "audio_format", "audio_duration_seconds", "audio_validation_status",
+        "transcript_word_count",
         "script_name", "recording_source", "filename_loan_hint", "loan_hint_reliable",
     ):
         value = next(

@@ -502,7 +502,7 @@ class VicidialRecordingConnector:
         safe = Path(filename).name
         if not safe or safe != filename or ".." in safe:
             raise ValueError("Recording filename is unsafe.")
-        return [safe] if Path(safe).suffix else [safe + ext for ext in (".mp3", ".wav", ".gsm")]
+        return [safe] if Path(safe).suffix else [*(safe + ext for ext in (".mp3", ".wav", ".gsm")), safe]
 
     def _retrieve(self, remote: VicidialRecording, started: datetime, destination: Path):
         errors = []

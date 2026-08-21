@@ -28,6 +28,39 @@ from ingestion.call_grouping import (
 )
 from program_calibration import grade_program_call, grading_failure_result
 from ingestion.graded_backup import backup_pending_recordings
+from audio_validation import prepare_audio_for_transcription, normalize_audio_for_retry
+
+
+class EmptyTranscriptionError(RuntimeError):
+    pass
+
+
+def transcribe_validated_audio(engine: QAEngine, source_path: Path) -> tuple[str, dict]:
+    """Validate by content and retry one empty transcription with normalized WAV."""
+    prepared, probe, prepared_cleanup = prepare_audio_for_transcription(source_path)
+    normalized = None
+    try:
+        transcript = engine.transcribe_audio(str(prepared)).strip()
+        if not transcript:
+            normalized = normalize_audio_for_retry(source_path)
+            transcript = engine.transcribe_audio(str(normalized)).strip()
+        if not transcript:
+            raise EmptyTranscriptionError("Transcription remained empty after one normalized retry")
+        return transcript, {
+            "audio_format": probe.format_name,
+            "audio_duration_seconds": probe.duration_seconds,
+            "audio_sample_rate": probe.sample_rate,
+            "audio_channels": probe.channels,
+            "audio_bit_rate": probe.bit_rate,
+            "audio_validation_status": "valid",
+            "transcription_status": "completed",
+            "transcript_word_count": len(transcript.split()),
+        }
+    finally:
+        if prepared_cleanup:
+            prepared_cleanup.unlink(missing_ok=True)
+        if normalized:
+            normalized.unlink(missing_ok=True)
 
 
 def two_agent_not_applicable_result(metadata: dict) -> dict:
@@ -57,6 +90,9 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
         "grading_status": "NON_GRADABLE",
         "qa_outcome": "NOT_GRADABLE",
         "non_gradable_reason": "TWO_AGENT_CONVERSATION",
+        "is_gradable": False,
+        "non_gradable_reason_code": "INSUFFICIENT_CONVERSATION",
+        "non_gradable_reason_detail": "The recording contains only an incomplete two-agent handoff.",
     }
 
 
@@ -154,9 +190,46 @@ def process_downloaded_batch(
                 flush=True,
             )
 
-            transcript = engine.transcribe_audio(
-                str(local_path)
+            try:
+                transcript, validation = transcribe_validated_audio(engine, local_path)
+                metadata.update(validation)
+            except WhisperServiceUnavailable:
+                raise
+            except Exception as exc:
+                metadata.update({
+                    "audio_validation_status": "error",
+                    "transcription_status": "error",
+                    "transcript_word_count": 0,
+                    "processing_error": f"{type(exc).__name__}: transcription processing failed",
+                })
+                worker_conn.execute(
+                    "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
+                    (json.dumps(metadata), ingestion_id),
+                )
+                worker_conn.commit()
+                group_id, _ = assign_recording_to_group(worker_conn, row, metadata)
+                metadata["call_group_id"] = group_id
+                analysis = grading_failure_result("", metadata, exc)
+                analysis.update({
+                    "is_gradable": True,
+                    "processing_error": metadata["processing_error"],
+                    "review_reason": "Transcription failed for audio that could not be graded.",
+                })
+                save_evaluation(worker_conn, group_id, metadata, "", analysis)
+                update_ingestion_status(
+                    worker_conn, ingestion_id, "failed", error=metadata["processing_error"],
+                )
+                finish_group(worker_conn, group_id)
+                return {
+                    "success": False, "requeued": False, "group_id": group_id,
+                    "ingestion_id": ingestion_id, "error": metadata["processing_error"],
+                }
+
+            worker_conn.execute(
+                "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
+                (json.dumps(metadata), ingestion_id),
             )
+            worker_conn.commit()
 
             if not metadata.get("duration"):
                 metadata["duration"] = getattr(

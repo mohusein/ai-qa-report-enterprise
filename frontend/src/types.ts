@@ -30,6 +30,13 @@ export type Call = {
   grading_status?: string;
   review_reason?: string;
   processing_error?: string;
+  is_gradable?: boolean;
+  non_gradable_reason_code?: string;
+  non_gradable_reason_detail?: string;
+  audio_format?: string;
+  audio_duration_seconds?: number;
+  audio_validation_status?: string;
+  transcript_word_count?: number;
   user_group?: string;
   transfer_status?: string;
   uniqueid?: string;
