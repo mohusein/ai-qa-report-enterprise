@@ -15,3 +15,11 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
     assert "evidence.timestamp" in source
     assert "evidence.excerpt" in source
     assert "Array.isArray(criterion.evidence)" in source
+    assert "formatSpeaker(segment.speaker)" in source
+
+
+def test_frontend_layout_keeps_content_clear_of_sidebar_and_formats_transcript_rows():
+    styles = (Path(__file__).parents[1] / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
+    assert "grid-template-columns: 315px minmax(0, 1fr)" in styles
+    assert ".timestamped-transcript" in styles
+    assert ".transcript-row" in styles
