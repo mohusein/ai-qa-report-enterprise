@@ -98,6 +98,30 @@ def completed_transfer_evidence(transcript: str) -> str:
     return ""
 
 
+"""
+There was a bug in the code where the 'recorded line' criterion would 
+have a failing grade even if the speaker said 'i'm on a recorded line/speaking on 
+a recorded line'. This should fix this, and the code will handle that not the LLM.
+"""
+def recorded_line_evidence(transcript: str) -> str:
+    """Return exact evidence that the agent disclosed recording."""
+    patterns = (
+        r"\bi(?:'m| am) on (?:a|the) recorded line\b",
+        r"\b(?:we(?:'re| are)|you(?:'re| are)) on (?:a|the) recorded line\b",
+        r"\bthis (?:call|line) is being recorded\b",
+        r"\bthis (?:call|line) may be recorded\b",
+        r"\bthis is (?:a|the) recorded line\b",
+        r"\brecording this call\b",
+    )
+
+    for pattern in patterns:
+        match = re.search(pattern, transcript or "", re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+
+    return ""
+
+
 def announced_transfer_evidence(transcript: str) -> str:
     """Return exact evidence that the agent told the customer about a transfer."""
     patterns = (
