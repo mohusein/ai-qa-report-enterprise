@@ -139,6 +139,8 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         options["response_format"] = {"type": "json_object"}
     response = get_openai_client().chat.completions.create(**options)
     raw = QAEngine()._parse_llm_json(response.choices[0].message.content)
+    if not isinstance(raw.get("criteria"), list):
+        raise ValueError("Grading response did not contain a criteria array")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:
@@ -154,11 +156,16 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
                 "The agent clearly informed the customer that the call was being transferred."
             )
         verified = bool(evidence) and evidence_is_verifiable(evidence, transcript)
+        evidence_warning = None
         if evidence and not verified:
-            status, evidence = "review_required", ""
+            evidence = ""
+            evidence_warning = "Provider evidence was not a literal saved-transcript quote."
+            if status in {"fail", "partial"}:
+                status = "review_required"
         entry = {**asdict(criterion), "status": status, "evidence": evidence,
                  "timestamp": item.get("timestamp"), "rationale": str(item.get("rationale") or "").strip(),
-                 "program_rule": criterion.rule, "evidence_verified": verified}
+                 "program_rule": criterion.rule, "evidence_verified": verified,
+                 "evidence_validation_warning": evidence_warning}
         criteria.append(entry)
         if status == "fail" and criterion.severity == "critical": critical_failures.append(entry)
         elif status in {"partial", "fail"} and criterion.severity == "coaching": coaching.append(entry)
@@ -202,4 +209,25 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,
         "grading_track": "program_calibration", "loan_type": program.title(),
+        "grading_status": overall,
+        "review_reason": "; ".join(
+            str(item.get("rationale") or item.get("description") or item)
+            for item in reviews[:5]
+        ) or None,
+        "processing_error": None,
     }
+
+
+def grading_failure_result(transcript: str, metadata: dict, error: Exception) -> dict:
+    """Create a visible result for a missing/invalid grading response."""
+    classification = classify_program(transcript or "", metadata or {})
+    program = classification.get("primary_program") or "UNKNOWN"
+    program = "MAGNOLIA" if program == "MAGVA" else program
+    message = f"Grading failed: {type(error).__name__}"
+    result = _terminal_result(program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED", message)
+    result.update({
+        "processing_error": message,
+        "grading_status": "REVIEW_REQUIRED",
+        "review_reason": message,
+    })
+    return result
