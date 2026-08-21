@@ -313,7 +313,7 @@ function Calls({
                 <td>{call.transfer_status || "XFER"}</td>
                 <td>{call.qa_score == null ? "-" : call.qa_score}</td>
                 <td>
-                  <Badge value={call.overall_status || call.grading_status || "PROCESSING"} />
+                  <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
                 </td>
                 <td>{call.calibration_program || "Unmapped"}</td>
                 <td>
@@ -342,7 +342,7 @@ function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number)
     {items.map((call) => <button className="evaluation-row" key={call.evaluation_id} onClick={() => onOpen(call.evaluation_id)}>
       <span className="call-mark">{(call.calibration_program || call.client || "QA").slice(0, 2).toUpperCase()}</span>
       <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
-      <Badge value={call.overall_status || call.grading_status || "PROCESSING"} />
+      <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
     </button>)}
     {!items.length && <div className="empty">No calls match the current filters.</div>}
   </div>;
@@ -566,7 +566,7 @@ function Drawer({
             <div className="drawer-summary">
               <Metric
                 label="Result"
-                value={(item.overall_status || item.grading_status || "PROCESSING").replaceAll(
+                value={(item.final_result || item.overall_status || "PROCESSING").replaceAll(
                   "_",
                   " ",
                 )}
@@ -805,8 +805,8 @@ function App() {
         </section>}
         {page === "review" && <section className="subpage">
           <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />
-          <div className="pipeline-note">{calls.filter((x) => x.overall_status === "REVIEW_REQUIRED" || x.review_status === "needs_review").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
-          <EvaluationRows items={calls.filter((x) => x.overall_status === "REVIEW_REQUIRED" || x.review_status === "needs_review")} onOpen={setSelected} />
+          <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
+          <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
         {page === "intake" && <IntakePage />}
       </main>

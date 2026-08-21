@@ -3,9 +3,13 @@ import json
 import api.main as api
 
 
-def test_api_uses_shared_final_result_rule():
-    row = {"qa_score": 50, "overall_status": "PASS", "grading_json": "{}"}
-    assert api._canonicalize_result(row)["overall_status"] == "FAIL"
+def test_api_returns_saved_result_without_recalculating():
+    row = {"qa_score": 89, "overall_status": "PASS", "grading_json": json.dumps({
+        "critical_failures": [{"criterion_id": "ignored-for-final-result"}],
+    })}
+    result = api._canonicalize_result(row)
+    assert result["overall_status"] == "PASS"
+    assert result["final_result"] == "PASS"
 
 
 def test_evaluation_filters_legacy_empathy_without_crashing(monkeypatch):

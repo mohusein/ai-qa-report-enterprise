@@ -34,7 +34,6 @@ from config import (
 )
 from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
-from final_result import determine_final_result, pass_rate_credit
 from security import (
     create_session_token, dashboard_credentials, mask_phone,
     verify_password, verify_session_token,
@@ -177,26 +176,8 @@ def _metadata_value(metadata: dict, *keys: str) -> str | None:
 
 
 def _canonicalize_result(row: dict) -> dict:
-    grading = {}
-    raw = row.get("grading_json")
-    if raw:
-        try:
-            grading = json.loads(raw) if isinstance(raw, str) else raw
-        except (TypeError, ValueError, json.JSONDecodeError):
-            grading = {}
-    unresolved_error = bool(
-        row.get("processing_error") or row.get("calibration_routing_error")
-        or row.get("review_reason")
-        or row.get("transcript_status") not in (None, "", "completed")
-    )
-    final = determine_final_result(
-        None if unresolved_error else row.get("qa_score"),
-        row.get("grading_status") or row.get("overall_status"),
-        critical_fail=bool((grading or {}).get("critical_failures")),
-    )
-    row["overall_status"] = final
-    row["grading_status"] = final
-    row["pass_rate_credit"] = pass_rate_credit(final)
+    """Expose the result saved by the backend without recalculating it."""
+    row["final_result"] = row.get("overall_status")
     return row
 
 
@@ -263,7 +244,6 @@ def _dialer_calibration_summary(rows):
             "failed": sum(row.get("overall_status") == "FAIL" for row in matching),
             "needs_review": sum(
                 row.get("overall_status") == "REVIEW_REQUIRED"
-                or row.get("review_status") == "needs_review"
                 for row in matching
             ),
         })
@@ -426,7 +406,7 @@ def dashboard(
     total = len(rows)
     passing = sum(row.get("overall_status") == "PASS" for row in rows)
     fail = sum(row.get("overall_status") == "FAIL" for row in rows)
-    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" or row.get("review_status") == "needs_review" for row in rows)
+    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" for row in rows)
     hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in rows)
     scores = [row["qa_score"] for row in rows if row.get("qa_score") is not None]
     def counts(key):
@@ -658,7 +638,7 @@ def calls(
     if date_to:
         where.append("e.call_date<=?")
         params.append(date_to)
-    if grade == "pass": where.append("COALESCE(e.overall_status,'') IN ('PASS','PARTIAL_PASS')")
+    if grade == "pass": where.append("e.overall_status='PASS'")
     elif grade == "fail": where.append("e.overall_status='FAIL'")
     elif grade == "review": where.append("e.overall_status='REVIEW_REQUIRED'")
     clause = " WHERE " + " AND ".join(where) if where else ""

@@ -50,12 +50,13 @@ COMPLETE_TRANSCRIPT = "yes this is a complete connected customer conversation"
     [(program, criterion.criterion_id) for program, profile in PROFILES.items()
      for criterion in profile.criteria if criterion.severity == "critical"],
 )
-def test_every_critical_rule_causes_fail(monkeypatch, program, criterion_id):
+def test_critical_label_cannot_override_numeric_score(monkeypatch, program, criterion_id):
     profile = PROFILES[program]
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
-    assert result["overall_status"] == "FAIL"
-    assert result["pass_rate_credit"] is False
+    expected = "PASS" if result["score"] > 50 else "FAIL"
+    assert result["overall_status"] == expected
+    assert result["pass_rate_credit"] is (expected == "PASS")
     assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
     assert 0 <= result["score"] < 100
@@ -162,10 +163,11 @@ def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program,
     assert consent["evidence_verified"] is True
 
 
-def test_unresolved_uncertain_answer_requires_review(monkeypatch):
+def test_unresolved_uncertain_label_cannot_override_numeric_score(monkeypatch):
     install_response(monkeypatch, response_for(PROFILES["DEBT"]))
     result = calibration.grade_program_call("yes, around that amount", metadata("DEBT"))
-    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["score"] == 100
+    assert result["overall_status"] == "PASS"
     assert result["review_flags"][-1]["criterion_id"] == "GLOBAL_UNCERTAIN_ANSWER"
 
 
@@ -230,7 +232,7 @@ def test_grading_failure_has_explicit_safe_reason():
         COMPLETE_TRANSCRIPT, metadata("DEBT"), ValueError("private provider detail")
     )
     assert result["overall_status"] == "REVIEW_REQUIRED"
-    assert result["grading_status"] == "GRADING_ERROR"
+    assert result["grading_status"] == "REVIEW_REQUIRED"
     assert result["review_reason"] == "Grading failed: ValueError"
     assert "private provider detail" not in result["processing_error"]
 
@@ -247,7 +249,7 @@ def test_unverifiable_positive_evidence_does_not_force_review(monkeypatch):
     assert result["criteria"][0]["evidence_validation_warning"]
 
 
-def test_unverifiable_adverse_evidence_requires_review(monkeypatch):
+def test_unverifiable_adverse_label_cannot_override_valid_score(monkeypatch):
     profile = PROFILES["DEBT"]
     critical = next(item for item in profile.criteria if item.severity == "critical")
     response = response_for(profile, fail=critical.criterion_id)
@@ -257,4 +259,5 @@ def test_unverifiable_adverse_evidence_requires_review(monkeypatch):
     response.choices[0].message.content = json.dumps(payload)
     install_response(monkeypatch, response)
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
-    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["score"] > 50
+    assert result["overall_status"] == "PASS"

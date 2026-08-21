@@ -14,6 +14,7 @@ from engine import (
 from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from rubric import evidence_is_verifiable
+from final_result import determine_final_result, pass_rate_credit
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
 PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
@@ -59,14 +60,19 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
 
 def _terminal_result(program: str, call_type: str, status: str, reason: str,
                      confidence: float = 1.0) -> dict:
+    final_status = determine_final_result(
+        None,
+        is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
+        is_gradable=status not in {"NOT_APPLICABLE", "NON_GRADABLE"},
+    )
     return {
-        "program": program, "call_type": call_type, "overall_status": status,
-        "pass_rate_credit": PASS_RATE_CREDIT[status], "confidence": confidence,
+        "program": program, "call_type": call_type, "overall_status": final_status,
+        "pass_rate_credit": pass_rate_credit(final_status), "confidence": confidence,
         "critical_failures": [], "passed_requirements": [], "coaching_issues": [],
         "not_applicable_requirements": [], "review_flags": [reason] if reason else [],
         "summary": reason, "criteria": [], "score": None,
-        "category": "Not Applicable" if status == "NOT_APPLICABLE" else "Needs Review",
-        "review_required": status == "REVIEW_REQUIRED", "areas_of_improvement": "",
+        "category": "Not Applicable" if final_status in {"HANGUP", "NON_GRADABLE"} else "Needs Review",
+        "review_required": final_status == "REVIEW_REQUIRED", "areas_of_improvement": "",
         "rubric_version": None, "model_name": None, "grading_track": "program_calibration",
         "loan_type": program.title() if program != "UNKNOWN" else "Unknown",
     }
@@ -96,7 +102,7 @@ Criteria:
 Return strict JSON with a criteria array and a short summary."""
 
 
-def grade_program_call(transcript: str, metadata: dict) -> dict:
+def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
     metadata = dict(metadata or {})
     deterministic_transfer = completed_transfer_evidence(transcript)
     transfer_announcement = announced_transfer_evidence(transcript)
@@ -107,12 +113,12 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         metadata["transfer_announced"] = True
         metadata["transfer_announcement_evidence"] = transfer_announcement
     classification = classify_program(transcript, metadata)
-    program = classification["primary_program"]
+    program = str(forced_program or classification["primary_program"]).strip().upper()
     program = "MAGNOLIA" if program == "MAGVA" else program
     call_end = detect_call_end(transcript, metadata)
     call_type = classify_call_type(transcript, metadata, call_end)
-    confidence = float(classification.get("program_confidence") or 0)
-    if program not in PROFILES or classification.get("classification_status") == "manual_review":
+    confidence = 1.0 if forced_program and program in PROFILES else float(classification.get("program_confidence") or 0)
+    if program not in PROFILES or (not forced_program and classification.get("classification_status") == "manual_review"):
         return _terminal_result("UNKNOWN", call_type, "REVIEW_REQUIRED",
                                 "Unable to determine the correct calibration profile.", confidence)
     if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST"}:
@@ -133,6 +139,8 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         options["response_format"] = {"type": "json_object"}
     response = get_openai_client().chat.completions.create(**options)
     raw = QAEngine()._parse_llm_json(response.choices[0].message.content)
+    if not isinstance(raw.get("criteria"), list):
+        raise ValueError("Grading response did not contain a criteria array")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:
@@ -148,11 +156,16 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
                 "The agent clearly informed the customer that the call was being transferred."
             )
         verified = bool(evidence) and evidence_is_verifiable(evidence, transcript)
+        evidence_warning = None
         if evidence and not verified:
-            status, evidence = "review_required", ""
+            evidence = ""
+            evidence_warning = "Provider evidence was not a literal saved-transcript quote."
+            if status in {"fail", "partial"}:
+                status = "review_required"
         entry = {**asdict(criterion), "status": status, "evidence": evidence,
                  "timestamp": item.get("timestamp"), "rationale": str(item.get("rationale") or "").strip(),
-                 "program_rule": criterion.rule, "evidence_verified": verified}
+                 "program_rule": criterion.rule, "evidence_verified": verified,
+                 "evidence_validation_warning": evidence_warning}
         criteria.append(entry)
         if status == "fail" and criterion.severity == "critical": critical_failures.append(entry)
         elif status in {"partial", "fail"} and criterion.severity == "coaching": coaching.append(entry)
@@ -182,10 +195,11 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         for item in applicable
     )
     score = round(earned / len(applicable) * 100) if applicable else None
+    overall = determine_final_result(score)
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
-        "pass_rate_credit": PASS_RATE_CREDIT[overall], "confidence": confidence,
+        "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
         "critical_failures": critical_failures, "passed_requirements": passed,
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,
@@ -195,4 +209,25 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,
         "grading_track": "program_calibration", "loan_type": program.title(),
+        "grading_status": overall,
+        "review_reason": "; ".join(
+            str(item.get("rationale") or item.get("description") or item)
+            for item in reviews[:5]
+        ) or None,
+        "processing_error": None,
     }
+
+
+def grading_failure_result(transcript: str, metadata: dict, error: Exception) -> dict:
+    """Create a visible result for a missing/invalid grading response."""
+    classification = classify_program(transcript or "", metadata or {})
+    program = classification.get("primary_program") or "UNKNOWN"
+    program = "MAGNOLIA" if program == "MAGVA" else program
+    message = f"Grading failed: {type(error).__name__}"
+    result = _terminal_result(program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED", message)
+    result.update({
+        "processing_error": message,
+        "grading_status": "REVIEW_REQUIRED",
+        "review_reason": message,
+    })
+    return result
