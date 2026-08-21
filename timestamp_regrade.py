@@ -38,7 +38,9 @@ def create_regrade_job(batch_size: int = 10, sample: bool = False) -> dict:
                WHERE UPPER(COALESCE(r.metadata_json,'')) LIKE '%%XFER%%'
                  AND UPPER(COALESCE(e.calibration_program,e.detected_loan_type,'')) <> 'IDR'
                  AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%%\"SOURCE_PROGRAM\": \"IDR\"%%'
+                 AND COALESCE(e.grading_version,'') <> ?
                ORDER BY e.evaluation_id"""
+            , (GRADING_VERSION,)
         ).fetchall()
         if sample:
             selected, seen = [], set()

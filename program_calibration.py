@@ -196,6 +196,11 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         )
         validated_item = validated[0]
         status = validated_item["status"]
+        if status == "review_required" and not str(validated_item.get("rationale") or validated_item.get("reason") or "").strip():
+            validated_item["rationale"] = (
+                validated_item.get("evidence_validation_reason")
+                or "The grading response left this criterion unresolved without a specific supported decision."
+            )
         entry = {**asdict(criterion), **validated_item,
                  "rationale": str(validated_item.get("rationale") or validated_item.get("reason") or "").strip(),
                  "program_rule": criterion.rule,
