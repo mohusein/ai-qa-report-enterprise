@@ -35,9 +35,9 @@ def create_regrade_job(batch_size: int = 10, sample: bool = False) -> dict:
                       COALESCE(e.calibration_program,e.detected_loan_type,'UNKNOWN') AS calibration,
                       COALESCE(e.overall_status,'UNKNOWN') AS result, r.filename
                FROM CallEvaluations e JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
-               WHERE UPPER(COALESCE(r.metadata_json,'')) LIKE '%XFER%'
+               WHERE UPPER(COALESCE(r.metadata_json,'')) LIKE '%%XFER%%'
                  AND UPPER(COALESCE(e.calibration_program,e.detected_loan_type,'')) <> 'IDR'
-                 AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%\"SOURCE_PROGRAM\": \"IDR\"%'
+                 AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%%\"SOURCE_PROGRAM\": \"IDR\"%%'
                ORDER BY e.evaluation_id"""
         ).fetchall()
         if sample:
