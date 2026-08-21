@@ -519,6 +519,14 @@ function formatTimestamp(seconds?: number | null) {
   return `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
+function formatSpeaker(value?: string | null) {
+  const speaker = String(value || "").trim();
+  if (!speaker || ["unknown", "none", "null"].includes(speaker.toLowerCase())) {
+    return "Unknown speaker";
+  }
+  return speaker.replace(/^speaker\s+/i, "Speaker ");
+}
+
 
 
 function RegradePage() {
@@ -679,7 +687,7 @@ function Drawer({
                         [{formatTimestamp(segment.start)}]
                       </span>
                       <b className="transcript-speaker">
-                        Speaker {segment.speaker}:
+                        {formatSpeaker(segment.speaker)}
                       </b>
                       <span className="transcript-text">{segment.text}</span>
                     </div>
