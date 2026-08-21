@@ -26,7 +26,7 @@ from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
 )
-from program_calibration import grade_program_call
+from program_calibration import grade_program_call, grading_failure_result
 from ingestion.graded_backup import backup_pending_recordings
 
 
@@ -35,7 +35,7 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
     return {
         "program": "UNKNOWN",
         "call_type": "HANGUP_DURING_TRANSFER",
-        "overall_status": "NOT_APPLICABLE",
+        "overall_status": "NON_GRADABLE",
         "pass_rate_credit": None,
         "confidence": 0.99,
         "critical_failures": [],
@@ -54,6 +54,7 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
         "rubric_version": "not-applicable-two-agent-v1",
         "model_name": None,
         "review_required": False,
+        "grading_status": "NON_GRADABLE",
         "qa_outcome": "NOT_GRADABLE",
         "non_gradable_reason": "TWO_AGENT_CONVERSATION",
     }
@@ -352,12 +353,19 @@ def process_downloaded_batch(
                 stats["groups_graded"] += 1
 
             except Exception as exc:
-                finish_group(
-                    conn,
-                    group_id,
-                    str(exc)[:1000],
+                error_result = grading_failure_result(
+                    locals().get("transcript", ""), locals().get("metadata", {}), exc,
                 )
-
+                save_evaluation(
+                    conn, group_id, locals().get("metadata", {}),
+                    locals().get("transcript", ""), error_result,
+                )
+                print(json.dumps({
+                    "event": "grading_failed", "call_group_id": group_id,
+                    "grading_status": "REVIEW_REQUIRED",
+                    "error_type": type(exc).__name__,
+                }), flush=True)
+                finish_group(conn, group_id)
                 stats["groups_failed"] += 1
 
         backup_stats = backup_pending_recordings(conn, limit=max(1, limit * 3))
