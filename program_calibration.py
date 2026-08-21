@@ -14,6 +14,7 @@ from engine import (
 from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from rubric import evidence_is_verifiable
+from final_result import determine_final_result, pass_rate_credit
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
 PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
@@ -59,14 +60,19 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
 
 def _terminal_result(program: str, call_type: str, status: str, reason: str,
                      confidence: float = 1.0) -> dict:
+    final_status = determine_final_result(
+        None,
+        is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
+        is_gradable=status not in {"NOT_APPLICABLE", "NON_GRADABLE"},
+    )
     return {
-        "program": program, "call_type": call_type, "overall_status": status,
-        "pass_rate_credit": PASS_RATE_CREDIT[status], "confidence": confidence,
+        "program": program, "call_type": call_type, "overall_status": final_status,
+        "pass_rate_credit": pass_rate_credit(final_status), "confidence": confidence,
         "critical_failures": [], "passed_requirements": [], "coaching_issues": [],
         "not_applicable_requirements": [], "review_flags": [reason] if reason else [],
         "summary": reason, "criteria": [], "score": None,
-        "category": "Not Applicable" if status == "NOT_APPLICABLE" else "Needs Review",
-        "review_required": status == "REVIEW_REQUIRED", "areas_of_improvement": "",
+        "category": "Not Applicable" if final_status in {"HANGUP", "NON_GRADABLE"} else "Needs Review",
+        "review_required": final_status == "REVIEW_REQUIRED", "areas_of_improvement": "",
         "rubric_version": None, "model_name": None, "grading_track": "program_calibration",
         "loan_type": program.title() if program != "UNKNOWN" else "Unknown",
     }
@@ -182,10 +188,11 @@ def grade_program_call(transcript: str, metadata: dict) -> dict:
         for item in applicable
     )
     score = round(earned / len(applicable) * 100) if applicable else None
+    overall = determine_final_result(score)
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
-        "pass_rate_credit": PASS_RATE_CREDIT[overall], "confidence": confidence,
+        "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
         "critical_failures": critical_failures, "passed_requirements": passed,
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,

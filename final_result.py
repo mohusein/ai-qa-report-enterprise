@@ -9,28 +9,27 @@ NON_GRADABLE = "NON_GRADABLE"
 REVIEW_REQUIRED = "REVIEW_REQUIRED"
 
 
-def _status(value) -> str:
-    return str(value or "").strip().casefold().replace("-", "_").replace(" ", "_")
-
-
-def determine_final_result(score, status=None, critical_fail: bool = False) -> str:
-    """Return the canonical result used by storage, APIs, reports, and UI."""
-    normalized = _status(status)
-    if normalized in {"hangup", "customer_hangup", "hangup_during_transfer"}:
-        return HANGUP
-    if normalized in {"non_gradable", "not_gradable", "not_applicable"}:
-        return NON_GRADABLE
-    if critical_fail:
-        return FAIL
-    if normalized in {"partial", "partial_pass"}:
-        return PASS
+def numeric_score(score) -> float | None:
+    """Normalize finite numeric and numeric-string scores."""
     try:
-        numeric_score = float(score)
+        value = float(score)
     except (TypeError, ValueError, OverflowError):
-        return REVIEW_REQUIRED
-    if numeric_score != numeric_score or numeric_score in {float("inf"), float("-inf")}:
-        return REVIEW_REQUIRED
-    return PASS if numeric_score > 50 else FAIL
+        return None
+    if value != value or value in {float("inf"), float("-inf")}:
+        return None
+    return value
+
+
+def determine_final_result(score, is_hangup: bool = False, is_gradable: bool = True) -> str:
+    """Return the universal result; every valid score outranks every label."""
+    value = numeric_score(score)
+    if value is not None:
+        return PASS if value > 50 else FAIL
+    if is_hangup:
+        return HANGUP
+    if not is_gradable:
+        return NON_GRADABLE
+    return REVIEW_REQUIRED
 
 
 def pass_rate_credit(result: str) -> bool | None:

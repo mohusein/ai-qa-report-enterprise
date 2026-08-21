@@ -13,6 +13,7 @@ export type Call = {
   review_status: string;
   call_timestamp: string;
   overall_status?: string;
+  final_result?: string;
   qa_outcome?: string;
   non_gradable_reason?: string;
   vicidial_system?: string;
