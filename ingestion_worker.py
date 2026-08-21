@@ -8,6 +8,7 @@ from config import (
     DATABASE_URL, INGESTION_WORKER_CONCURRENCY, INGESTION_WORKER_POLL_SECONDS,
 )
 from ingestion.worker import process_downloaded_batch
+from timestamp_regrade import process_regrade_batch
 
 
 def effective_concurrency(requested: int) -> int:
@@ -21,9 +22,10 @@ def run_continuous_worker(worker_number: int) -> None:
         # Each worker claims exactly one recording/group so work is distributed
         # fairly across the pool and interrupted jobs remain recoverable.
         stats = process_downloaded_batch(limit=1)
+        stats["regrade"] = process_regrade_batch(limit=1)
         stats["worker"] = worker_number
         print(json.dumps(stats), flush=True)
-        if stats["selected"] == 0 and stats["groups_graded"] == 0:
+        if stats["selected"] == 0 and stats["groups_graded"] == 0 and stats["regrade"]["selected"] == 0:
             time.sleep(INGESTION_WORKER_POLL_SECONDS)
 
 
@@ -45,6 +47,5 @@ if __name__ == "__main__":
             ]
             for future in futures:
                 future.result()
-
 
 

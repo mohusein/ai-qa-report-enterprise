@@ -1,0 +1,54 @@
+import json
+
+import db
+import timestamp_regrade
+
+
+def test_regrade_job_is_xfer_only_idr_disabled_and_has_no_duplicates(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "regrade.db")
+    db.init_db()
+    conn = db.get_connection()
+    now = db.utc_now()
+    for number, (program, disposition) in enumerate((("DEBT", "XFER"), ("IDR", "XFER"), ("VA", "SALE")), 1):
+        group = f"group-{number}"
+        conn.execute(
+            """INSERT INTO CallGroups(call_group_id,source,grouping_method,grouping_reason,
+               latest_segment_received_at,group_status,ready_after,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?)""", (group, "test", "test", "test", now, "completed", now, now, now))
+        conn.execute(
+            """INSERT INTO IngestedRecordings(source,remote_path,filename,call_group_id,remote_size,
+               remote_modified_at,status,metadata_json,discovered_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            ("test", f"remote-{number}", f"call-{number}.mp3", group, 1, 1, "completed",
+             json.dumps({"transfer_status": disposition, "source_program": program}), now, now))
+        db.save_evaluation(conn, group, {"call_group_id": group}, "transcript", {
+            "program": program, "loan_type": program, "score": 90, "overall_status": "PASS",
+        })
+    conn.close()
+
+    job = timestamp_regrade.create_regrade_job(batch_size=3)
+    conn = db.get_connection()
+    items = conn.execute("SELECT evaluation_id FROM RegradeItems WHERE job_id=?", (job["job_id"],)).fetchall()
+    assert len(items) == 1
+    assert job["eligible_recordings"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM RegradeItems WHERE job_id=?", (job["job_id"],)).fetchone()[0] == 1
+    conn.close()
+
+
+def test_interrupted_regrade_lease_is_resumable(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "resume.db")
+    db.init_db()
+    conn = db.get_connection()
+    now = db.utc_now()
+    job_id = conn.execute(
+        "INSERT INTO RegradeJobs(grading_version,status,batch_size,created_at,updated_at) VALUES(?,?,?,?,?) RETURNING job_id",
+        (timestamp_regrade.GRADING_VERSION, "paused", 1, now, now),
+    ).fetchone()[0]
+    conn.execute(
+        """INSERT INTO RegradeItems(job_id,evaluation_id,status,updated_at)
+           VALUES(?,?,?,?)""", (job_id, 999, "processing", "2000-01-01T00:00:00+00:00"))
+    conn.commit(); conn.close()
+    timestamp_regrade.process_regrade_batch()
+    conn = db.get_connection()
+    assert conn.execute("SELECT status FROM RegradeItems WHERE job_id=?", (job_id,)).fetchone()[0] == "queued"
+    conn.close()
