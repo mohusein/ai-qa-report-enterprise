@@ -56,6 +56,11 @@ def utc_now() -> str:
 
 def rubric_score(grading: dict) -> int | None:
     """Calculate the visible score from applicable saved rubric criteria."""
+    if any(
+        isinstance(item, dict) and str(item.get("status") or "").lower() == "review_required"
+        for item in (grading.get("criteria") or [])
+    ):
+        return None
     criteria = [
         item for item in (grading.get("criteria") or [])
         if isinstance(item, dict) and item.get("status") != "not_applicable"

@@ -10,6 +10,12 @@ def test_rubric_score_uses_only_applicable_criteria():
     assert db.rubric_score({"criteria": []}) is None
 
 
+def test_rubric_score_does_not_invent_score_for_unresolved_evidence():
+    assert db.rubric_score({"criteria": [
+        {"status": "pass"}, {"status": "review_required"},
+    ]}) is None
+
+
 def test_routing_audit_fields_are_persisted(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "routing.db")
     db.init_db()
