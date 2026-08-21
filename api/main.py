@@ -653,7 +653,10 @@ def calls(
            e.selected_calibration, e.calibration_selection_method,
            e.calibration_routing_error, e.recording_id, e.disposition,
            e.transcript_status, e.transcript_length, e.grading_status,
-           e.review_reason, e.processing_error, e.grading_json, r.metadata_json""" + base + clause +
+           e.review_reason, e.processing_error, e.is_gradable,
+           e.non_gradable_reason_code, e.non_gradable_reason_detail,
+           e.audio_format, e.audio_duration_seconds, e.audio_validation_status,
+           e.transcript_word_count, e.grading_json, r.metadata_json""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -726,7 +729,9 @@ def evaluation(evaluation_id: int):
            e.calibration_selection_method, e.calibration_routing_error,
            e.recording_id, e.disposition, e.transcript_status,
            e.transcript_length, e.grading_status, e.review_reason,
-           e.processing_error
+           e.processing_error, e.is_gradable, e.non_gradable_reason_code,
+           e.non_gradable_reason_detail, e.audio_format, e.audio_duration_seconds,
+           e.audio_validation_status, e.transcript_word_count
            FROM CallEvaluations e
            WHERE e.evaluation_id=?""",
         (evaluation_id,),

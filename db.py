@@ -190,7 +190,10 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     selected_calibration TEXT, calibration_selection_method TEXT,
     calibration_routing_error TEXT, recording_id TEXT, disposition TEXT,
     transcript_status TEXT, transcript_length INTEGER, grading_status TEXT,
-    review_reason TEXT, processing_error TEXT
+    review_reason TEXT, processing_error TEXT, is_gradable INTEGER,
+    non_gradable_reason_code TEXT, non_gradable_reason_detail TEXT,
+    audio_format TEXT, audio_duration_seconds REAL,
+    audio_validation_status TEXT, transcript_word_count INTEGER
 );
 CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -301,6 +304,13 @@ def init_db():
                 "grading_status": "TEXT",
                 "review_reason": "TEXT",
                 "processing_error": "TEXT",
+                "is_gradable": "INTEGER",
+                "non_gradable_reason_code": "TEXT",
+                "non_gradable_reason_detail": "TEXT",
+                "audio_format": "TEXT",
+                "audio_duration_seconds": "REAL",
+                "audio_validation_status": "TEXT",
+                "transcript_word_count": "INTEGER",
             }.items():
                 conn.execute(
                     f"ALTER TABLE CallEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -425,6 +435,13 @@ def _migrate_sqlite(conn):
         "grading_status": "TEXT",
         "review_reason": "TEXT",
         "processing_error": "TEXT",
+        "is_gradable": "INTEGER",
+        "non_gradable_reason_code": "TEXT",
+        "non_gradable_reason_detail": "TEXT",
+        "audio_format": "TEXT",
+        "audio_duration_seconds": "REAL",
+        "audio_validation_status": "TEXT",
+        "transcript_word_count": "INTEGER",
     }.items():
         if name not in evaluation_columns:
             conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
@@ -793,8 +810,10 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             overall_status, pass_rate_credit, source_dialer, campaign_id, list_id,
             selected_calibration, calibration_selection_method, calibration_routing_error,
             recording_id, disposition, transcript_status, transcript_length,
-            grading_status, review_reason, processing_error)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            grading_status, review_reason, processing_error, is_gradable,
+            non_gradable_reason_code, non_gradable_reason_detail, audio_format,
+            audio_duration_seconds, audio_validation_status, transcript_word_count)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(call_uuid) DO UPDATE SET
             call_group_id=excluded.call_group_id,
             agent_name=excluded.agent_name, agent_id=excluded.agent_id,
@@ -825,7 +844,14 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             transcript_length=excluded.transcript_length,
             grading_status=excluded.grading_status,
             review_reason=excluded.review_reason,
-            processing_error=excluded.processing_error""",
+            processing_error=excluded.processing_error,
+            is_gradable=excluded.is_gradable,
+            non_gradable_reason_code=excluded.non_gradable_reason_code,
+            non_gradable_reason_detail=excluded.non_gradable_reason_detail,
+            audio_format=excluded.audio_format,
+            audio_duration_seconds=excluded.audio_duration_seconds,
+            audio_validation_status=excluded.audio_validation_status,
+            transcript_word_count=excluded.transcript_word_count""",
         (call_uuid, metadata.get("call_group_id"), agent_name, metadata.get("agent_id"), metadata.get("lead_phone"),
          metadata.get("call_date"), utc_now(), metadata.get("duration"),
          metadata.get("hangup"), metadata.get("transfer_ext"), analysis.get("loan_type"),
@@ -847,7 +873,13 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          metadata.get("transcript_status") or ("completed" if transcript else "missing"),
          metadata.get("transcript_length") or len(transcript or ""),
          analysis.get("grading_status") or analysis.get("overall_status"),
-         analysis.get("review_reason"), analysis.get("processing_error")),
+         analysis.get("review_reason"), analysis.get("processing_error"),
+         None if analysis.get("is_gradable") is None else int(bool(analysis.get("is_gradable"))),
+         analysis.get("non_gradable_reason_code"), analysis.get("non_gradable_reason_detail"),
+         analysis.get("audio_format") or metadata.get("audio_format"),
+         analysis.get("audio_duration_seconds") or metadata.get("audio_duration_seconds"),
+         analysis.get("audio_validation_status") or metadata.get("audio_validation_status"),
+         analysis.get("transcript_word_count") or metadata.get("transcript_word_count") or len((transcript or "").split())),
     )
     conn.commit()
 

@@ -44,7 +44,7 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
     )
     transfer_completed = bool(transfer_evidence) or bool(
         metadata.get("transfer_completed") or metadata.get("is_transfer")
-    )
+    ) or str(metadata.get("transfer_status") or metadata.get("call_status") or "").strip().upper() in {"XFER", "XFRENA"}
     if re.search(r"\b(?:call me back|callback|call back later)\b", lower) and not transfer_completed:
         return "CALLBACK_REQUEST"
     reason = str(call_end.get("call_end_reason") or "").upper()
@@ -65,6 +65,12 @@ def _terminal_result(program: str, call_type: str, status: str, reason: str,
         is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
         is_gradable=status not in {"NOT_APPLICABLE", "NON_GRADABLE"},
     )
+    reason_codes = {
+        "VOICEMAIL": "VOICEMAIL_ONLY", "DEAD_AIR": "NO_MEANINGFUL_SPEECH",
+        "WRONG_NUMBER": "CUSTOMER_NEVER_CONNECTED", "CALLBACK_REQUEST": "INSUFFICIENT_CONVERSATION",
+        "CUSTOMER_HANGUP": "CONFIRMED_HANGUP", "HANGUP_DURING_TRANSFER": "CONFIRMED_HANGUP",
+    }
+    non_gradable = final_status in {"HANGUP", "NON_GRADABLE"}
     return {
         "program": program, "call_type": call_type, "overall_status": final_status,
         "pass_rate_credit": pass_rate_credit(final_status), "confidence": confidence,
@@ -75,6 +81,10 @@ def _terminal_result(program: str, call_type: str, status: str, reason: str,
         "review_required": final_status == "REVIEW_REQUIRED", "areas_of_improvement": "",
         "rubric_version": None, "model_name": None, "grading_track": "program_calibration",
         "loan_type": program.title() if program != "UNKNOWN" else "Unknown",
+        "is_gradable": not non_gradable,
+        "non_gradable_reason_code": reason_codes.get(call_type) if non_gradable else None,
+        "non_gradable_reason_detail": reason if non_gradable else None,
+        "processing_error": reason if final_status == "REVIEW_REQUIRED" else None,
     }
 
 
@@ -209,6 +219,14 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,
         "grading_track": "program_calibration", "loan_type": program.title(),
+        "is_gradable": True,
+        "non_gradable_reason_code": None,
+        "non_gradable_reason_detail": None,
+        "audio_format": metadata.get("audio_format"),
+        "audio_duration_seconds": metadata.get("audio_duration_seconds") or metadata.get("duration"),
+        "audio_validation_status": metadata.get("audio_validation_status"),
+        "transcription_status": metadata.get("transcription_status") or "completed",
+        "transcript_word_count": metadata.get("transcript_word_count") or len((transcript or "").split()),
         "grading_status": overall,
         "review_reason": "; ".join(
             str(item.get("rationale") or item.get("description") or item)

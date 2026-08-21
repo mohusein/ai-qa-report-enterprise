@@ -7,7 +7,7 @@ import stat
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from config import (
     INGEST_DIR, SFTP_HOST, SFTP_KNOWN_HOSTS_FILE, SFTP_LOOKBACK_DAYS,
@@ -189,7 +189,8 @@ class SFTPRecordingConnector:
                 if not stat.S_ISREG(entry.st_mode):
                     continue
 
-                if not entry.filename.lower().endswith(".mp3"):
+                suffix = Path(entry.filename).suffix.casefold()
+                if suffix and suffix not in {".mp3", ".wav", ".gsm", ".ogg", ".flac", ".m4a", ".aac"}:
                     continue
 
                 found.append(
