@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import type {
   Call,
@@ -8,10 +8,11 @@ import type {
   FilterOptions,
   MetricPoint,
   SystemStatus,
+  RegradeJob,
   TranscriptSegment,
 } from "./types";
 
-type Page = "overview" | "evaluations" | "review" | "intake";
+type Page = "overview" | "evaluations" | "review" | "intake" | "regrade";
 
 type Filters = {
   dialer: string;
@@ -232,6 +233,7 @@ function Filters({
         <button className={page === "evaluations" ? "active" : ""} onClick={() => setPage("evaluations")}>Call evaluations</button>
         <button className={page === "review" ? "active" : ""} onClick={() => setPage("review")}>Human review</button>
         <button className={page === "intake" ? "active" : ""} onClick={() => setPage("intake")}>Dialer intake</button>
+        <button className={page === "regrade" ? "active" : ""} onClick={() => setPage("regrade")}>Timestamp regrading</button>
       </nav>
       <div className="sidebar-heading">
         <p className="eyebrow">FILTERS</p>
@@ -519,6 +521,44 @@ function formatTimestamp(seconds?: number | null) {
 
 
 
+function RegradePage() {
+  const [job, setJob] = useState<RegradeJob>({ status: "not_started", counts: {} });
+  const [message, setMessage] = useState("");
+  const refresh = () => api<RegradeJob>("/api/v1/admin/regrade").then(setJob).catch(() => {});
+  useEffect(() => { refresh(); const timer = window.setInterval(refresh, 3000); return () => window.clearInterval(timer); }, []);
+  async function start(sample: boolean) {
+    setJob(await api<RegradeJob>("/api/v1/admin/regrade", { method: "POST", body: JSON.stringify({ batch_size: 10, sample }) }));
+    setMessage(sample ? "Representative sample queued." : "Full eligible regrade queued.");
+  }
+  async function action(value: string) {
+    if (!job.job_id) return;
+    await api(`/api/v1/admin/regrade/${job.job_id}/action`, { method: "POST", body: JSON.stringify({ action: value }) });
+    refresh();
+  }
+  const count = (name: string) => Number(job.counts?.[name] || 0);
+  return <section className="subpage">
+    <PageIntro title="Timestamp evidence regrading" copy="Safely regrade XFER calls with validated Whisper segment evidence and preserved audit history." />
+    <div className="summary-grid">
+      <Metric label="Eligible" value={String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} />
+      <Metric label="Progress" value={`${job.progress_percentage || 0}%`} detail={job.status.replaceAll("_", " ")} />
+      <Metric label="Completed" value={String(count("completed"))} detail={`${count("review_required")} review required`} />
+      <Metric label="Failed" value={String(count("failed"))} detail={`${count("queued")} queued · ${count("processing")} processing`} />
+    </div>
+    <section className="panel">
+      <h3>Regrade controls</h3>
+      <p>Run and validate a representative sample before starting the complete eligible population.</p>
+      <div className="review-actions">
+        <button className="primary" onClick={() => start(true)}>Start sample</button>
+        <button onClick={() => action("pause")}>Pause</button>
+        <button onClick={() => action("resume")}>Resume</button>
+        <button onClick={() => action("retry_failed")}>Retry failed</button>
+        <button onClick={() => start(false)}>Start full regrade</button>
+      </div>
+      {message && <p className="success-text">{message}</p>}
+    </section>
+  </section>;
+}
+
 function Drawer({
   id,
   user,
@@ -533,6 +573,14 @@ function Drawer({
     [notes, setNotes] = useState(""),
     [score, setScore] = useState(""),
     [message, setMessage] = useState("");
+  const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
+  function seekEvidence(evidence: any) {
+    const id = Number(evidence.ingestion_id || item?.recordings?.[0]?.ingestion_id);
+    const player = audioPlayers.current[id];
+    if (!player) return;
+    player.currentTime = Number(evidence.seek_seconds ?? evidence.start_seconds ?? 0);
+    void player.play();
+  }
   useEffect(() => {
     Promise.all([
       api<Evaluation>(`/api/v1/evaluations/${id}`),
@@ -615,6 +663,7 @@ function Drawer({
             {item.recordings?.map((recording) => (
               <audio
                 key={recording.ingestion_id}
+                ref={(node) => { audioPlayers.current[recording.ingestion_id] = node; }}
                 controls
                 src={audioUrl(recording.ingestion_id)}
               />
@@ -662,11 +711,13 @@ function Drawer({
                       </b>
                       <Badge value={criterion.status || "UNAVAILABLE"} />
                     </summary>
-                    <p>
-                      {criterion.evidence ||
-                        criterion.rationale ||
-                        "No supporting evidence recorded."}
-                    </p>
+                    <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
+                    {Array.isArray(criterion.evidence) && criterion.evidence.length ? criterion.evidence.map((evidence: any, evidenceIndex: number) => (
+                      <div className="evidence-row" key={`${evidence.timestamp}-${evidenceIndex}`}>
+                        <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
+                        <span><b>{evidence.speaker || "Unknown Speaker"}</b> — “{evidence.excerpt}”</span>
+                      </div>
+                    )) : <p>{criterion.evidence_type === "ABSENCE" ? (criterion.reason || "Required statement was not found in the complete transcript.") : "No validated timestamped evidence recorded."}</p>}
                   </details>
                 ))
               ) : (
@@ -768,7 +819,7 @@ function App() {
       <Filters filters={filters} setFilters={setFilters} options={options} page={page} setPage={setPage} />
       <main className="main-content">
         <header className="topbar">
-          <h1>{page === "overview" ? "Overview" : page === "evaluations" ? "Call evaluations" : page === "review" ? "Human review" : "Dialer intake"}</h1>
+          <h1>{page === "overview" ? "Overview" : page === "evaluations" ? "Call evaluations" : page === "review" ? "Human review" : page === "regrade" ? "Timestamp regrading" : "Dialer intake"}</h1>
           <div className="topbar-meta">
             <span className="status-dot" />
             Pipeline operational
@@ -847,6 +898,7 @@ function App() {
           <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
         {page === "intake" && <IntakePage />}
+        {page === "regrade" && <RegradePage />}
       </main>
       {selected && (
         <Drawer id={selected} user={user} close={() => setSelected(null)} />

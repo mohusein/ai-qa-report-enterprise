@@ -62,11 +62,15 @@ export type Criterion = {
   description?: string;
   name?: string;
   status?: string;
-  evidence?: string;
+  evidence?: string | EvidenceSegment[];
   timestamp?: string;
   rationale?: string;
   program_rule?: string;
   severity?: string;
+};
+export type EvidenceSegment = {
+  start_seconds: number; end_seconds: number; timestamp: string; speaker: string;
+  excerpt: string; ingestion_id?: number; recording_id?: string; seek_seconds?: number;
 };
 export type Evaluation = Call & {
   qa_feedback?: string;
@@ -112,6 +116,10 @@ export type SystemStatus = {
   stale: number;
   queue: { status: string; count: number }[];
   failures: Ingestion[];
+};
+export type RegradeJob = {
+  job_id?: number; status: string; total_recordings?: number; eligible_recordings?: number;
+  progress_percentage?: number; counts: Record<string, number>; grading_version?: string;
 };
 export type ConnectorHealth = {
   connectors: Record<string, {

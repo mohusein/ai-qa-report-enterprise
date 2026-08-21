@@ -11,3 +11,7 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
     assert "qa_score <= 50" not in source
     assert "non_gradable_reason_detail" in source
     assert "non_gradable_reason_code" in source
+    assert "player.currentTime" in source
+    assert "evidence.timestamp" in source
+    assert "evidence.excerpt" in source
+    assert "Array.isArray(criterion.evidence)" in source
