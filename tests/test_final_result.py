@@ -30,6 +30,10 @@ def test_valid_score_overrides_hangup_or_non_gradable_flags():
     assert determine_final_result(89, is_hangup=True, is_gradable=False) == "PASS"
 
 
+def test_approved_magnolia_auto_fail_can_override_numeric_pass():
+    assert determine_final_result(89, approved_auto_fail=True) == "FAIL"
+
+
 @pytest.mark.parametrize("calibration", ["DEBT", "VA", "MAGNOLIA"])
 def test_score_rule_is_identical_for_every_calibration(calibration):
     assert calibration

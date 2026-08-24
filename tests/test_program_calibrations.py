@@ -65,12 +65,19 @@ def test_critical_label_cannot_override_numeric_score(monkeypatch, program, crit
     profile = PROFILES[program]
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
-    expected = "PASS" if result["score"] > 50 else "FAIL"
+    criterion = next(x for x in profile.criteria if x.criterion_id == criterion_id)
+    expected = "FAIL" if program == "MAGNOLIA" and result["critical_failures"] else (
+        "PASS" if result["score"] > 50 else "FAIL"
+    )
     assert result["overall_status"] == expected
     assert result["pass_rate_credit"] is (expected == "PASS")
-    assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
+    if not (program == "MAGNOLIA" and criterion.conditional):
+        assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
-    assert 0 <= result["score"] < 100
+    if program == "MAGNOLIA" and criterion.conditional and not result["critical_failures"]:
+        assert result["score"] == 100
+    else:
+        assert 0 <= result["score"] < 100
 
 
 @pytest.mark.parametrize(
@@ -86,8 +93,12 @@ def test_coaching_issue_is_partial_pass_and_gets_pass_credit(monkeypatch, progra
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     assert result["overall_status"] == "PASS"
     assert result["pass_rate_credit"] is True
-    assert result["coaching_issues"][0]["criterion_id"] == coaching.criterion_id
-    assert 0 < result["score"] < 100
+    if result["coaching_issues"]:
+        assert result["coaching_issues"][0]["criterion_id"] == coaching.criterion_id
+    if result["coaching_issues"]:
+        assert 0 < result["score"] < 100
+    else:
+        assert result["score"] == 100
 
 
 @pytest.mark.parametrize("program", PROFILES)
@@ -96,7 +107,7 @@ def test_complete_passing_calibration_has_numeric_score(monkeypatch, program):
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     assert result["overall_status"] == "PASS"
     assert result["score"] == 100
-    assert "Equal-weight" in result["score_basis"]
+    assert "Weighted" in result["score_basis"]
 
 
 def test_metadata_routing_precedes_transcript_inference(monkeypatch):

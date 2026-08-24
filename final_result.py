@@ -20,10 +20,13 @@ def numeric_score(score) -> float | None:
     return value
 
 
-def determine_final_result(score, is_hangup: bool = False, is_gradable: bool = True) -> str:
+def determine_final_result(score, is_hangup: bool = False, is_gradable: bool = True,
+                           approved_auto_fail: bool = False) -> str:
     """Return the universal result; every valid score outranks every label."""
     value = numeric_score(score)
     if value is not None:
+        if approved_auto_fail:
+            return FAIL
         return PASS if value > 50 else FAIL
     if is_hangup:
         return HANGUP

@@ -154,3 +154,15 @@ def test_backfill_corrects_and_audits_historical_inconsistent_record(tmp_path, m
     assert audits == 1
     assert first_report == {"inspected": 1, "changed": 1}
     assert second_report == {"inspected": 1, "changed": 0}
+def test_approved_magnolia_auto_fail_is_persisted(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "magnolia.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "mor-auto-fail", {}, "you are qualified", {
+        "program": "MAGNOLIA", "call_type": "COMPLETE_CALL", "score": 89,
+        "rubric_version": "magnolia-green-2026.08-v2", "approved_auto_fail": True,
+        "critical_failures": [{"criterion_id": "MAG-COMPLIANCE-LANGUAGE"}],
+    })
+    row = conn.execute("SELECT overall_status,qa_score FROM CallEvaluations WHERE call_uuid='mor-auto-fail'").fetchone()
+    conn.close()
+    assert tuple(row) == ("FAIL", 89.0)

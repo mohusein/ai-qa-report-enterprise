@@ -22,6 +22,12 @@ PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
                     "NOT_APPLICABLE": None, "REVIEW_REQUIRED": None}
 UNCERTAIN = re.compile(r"\b(?:maybe|not sure|around|i think|should be|i hope|whatever you say)\b", re.I)
 CLARIFIED = re.compile(r"\b(?:to the best of your knowledge|safe to (?:say|mark)|so (?:that is|it's)|correct\??|is that right)\b", re.I)
+MAGNOLIA_PROHIBITED = re.compile(
+    r"\b(?:you(?:'re| are) (?:qualified|approved)|you qualify|will benefit|can benefit|"
+    r"affiliated with (?:the )?(?:va|government)|not (?:a )?refinance|do not have to refinance)\b",
+    re.I,
+)
+MAGNOLIA_CALLBACK = re.compile(r"\b833\D*800\D*1440\b|\beight three three\s*,?\s*eight hundred\s*,?\s*fourteen forty\b", re.I)
 
 
 def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
@@ -116,6 +122,32 @@ Criteria:
 Return strict JSON with a criteria array and a short summary."""
 
 
+def _apply_magnolia_overrides(supplied: dict, transcript: str, metadata: dict) -> None:
+    """Apply only deterministic rules explicitly documented by Magnolia v2."""
+    disposition = str(metadata.get("transfer_status") or metadata.get("call_status") or "").strip().upper()
+    lower = (transcript or "").casefold()
+    def not_applicable(cid: str, reason: str):
+        if cid in supplied:
+            supplied[cid].update(status="not_applicable", evidence=[], rationale=reason)
+    if not re.search(r"\b(?:va|veteran|military|armed forces|served)\b", lower):
+        not_applicable("MAG-VA-VETERAN", "The VA/military branch was not triggered.")
+        not_applicable("MAG-VA-DISABILITY", "The VA/military branch was not triggered.")
+    if not re.search(r"\b(?:debt relief|credit.card debt|enrolled with|minimum payments)\b", lower):
+        not_applicable("MAG-DEBT-BRANCH", "The debt-relief branch was not triggered.")
+    if not re.search(r"\b(?:not interested|don'?t want|no thank|call back|too busy|why are you calling)\b", lower):
+        not_applicable("MAG-OBJECTION-HANDLING", "No homeowner objection occurred.")
+    if disposition == "XFRENA" and "MAG-XFER-HANDOFF" in supplied:
+        not_applicable("MAG-XFER-HANDOFF", "Live banker handoff does not apply to XFRENA.")
+    if disposition == "XFER" and "MAG-XFRENA-ATTEMPT" in supplied:
+        not_applicable("MAG-XFRENA-ATTEMPT", "No-answer procedure does not apply to XFER.")
+    callback = MAGNOLIA_CALLBACK.search(transcript or "")
+    if callback and "MAG-CALLBACK-NUMBER" in supplied:
+        supplied["MAG-CALLBACK-NUMBER"].update(status="pass", evidence=callback.group(0), rationale="Approved callback number was provided.")
+    prohibited = MAGNOLIA_PROHIBITED.search(transcript or "")
+    if prohibited and "MAG-COMPLIANCE-LANGUAGE" in supplied:
+        supplied["MAG-COMPLIANCE-LANGUAGE"].update(status="fail", evidence=prohibited.group(0), rationale="Documented prohibited Magnolia claim was spoken.")
+
+
 def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
     metadata = dict(metadata or {})
     deterministic_transfer = completed_transfer_evidence(transcript)
@@ -176,6 +208,8 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     if raw is None:
         raise ValueError("Grading response did not contain usable criteria")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
+    if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v2":
+        _apply_magnolia_overrides(supplied, transcript, metadata)
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:
         item = supplied.get(criterion.criterion_id, {})
@@ -204,6 +238,10 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         entry = {**asdict(criterion), **validated_item,
                  "rationale": str(validated_item.get("rationale") or validated_item.get("reason") or "").strip(),
                  "program_rule": criterion.rule,
+                 "evidence_timestamp": (
+                     validated_item.get("evidence", [{}])[0].get("start_seconds")
+                     if validated_item.get("evidence") else None
+                 ),
                  "evidence_validation_warning": validated_item.get("evidence_validation_reason")}
         criteria.append(entry)
         if status == "fail" and criterion.severity == "critical": critical_failures.append(entry)
@@ -228,24 +266,29 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     # Report a transparent rubric-completion percentage alongside the categorical
     # result. Every applicable criterion has equal weight: pass=1, partial=.5,
     # fail/review=0. Not-applicable branches do not dilute the score.
-    applicable = [item for item in criteria if item["status"] != "not_applicable"]
+    applicable = [item for item in criteria if item["status"] != "not_applicable" and item.get("points", 1) > 0]
     earned = sum(
-        1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0
+        float(item.get("points", 1)) * (1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0)
         for item in applicable
     )
+    available = sum(float(item.get("points", 1)) for item in applicable)
     score = None if any(item["status"] == "review_required" for item in criteria) else (
-        round(earned / len(applicable) * 100) if applicable else None
+        round(earned / available * 100, 2) if available else None
     )
-    overall = determine_final_result(score)
+    approved_auto_failures = [item for item in critical_failures if item.get("approved_auto_fail")]
+    approved_auto_fail = program == "MAGNOLIA" and bool(approved_auto_failures)
+    overall = determine_final_result(score, approved_auto_fail=approved_auto_fail)
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
         "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
         "critical_failures": critical_failures, "passed_requirements": passed,
+        "approved_auto_fail": approved_auto_fail,
+        "approved_auto_failures": approved_auto_failures,
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,
         "score": score, "category": program, "review_required": overall == "REVIEW_REQUIRED",
-        "score_basis": "Equal-weight applicable criteria: pass=100%, partial=50%, fail/review=0%",
+        "score_basis": "Weighted applicable criteria: pass=100%, partial=50%, fail/review=0%",
         "areas_of_improvement": "; ".join(x["description"] for x in coaching),
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,
