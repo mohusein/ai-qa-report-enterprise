@@ -715,9 +715,13 @@ function Drawer({
                 <div className="timestamped-transcript">
                   {segments.map((segment, index) => (
                     <div className="transcript-row" key={index}>
-                      <span className="transcript-time">
-                        [{formatTimestamp(segment.start)}]
-                      </span>
+                     <button
+                        type="button"
+                        className="transcript-time"
+                        onClick={() => playSegment(segment.start, segment.end)}
+                        >
+                        ▶ {formatTimestamp(segment.start)}
+                     </button>
                       <b className="transcript-speaker">
                         {formatSpeaker(segment.speaker)}
                       </b>
