@@ -395,7 +395,7 @@ button {
 .app-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 245px 1fr;
+  grid-template-columns: 315px minmax(0, 1fr);
 }
 .sidebar {
   position: fixed;
@@ -874,6 +874,44 @@ td small {
 .panel audio {
   width: 100%;
   margin-top: 15px;
+}
+.timestamped-transcript {
+  display: grid;
+  max-height: 440px;
+  overflow: auto;
+  border: 1px solid #e3e7eb;
+  border-radius: 9px;
+  background: #fbfcfd;
+}
+.transcript-row {
+  display: grid;
+  grid-template-columns: 58px minmax(105px, auto) minmax(0, 1fr);
+  align-items: start;
+  column-gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #edf0f2;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+.transcript-row:last-child { border-bottom: 0; }
+.transcript-time {
+  color: #2876a7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.transcript-speaker {
+  color: #34475b;
+  white-space: nowrap;
+}
+.transcript-speaker::after { content: ":"; }
+.transcript-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #202b36;
+}
+@media (max-width: 600px) {
+  .transcript-row { grid-template-columns: 52px minmax(0, 1fr); }
+  .transcript-text { grid-column: 2; }
 }
 .panel > p {
   font-size: 0.79rem;
