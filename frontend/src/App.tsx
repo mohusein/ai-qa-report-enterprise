@@ -587,32 +587,44 @@ function Drawer({
     // Audio player used by timestamp/evidence playback
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  function playSegment(start?: number | null, end?: number | null) {
-    const audio = audioRef.current;
+ function playSegment(start?: number | null, end?: number | null) {
+  const audio = audioRef.current;
 
-    if (!audio || start == null) return;
-
-    const playFrom = Math.max(0, start - 2);
-    const playUntil = Math.max(
-      playFrom + 3,
-      (end ?? start + 6) + 2
-    );
-
-    audio.currentTime = playFrom;
-
-    void audio.play();
-
-    const stopAtEnd = () => {
-      if (audio.currentTime >= playUntil) {
-        audio.pause();
-        audio.removeEventListener("timeupdate", stopAtEnd);
-      }
-    };
-
-    audio.addEventListener("timeupdate", stopAtEnd);
+  if (!audio || start == null) {
+    console.log("No audio player or timestamp available", {
+      audio,
+      start,
+      end,
+    });
+    return;
   }
 
-  useEffect(() => {
+  const playFrom = Math.max(0, Number(start) - 2);
+  const playUntil = Math.max(
+    playFrom + 3,
+    Number(end ?? start + 6) + 2,
+  );
+
+  console.log("Playing timestamp:", {
+    start,
+    end,
+    playFrom,
+    playUntil,
+  });
+
+  audio.currentTime = playFrom;
+
+  const stopPlayback = () => {
+    if (audio.currentTime >= playUntil) {
+      audio.pause();
+      audio.removeEventListener("timeupdate", stopPlayback);
+    }
+  };
+
+  audio.addEventListener("timeupdate", stopPlayback);
+
+  void audio.play();
+}
 
   const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
   function seekEvidence(evidence: any) {
