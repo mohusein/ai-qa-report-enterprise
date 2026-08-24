@@ -376,7 +376,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
                 "start": start, "end": max(start, end),
                 "recording_start_seconds": float(stored.get("start") or 0),
                 "text": str(stored.get("text") or "").strip(),
-                "speaker": stored.get("speaker") or "Unknown Speaker",
+                "speaker": stored.get("speaker"),
                 "words": stored.get("words") if isinstance(stored.get("words"), list) else [],
             })
         sections.append(

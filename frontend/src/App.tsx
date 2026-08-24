@@ -521,15 +521,38 @@ function formatTimestamp(seconds?: number | null) {
   return `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
-function formatSpeaker(value?: string | null) {
-  const speaker = String(value || "").trim();
-  if (!speaker || ["unknown", "none", "null"].includes(speaker.toLowerCase())) {
-    return "Unknown speaker";
+function formatSpeaker(value?: string | number | null) {
+  if (value === null || value === undefined || value === "") {
+    return "Speaker";
   }
-  return speaker.replace(/^speaker\s+/i, "Speaker ");
+
+  const speaker = String(value).trim();
+  const normalized = speaker.toLowerCase();
+
+  if (
+    normalized === "unknown" ||
+    normalized === "unknown speaker" ||
+    normalized === "unknown caller" ||
+    normalized === "none" ||
+    normalized === "null"
+  ) {
+    return "Speaker";
+  }
+
+  // Numeric diarization values: 0, 1, 2...
+  if (/^\d+$/.test(speaker)) {
+    return `Speaker ${speaker}`;
+  }
+
+  // Normalize values such as "speaker 0" or "Speaker 1".
+  const speakerMatch = speaker.match(/^speaker\s*(\d+)$/i);
+
+  if (speakerMatch) {
+    return `Speaker ${speakerMatch[1]}`;
+  }
+
+  return speaker;
 }
-
-
 
 function RegradePage() {
   const [job, setJob] = useState<RegradeJob>({ status: "not_started", counts: {} });
@@ -783,13 +806,17 @@ function Drawer({
       </button>
 
       <span>
-        <b>
-          {evidence.speaker ||
-            evidence.role ||
-            (evidence.speaker_id != null
-              ? `Speaker ${evidence.speaker_id}`
-              : "Speaker")}
-        </b>{" "}
+       <b>
+  {evidence.speaker &&
+  !["unknown", "unknown speaker", "unknown caller", "none", "null"].includes(
+    String(evidence.speaker).trim().toLowerCase()
+  )
+    ? evidence.speaker
+    : evidence.role ||
+      (evidence.speaker_id != null
+        ? `Speaker ${evidence.speaker_id}`
+        : "Speaker")}
+       </b>
         — “{evidence.excerpt}”
       </span>
     </div>

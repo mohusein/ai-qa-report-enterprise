@@ -38,7 +38,7 @@ def normalize_segments(raw_segments: Iterable[dict], duration: object = None) ->
             continue
         speaker = str(raw.get("speaker") or "").strip()
         if not speaker or speaker.upper() in {"UNKNOWN", "NONE", "NULL"}:
-            speaker = "Unknown Speaker"
+            speaker = None
         normalized.append({"start": start, "end": end, "text": str(raw["text"]).strip(), "speaker": speaker,
                            "ingestion_id": raw.get("ingestion_id"), "recording_id": raw.get("recording_id"),
                            "recording_start_seconds": raw.get("recording_start_seconds", start)})
@@ -65,7 +65,7 @@ def locate_excerpt(excerpt: object, segments: list[dict], duration: object = Non
                     "start_seconds": start,
                     "end_seconds": end,
                     "timestamp": format_timestamp(start, end),
-                    "speaker": speakers.pop() if len(speakers) == 1 else "Unknown Speaker",
+                    "speaker": speakers.pop() if len(speakers) == 1 else None,
                     "excerpt": str(excerpt).strip(),
                     "ingestion_id": selected[0].get("ingestion_id"),
                     "recording_id": selected[0].get("recording_id"),
