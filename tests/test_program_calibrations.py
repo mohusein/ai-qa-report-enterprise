@@ -39,7 +39,18 @@ def install_response(monkeypatch, response):
 
 
 def metadata(program):
-    return {"database_program": program, "duration": 300, "audio_usable": True}
+    return {
+        "database_program": program, "duration": 300, "audio_usable": True,
+        "timestamp_source": "stored_whisper_segments",
+        "timestamp_segments": [{
+            "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
+            "text": (
+                "yes this is a complete connected customer conversation. "
+                "Hi specialist, I got Christine on the line here. "
+                "My next step is to bring the specialist on to go over your options."
+            ),
+        }],
+    }
 
 
 COMPLETE_TRANSCRIPT = "yes this is a complete connected customer conversation"
@@ -237,19 +248,19 @@ def test_grading_failure_has_explicit_safe_reason():
     assert "private provider detail" not in result["processing_error"]
 
 
-def test_unverifiable_positive_evidence_does_not_force_review(monkeypatch):
+def test_unverifiable_positive_evidence_forces_review_after_retry(monkeypatch):
     response = response_for(PROFILES["DEBT"])
     payload = json.loads(response.choices[0].message.content)
     payload["criteria"][0]["evidence"] = "a paraphrase that is not in the transcript"
     response.choices[0].message.content = json.dumps(payload)
     install_response(monkeypatch, response)
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
-    assert result["overall_status"] == "PASS"
-    assert result["criteria"][0]["evidence_verified"] is False
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["criteria"][0]["evidence_verified"] is not True
     assert result["criteria"][0]["evidence_validation_warning"]
 
 
-def test_unverifiable_adverse_label_cannot_override_valid_score(monkeypatch):
+def test_unverifiable_adverse_label_requires_review(monkeypatch):
     profile = PROFILES["DEBT"]
     critical = next(item for item in profile.criteria if item.severity == "critical")
     response = response_for(profile, fail=critical.criterion_id)
@@ -259,5 +270,5 @@ def test_unverifiable_adverse_label_cannot_override_valid_score(monkeypatch):
     response.choices[0].message.content = json.dumps(payload)
     install_response(monkeypatch, response)
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
-    assert result["score"] > 50
-    assert result["overall_status"] == "PASS"
+    assert result["score"] is None
+    assert result["overall_status"] == "REVIEW_REQUIRED"

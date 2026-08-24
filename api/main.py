@@ -43,6 +43,7 @@ from transcription import (
     WhisperServiceUnavailable,
 )
 from vicidial_db_sync import read_health, sync_all
+from timestamp_regrade import create_regrade_job, job_status, set_job_status
 
 
 app = FastAPI(title="AI QA Report API", version="1.0.0")
@@ -95,6 +96,15 @@ class ReviewRequest(BaseModel):
 
 class RetryRequest(BaseModel):
     reason: str = Field(default="Manual retry from operations dashboard", max_length=500)
+
+
+class RegradeStartRequest(BaseModel):
+    batch_size: int = Field(default=10, ge=1, le=100)
+    sample: bool = True
+
+
+class RegradeActionRequest(BaseModel):
+    action: str
 
 
 class ConnectorSyncRequest(BaseModel):
@@ -732,6 +742,7 @@ def evaluation(evaluation_id: int):
            e.processing_error, e.is_gradable, e.non_gradable_reason_code,
            e.non_gradable_reason_detail, e.audio_format, e.audio_duration_seconds,
            e.audio_validation_status, e.transcript_word_count
+           ,e.grading_version, e.regraded_at, e.regrade_status, e.regrade_error
            FROM CallEvaluations e
            WHERE e.evaluation_id=?""",
         (evaluation_id,),
@@ -831,6 +842,24 @@ def system_status():
         "failed": sum(int(x["count"]) for x in counts if "failed" in x["status"]),
         "active": sum(int(x["count"]) for x in counts if x["status"] in {"discovered","downloading","queued","processing","transcribing","grading"}),
         "stale": int(stale)}
+
+
+@app.get("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
+def regrade_status(job_id: int | None = None):
+    return job_status(job_id)
+
+
+@app.post("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
+def start_regrade(request: RegradeStartRequest):
+    return create_regrade_job(request.batch_size, request.sample)
+
+
+@app.post("/api/v1/admin/regrade/{job_id}/action", dependencies=[Depends(require_api_key)])
+def regrade_action(job_id: int, request: RegradeActionRequest):
+    try:
+        return set_job_status(job_id, request.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/connectors/health", dependencies=[Depends(require_api_key)])

@@ -56,6 +56,11 @@ def utc_now() -> str:
 
 def rubric_score(grading: dict) -> int | None:
     """Calculate the visible score from applicable saved rubric criteria."""
+    if any(
+        isinstance(item, dict) and str(item.get("status") or "").lower() == "review_required"
+        for item in (grading.get("criteria") or [])
+    ):
+        return None
     criteria = [
         item for item in (grading.get("criteria") or [])
         if isinstance(item, dict) and item.get("status") != "not_applicable"
@@ -193,7 +198,28 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     review_reason TEXT, processing_error TEXT, is_gradable INTEGER,
     non_gradable_reason_code TEXT, non_gradable_reason_detail TEXT,
     audio_format TEXT, audio_duration_seconds REAL,
-    audio_validation_status TEXT, transcript_word_count INTEGER
+    audio_validation_status TEXT, transcript_word_count INTEGER,
+    grading_version TEXT, regraded_at TEXT, regrade_status TEXT, regrade_error TEXT
+);
+CREATE TABLE IF NOT EXISTS EvaluationGradeHistory (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT, evaluation_id INTEGER NOT NULL,
+    call_uuid TEXT NOT NULL, grading_version TEXT, snapshot_json TEXT NOT NULL,
+    replaced_at TEXT NOT NULL, regrade_job_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS RegradeJobs (
+    job_id INTEGER PRIMARY KEY AUTOINCREMENT, grading_version TEXT NOT NULL,
+    status TEXT NOT NULL, batch_size INTEGER NOT NULL DEFAULT 10,
+    total_recordings INTEGER NOT NULL DEFAULT 0, eligible_recordings INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS RegradeItems (
+    item_id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL,
+    evaluation_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0, previous_grading_version TEXT,
+    new_grading_version TEXT, calibration_used TEXT, calibration_version TEXT,
+    transcription_model TEXT, grading_model TEXT, final_score REAL, final_result TEXT,
+    error TEXT, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL,
+    UNIQUE(job_id, evaluation_id)
 );
 CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -311,6 +337,10 @@ def init_db():
                 "audio_duration_seconds": "REAL",
                 "audio_validation_status": "TEXT",
                 "transcript_word_count": "INTEGER",
+                "grading_version": "TEXT",
+                "regraded_at": "TEXT",
+                "regrade_status": "TEXT",
+                "regrade_error": "TEXT",
             }.items():
                 conn.execute(
                     f"ALTER TABLE CallEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -442,6 +472,10 @@ def _migrate_sqlite(conn):
         "audio_duration_seconds": "REAL",
         "audio_validation_status": "TEXT",
         "transcript_word_count": "INTEGER",
+        "grading_version": "TEXT",
+        "regraded_at": "TEXT",
+        "regrade_status": "TEXT",
+        "regrade_error": "TEXT",
     }.items():
         if name not in evaluation_columns:
             conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
@@ -881,6 +915,11 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          analysis.get("audio_validation_status") or metadata.get("audio_validation_status"),
          analysis.get("transcript_word_count") or metadata.get("transcript_word_count") or len((transcript or "").split())),
     )
+    if analysis.get("grading_version"):
+        conn.execute(
+            "UPDATE CallEvaluations SET grading_version=? WHERE call_uuid=?",
+            (analysis.get("grading_version"), call_uuid),
+        )
     conn.commit()
 
 
