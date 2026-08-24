@@ -802,27 +802,75 @@ def evaluation(evaluation_id: int):
     return result
 
 
-@app.get("/api/v1/evaluations/{evaluation_id}/segments", dependencies=[Depends(require_api_key)])
+@app.get(
+    "/api/v1/evaluations/{evaluation_id}/segments",
+    dependencies=[Depends(require_api_key)],
+)
 def evaluation_segments(evaluation_id: int):
-    rows = fetch_rows("""SELECT r.ingestion_id, r.filename, r.transcription_segments_json,
-        r.segment_number, m.segment_order FROM CallEvaluations e
-        JOIN CallGroupRecordings m ON m.call_group_id=e.call_group_id
-        JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id
-        WHERE e.evaluation_id=? ORDER BY COALESCE(r.segment_number,m.segment_order),r.ingestion_id""", (evaluation_id,))
-    items, offset = [], 0.0
+    rows = fetch_rows(
+        """
+        SELECT
+            r.ingestion_id,
+            r.filename,
+            r.transcription_segments_json,
+            r.segment_number,
+            m.segment_order,
+            e.agent_name
+        FROM CallEvaluations e
+        JOIN CallGroupRecordings m
+            ON m.call_group_id = e.call_group_id
+        JOIN IngestedRecordings r
+            ON r.ingestion_id = m.ingestion_id
+        WHERE e.evaluation_id = ?
+        ORDER BY
+            COALESCE(r.segment_number, m.segment_order),
+            r.ingestion_id
+        """,
+        (evaluation_id,),
+    )
+
+    items = []
+    offset = 0.0
+
     for row in rows:
-        try: segments = json.loads(row.get("transcription_segments_json") or "[]")
-        except (TypeError, json.JSONDecodeError): segments = []
+        try:
+            segments = json.loads(
+                row.get("transcription_segments_json") or "[]"
+            )
+        except (TypeError, json.JSONDecodeError):
+            segments = []
+
         maximum = 0.0
+
         for segment in segments:
-            if not isinstance(segment, dict): continue
-            start = float(segment.get("start") or 0); end = float(segment.get("end") or start)
-            items.append({"ingestion_id": row["ingestion_id"], "filename": row["filename"],
-                "speaker": segment.get("speaker") or "UNKNOWN", "text": segment.get("text") or "",
-                "start": offset + start, "end": offset + end})
+            if not isinstance(segment, dict):
+                continue
+
+            start = float(segment.get("start") or 0)
+            end = float(segment.get("end") or start)
+
+            speaker = segment.get("speaker")
+
+            items.append(
+                {
+                    "ingestion_id": row["ingestion_id"],
+                    "filename": row["filename"],
+                    "speaker": speaker,
+                    "agent_name": row.get("agent_name"),
+                    "text": segment.get("text") or "",
+                    "start": offset + start,
+                    "end": offset + end,
+                }
+            )
+
             maximum = max(maximum, end)
+
         offset += maximum
-    return {"items": items, "duration": offset}
+
+    return {
+        "items": items,
+        "duration": offset,
+    }
 
 
 @app.get("/api/v1/system/status", dependencies=[Depends(require_api_key)])

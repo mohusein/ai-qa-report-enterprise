@@ -483,20 +483,6 @@ class DeepgramTranscriptionProvider:
             duration_seconds=duration_seconds,
         )
 
-
-# uses local whisper as a text to speech api
-class LocalWhisperTranscriptionProvider:
-    name = "local_whisper"
-
-    # constructor
-    def __init__(self, model_name: str = "small"):
-        self.model_name = model_name
-        self.model = WhisperModel(
-            model_name,
-            device="cpu",        # right now, this will run on a local desktop pc. inevitably, it will have to run on a server with a nvidia gpu
-            compute_type="int8", # CPU-friendly 8-bit quantization
-        )
-
     def transcribe(self, audio_path: str) -> TranscriptionResult:
         segments, info = self.model.transcribe(audio_path)
 
@@ -543,21 +529,20 @@ class LocalWhisperTranscriptionProvider:
 def _provider(name: str) -> TranscriptionProvider:
     if name == "openai":
         return OpenAITranscriptionProvider()
+
     if name == "deepgram":
         return DeepgramTranscriptionProvider()
+
     if name in {"local_whisper", "faster_whisper", "whisper"}:
         return LocalWhisperTranscriptionProvider()
+
     if name in {"whisper_api", "remote_whisper"}:
         return RemoteWhisperTranscriptionProvider()
-    raise ValueError("TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', or 'deepgram'.")
-    if name == "local_whisper":
-        return LocalWhisperTranscriptionProvider()
 
     raise ValueError(
         "TRANSCRIPTION_PROVIDER must be "
-        "'openai', 'deepgram', or 'local_whisper'."
+        "'whisper_api', 'local_whisper', 'openai', or 'deepgram'."
     )
-
 
 def transcribe_audio(audio_path: str) -> TranscriptionResult:
     primary = _provider(config.TRANSCRIPTION_PROVIDER)
