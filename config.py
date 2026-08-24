@@ -47,6 +47,14 @@ WHISPER_API_URL = os.getenv("WHISPER_API_URL", "").rstrip("/")
 WHISPER_API_KEY = os.getenv("WHISPER_API_KEY", "")
 WHISPER_TIMEOUT = max(5.0, float(os.getenv("WHISPER_TIMEOUT", "1800")))
 WHISPER_RETRY_SECONDS = max(5, int(os.getenv("WHISPER_RETRY_SECONDS", "60")))
+WHISPER_BEAM_SIZE = max(1, int(os.getenv("WHISPER_BEAM_SIZE", "5")))
+WHISPER_VAD_MIN_SILENCE_MS = max(0, int(os.getenv("WHISPER_VAD_MIN_SILENCE_MS", "500")))
+WHISPER_NAME_HINTS_ENABLED = os.getenv("WHISPER_NAME_HINTS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+WHISPER_MAX_HINT_CHARS = max(100, int(os.getenv("WHISPER_MAX_HINT_CHARS", "800")))
+ENABLE_NAME_SECOND_PASS = os.getenv("ENABLE_NAME_SECOND_PASS", "false").strip().lower() in {"1", "true", "yes", "on"}
+NAME_SECOND_PASS_MODEL = os.getenv("NAME_SECOND_PASS_MODEL", "medium.en").strip()
+NAME_SECOND_PASS_SECONDS = max(15, int(os.getenv("NAME_SECOND_PASS_SECONDS", "60")))
+NAME_SECOND_PASS_CONFIDENCE_THRESHOLD = float(os.getenv("NAME_SECOND_PASS_CONFIDENCE_THRESHOLD", "0.65"))
 
 QA_PROVIDER = os.getenv("QA_PROVIDER", "ollama").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")

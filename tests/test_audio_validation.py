@@ -40,7 +40,7 @@ def test_empty_transcript_retries_once_with_normalized_audio(tmp_path, monkeypat
     probe = audio.AudioProbe("mp3", 187.0, 8000, 1, 16000)
     monkeypatch.setattr(worker, "prepare_audio_for_transcription", lambda _: (prepared, probe, None))
     monkeypatch.setattr(worker, "normalize_audio_for_retry", lambda _: normalized)
-    engine = SimpleNamespace(calls=[], transcribe_audio=lambda path: engine.calls.append(path) or ("" if len(engine.calls) == 1 else "agent customer substantive debt conversation"))
+    engine = SimpleNamespace(calls=[], transcribe_audio=lambda path, metadata=None: engine.calls.append(path) or ("" if len(engine.calls) == 1 else "agent customer substantive debt conversation"))
     transcript, metadata = worker.transcribe_validated_audio(engine, source)
     assert len(engine.calls) == 2
     assert transcript.startswith("agent customer")

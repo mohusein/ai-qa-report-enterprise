@@ -35,15 +35,51 @@ class EmptyTranscriptionError(RuntimeError):
     pass
 
 
-def transcribe_validated_audio(engine: QAEngine, source_path: Path) -> tuple[str, dict]:
+def resolve_agent_identity(transcript: str, metadata: dict, extracted: dict | None = None) -> dict:
+    """Separate transcript-supported identity from trusted VICIdial fallback data."""
+    extracted = extracted or {}
+    spoken = str(extracted.get("agent_name") or "").strip()
+    evidence = str(extracted.get("evidence") or "").strip()
+    customer = str(metadata.get("customer_name") or "").strip()
+    metadata_name = str(metadata.get("metadata_agent_name") or "").strip()
+    username = str(metadata.get("agent_username") or "").strip()
+    transcript_folded = transcript.casefold()
+    evidence_supported = bool(
+        spoken and spoken.casefold() in transcript_folded
+        and evidence and evidence.casefold() in transcript_folded
+        and (not customer or spoken.casefold() != customer.casefold())
+    )
+    if evidence_supported:
+        source = (
+            "spoken_metadata_match" if metadata_name and spoken.casefold() == metadata_name.casefold()
+            else "spoken_self_introduction"
+        )
+        return {"agent_name": spoken, "spoken_agent_name": spoken,
+                "agent_name_source": source,
+                "agent_name_confidence": int(extracted.get("confidence") or 0),
+                "agent_name_evidence": evidence}
+    if metadata_name:
+        return {"agent_name": metadata_name, "spoken_agent_name": None,
+                "agent_name_source": "vicidial_full_name_fallback",
+                "agent_name_confidence": 60, "agent_name_evidence": ""}
+    if username:
+        return {"agent_name": username.capitalize(), "spoken_agent_name": None,
+                "agent_name_source": "username_fallback",
+                "agent_name_confidence": 25, "agent_name_evidence": ""}
+    return {"agent_name": "Unknown Agent", "spoken_agent_name": None,
+            "agent_name_source": "unknown", "agent_name_confidence": 0,
+            "agent_name_evidence": ""}
+
+
+def transcribe_validated_audio(engine: QAEngine, source_path: Path, metadata: dict | None = None) -> tuple[str, dict]:
     """Validate by content and retry one empty transcription with normalized WAV."""
     prepared, probe, prepared_cleanup = prepare_audio_for_transcription(source_path)
     normalized = None
     try:
-        transcript = engine.transcribe_audio(str(prepared)).strip()
+        transcript = engine.transcribe_audio(str(prepared), metadata).strip()
         if not transcript:
             normalized = normalize_audio_for_retry(source_path)
-            transcript = engine.transcribe_audio(str(normalized)).strip()
+            transcript = engine.transcribe_audio(str(normalized), metadata).strip()
         if not transcript:
             raise EmptyTranscriptionError("Transcription remained empty after one normalized retry")
         return transcript, {
@@ -98,12 +134,8 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
 
 def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
     """Route every call through the active VA, Debt, or Magnolia profiles."""
-    if not metadata.get("agent_name"):
-        identity = engine.extract_agent_name(transcript, metadata)
-        if identity.get("agent_name"):
-            metadata["agent_name"] = identity["agent_name"]
-            metadata["agent_name_confidence"] = identity.get("confidence")
-            metadata["agent_name_evidence"] = identity.get("evidence")
+    identity = engine.extract_agent_name(transcript, metadata)
+    metadata.update(resolve_agent_identity(transcript, metadata, identity))
     return grade_program_call(transcript, metadata)
 
 
@@ -191,7 +223,7 @@ def process_downloaded_batch(
             )
 
             try:
-                transcript, validation = transcribe_validated_audio(engine, local_path)
+                transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
                 metadata.update(validation)
             except WhisperServiceUnavailable:
                 raise

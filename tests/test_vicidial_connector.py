@@ -170,11 +170,13 @@ class TransferCursor:
                 {"lead_id": 10, "uniqueid": "call-10", "user": "agent",
                  "user_group": "team", "campaign_id": "VA", "list_id": 4,
                  "status": "XFER", "call_date": datetime(2026, 8, 19),
-                 "closecallid": None},
+                 "closecallid": None, "agent_name": "Amina Hassan",
+                 "lead_first_name": "Siobhan", "lead_last_name": "Nguyen"},
                 {"lead_id": 11, "uniqueid": "call-11", "user": "agent",
                  "user_group": "team", "campaign_id": "EXCLUDED", "list_id": 5,
                  "status": "XFER", "call_date": datetime(2026, 8, 19),
-                 "closecallid": None},
+                 "closecallid": None, "agent_name": "Amina Hassan",
+                 "lead_first_name": "Other", "lead_last_name": "Lead"},
             ]
         elif "FROM recording_log" in sql:
             self.rows = [{"recording_id": 99, "filename": "call.mp3",
@@ -203,9 +205,14 @@ def test_transfer_selection_is_xfer_only_and_honors_campaign_exclusions(monkeypa
     assert len(rows) == 1
     assert rows[0].transfer_status == "XFER"
     assert rows[0].list_id == "4"
-    transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(TRIM(status))" in sql]
+    transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(TRIM(calls.status))" in sql]
     assert transfer_queries
     assert all(params[1:] == ("XFER",) for _, params in transfer_queries)
+    assert rows[0].agent_name == "Amina Hassan"
+    assert rows[0].customer_name == "Siobhan Nguyen"
+    transfer_sql = transfer_queries[0][0]
+    assert "LEFT JOIN vicidial_users" in transfer_sql
+    assert "LEFT JOIN vicidial_list" in transfer_sql
 
 
 def test_recording_match_uses_uniqueid_even_when_lead_id_is_zero():

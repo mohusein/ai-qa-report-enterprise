@@ -11,7 +11,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel
 
 logging.basicConfig(
@@ -28,6 +28,9 @@ MODEL_DIR = os.getenv("WHISPER_MODEL_DIR", "/models").strip()
 TEMP_DIR = os.getenv("WHISPER_TEMP_DIR", "/tmp/whisper-jobs").strip()
 MAX_AUDIO_BYTES = int(os.getenv("WHISPER_MAX_AUDIO_MB", "1024")) * 1024 * 1024
 RECORDING_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+BEAM_SIZE = max(1, int(os.getenv("WHISPER_BEAM_SIZE", "5")))
+VAD_MIN_SILENCE_MS = max(0, int(os.getenv("WHISPER_VAD_MIN_SILENCE_MS", "500")))
+MAX_HINT_CHARS = max(100, int(os.getenv("WHISPER_MAX_HINT_CHARS", "800")))
 
 
 class SegmentResponse(BaseModel):
@@ -124,6 +127,7 @@ def health():
 def transcribe(
     audio: UploadFile,
     x_recording_id: str = Header(alias="X-Recording-ID"),
+    prompt: str = Form(default=""),
 ):
     if not RECORDING_ID_PATTERN.fullmatch(x_recording_id or ""):
         raise HTTPException(status_code=400, detail="Invalid recording ID")
@@ -162,9 +166,11 @@ def transcribe(
             raw_segments, info = get_model().transcribe(
                 str(temp_path),
                 language=os.getenv("WHISPER_LANGUAGE", "en") or None,
-                beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "5")),
+                beam_size=BEAM_SIZE,
                 vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": VAD_MIN_SILENCE_MS},
                 condition_on_previous_text=False,
+                initial_prompt=prompt[:MAX_HINT_CHARS] or None,
             )
             timestamps = []
             weighted_confidence = 0.0

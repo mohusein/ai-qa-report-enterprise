@@ -477,7 +477,7 @@ class QAEngine:
         return "\n".join(lines)
 
     #transcribes the audio, using the new audio chunker class
-    def transcribe_audio(self, file_path):
+    def transcribe_audio(self, file_path, metadata=None):
 
         # chunks it down to 5 minutes
         chunker = Audio_Chunker(chunk_minutes=5)
@@ -493,7 +493,7 @@ class QAEngine:
         results = []
 
         for chunk in chunks:
-            result = run_transcription(str(chunk))
+            result = run_transcription(str(chunk), metadata)
             results.append(result)
 
         combined_result = combine_transcription_results(results)

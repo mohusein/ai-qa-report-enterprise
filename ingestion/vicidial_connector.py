@@ -70,6 +70,9 @@ class VicidialRecording:
     vendor_lead_code: str | None = None
     campaign_name: str | None = None
     agent_name: str | None = None
+    lead_first_name: str | None = None
+    lead_last_name: str | None = None
+    customer_name: str | None = None
     client_metadata: dict | None = None
 
 
@@ -329,12 +332,18 @@ class VicidialRecordingConnector:
         transfers: dict[tuple[str, str], dict] = {}
         for table, date_column, close_column in tables:
             close_select = f", {close_column} AS closecallid" if close_column else ", NULL AS closecallid"
-            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, status,
-                       {date_column} AS call_date{close_select}
-                       FROM {table}
-                       WHERE {date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
-                         AND UPPER(TRIM(status)) IN ({placeholders})
-                       ORDER BY {date_column} DESC"""
+            sql = f"""SELECT calls.lead_id, calls.uniqueid, calls.user, calls.user_group,
+                       calls.campaign_id, calls.status, users.full_name AS agent_name,
+                       leads.first_name AS lead_first_name, leads.last_name AS lead_last_name,
+                       leads.source_id, leads.vendor_lead_code, leads.list_id,
+                       leads.bbd_id, leads.matched_pid,
+                       calls.{date_column} AS call_date{close_select}
+                       FROM {table} AS calls
+                       LEFT JOIN vicidial_users AS users ON users.user=calls.user
+                       LEFT JOIN vicidial_list AS leads ON leads.lead_id=calls.lead_id
+                       WHERE calls.{date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
+                         AND UPPER(TRIM(calls.status)) IN ({placeholders})
+                       ORDER BY calls.{date_column} DESC"""
             with source_conn.cursor() as cursor:
                 cursor.execute(sql, (max(1, config.VICIDIAL_LOOKBACK_DAYS), *statuses))
                 rows = cursor.fetchall()
@@ -382,7 +391,13 @@ class VicidialRecordingConnector:
                 source_id=enrichment.get("source_id"),
                 vendor_lead_code=enrichment.get("vendor_lead_code"),
                 campaign_name=enrichment.get("campaign_name"),
-                agent_name=enrichment.get("agent_name"),
+                agent_name=call.get("agent_name"),
+                lead_first_name=call.get("lead_first_name"),
+                lead_last_name=call.get("lead_last_name"),
+                customer_name=" ".join(filter(None, (
+                    str(call.get("lead_first_name") or "").strip(),
+                    str(call.get("lead_last_name") or "").strip(),
+                ))) or None,
                 client_metadata=client_metadata,
             ))
         return recordings[: self.max_downloads * 5]
@@ -403,10 +418,11 @@ class VicidialRecordingConnector:
     @staticmethod
     def _enrich_call(source_conn, lead_id: str, call: dict) -> dict:
         result = {}
+        result.update({key: call.get(key) for key in (
+            "source_id", "vendor_lead_code", "list_id", "bbd_id", "matched_pid"
+        ) if call.get(key) is not None})
         lookups = (
-            ("SELECT source_id, vendor_lead_code, list_id FROM vicidial_list WHERE lead_id=%s LIMIT 1", (lead_id,)),
             ("SELECT campaign_name FROM vicidial_campaigns WHERE campaign_id=%s LIMIT 1", (call.get("campaign_id"),)),
-            ("SELECT full_name AS agent_name FROM vicidial_users WHERE user=%s LIMIT 1", (call.get("user"),)),
         )
         for sql, params in lookups:
             try:
@@ -415,15 +431,6 @@ class VicidialRecordingConnector:
                     result.update(cursor.fetchone() or {})
             except Exception:
                 continue
-        try:
-            with source_conn.cursor() as cursor:
-                cursor.execute(
-                    "SELECT bbd_id, matched_pid FROM vicidial_list WHERE lead_id=%s LIMIT 1",
-                    (lead_id,),
-                )
-                result.update(cursor.fetchone() or {})
-        except Exception:
-            pass
         return result
 
     def _download(self, location: str, destination: Path) -> int:
@@ -605,7 +612,11 @@ class VicidialRecordingConnector:
                     "source_id": remote.source_id,
                     "vendor_lead_code": remote.vendor_lead_code,
                     "campaign_name": remote.campaign_name,
+                    "metadata_agent_name": remote.agent_name,
                     "agent_name": remote.agent_name,
+                    "lead_first_name": remote.lead_first_name,
+                    "lead_last_name": remote.lead_last_name,
+                    "customer_name": remote.customer_name,
                     "source_identity": f"{self.source_name}:{remote.lead_id}:{remote.uniqueid}",
                     "recording_identity": f"{self.source_name}:{remote.recording_id}",
                     "routing_reason": routing_reason,
