@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
-import { useEffect, useRef, useState } from "react";
+
+
 import type {
   Call,
   ConnectorHealth,
@@ -756,12 +757,39 @@ function Drawer({
                       <Badge value={criterion.status || "UNAVAILABLE"} />
                     </summary>
                     <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
-                    {Array.isArray(criterion.evidence) && criterion.evidence.length ? criterion.evidence.map((evidence: any, evidenceIndex: number) => (
-                      <div className="evidence-row" key={`${evidence.timestamp}-${evidenceIndex}`}>
-                        <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
-                        <span><b>{evidence.speaker || "Unknown Speaker"}</b> — “{evidence.excerpt}”</span>
-                      </div>
-                    )) : <p>{criterion.evidence_type === "ABSENCE" ? (criterion.reason || "Required statement was not found in the complete transcript.") : "No validated timestamped evidence recorded."}</p>}
+                  {Array.isArray(criterion.evidence) && criterion.evidence.length ? (
+  criterion.evidence.map((evidence: any, evidenceIndex: number) => (
+    <div
+      className="evidence-row"
+      key={`${evidence.timestamp}-${evidenceIndex}`}
+    >
+      <button
+        className="timestamp-link"
+        onClick={() => seekEvidence(evidence)}
+      >
+        {evidence.timestamp}
+      </button>
+
+      <span>
+        <b>
+          {evidence.speaker ||
+            evidence.role ||
+            (evidence.speaker_id != null
+              ? `Speaker ${evidence.speaker_id}`
+              : "Speaker")}
+        </b>{" "}
+        — “{evidence.excerpt}”
+      </span>
+    </div>
+  ))
+) : (
+  <p>
+    {criterion.evidence_type === "ABSENCE"
+      ? criterion.reason ||
+        "Required statement was not found in the complete transcript."
+      : "No validated timestamped evidence recorded."}
+  </p>
+)}
                   </details>
                 ))
               ) : (
