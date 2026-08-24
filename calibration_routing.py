@@ -1,11 +1,14 @@
 """Auditable source-dialer-first calibration selection."""
 from __future__ import annotations
+import json
+import logging
 
 from config import CALIBRATION_ROUTES, DIALER_CALIBRATION_MAP
 from program_classifier import classify_program
 
 
 VALID_CALIBRATIONS = {"DEBT", "VA", "MAGNOLIA"}
+log = logging.getLogger(__name__)
 
 
 def _text(value) -> str:
@@ -72,6 +75,11 @@ def select_calibration(metadata: dict, transcript: str = "") -> dict:
 
 
 def _result(dialer, campaign, list_id, selected, method, reason):
+    log.info("calibration_route %s", json.dumps({
+        "dialer": dialer or None, "campaign": campaign or None,
+        "selected_program": selected, "routing_method": method,
+        "rubric_version": "magnolia-green-2026.08-v3" if selected == "MAGNOLIA" else None,
+    }))
     return {
         "source_dialer": dialer or None,
         "campaign_id": campaign or None,

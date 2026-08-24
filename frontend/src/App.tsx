@@ -595,7 +595,11 @@ function Drawer({
       api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`),
     ]).then(([evaluation, transcript]) => {
       setItem(evaluation);
-      setSegments(transcript.items);
+      const visible = transcript.items.filter((segment) =>
+        String(segment.text || segment.content || segment.utterance || "").trim(),
+      );
+      console.info("transcript segments rendered", visible.length);
+      setSegments(visible);
     });
   }, [id]);
   async function review(action: string) {
@@ -684,12 +688,12 @@ function Drawer({
                   {segments.map((segment, index) => (
                     <div className="transcript-row" key={index}>
                       <span className="transcript-time">
-                        [{formatTimestamp(segment.start)}]
+                        [{formatTimestamp(segment.start_seconds)}]
                       </span>
                       <b className="transcript-speaker">
-                        {formatSpeaker(segment.speaker)}
+                        {formatSpeaker(segment.speaker_label || segment.speaker_role || segment.speaker_id)}
                       </b>
-                      <span className="transcript-text">{segment.text}</span>
+                      <span className="transcript-text">{segment.text || segment.content || segment.utterance}</span>
                     </div>
                   ))}
                 </div>

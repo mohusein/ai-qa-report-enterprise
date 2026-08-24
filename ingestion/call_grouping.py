@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from config import CALL_GROUP_GAP_MINUTES, CALL_GROUP_QUIET_MINUTES
 from db import utc_now
+from transcript_segments import canonicalize_segments
 
 log = logging.getLogger(__name__)
 
@@ -193,10 +194,13 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
     language = getattr(transcription_result, "language", None)
     confidence = getattr(transcription_result, "confidence", None)
     fallback_used = bool(getattr(transcription_result, "fallback_used", False))
-    segments = (
+    raw_segments = (
         transcription_result.segments_as_dicts()
         if transcription_result is not None else []
     )
+    segments = canonicalize_segments(raw_segments)
+    log.info("transcript_segments ingestion_id=%s returned=%d stored_nonempty=%d",
+             ingestion_id, len(raw_segments), len(segments))
     conn.execute(
         """UPDATE IngestedRecordings SET transcription_text=?,
            transcription_status='completed', transcribed_at=?,
@@ -226,7 +230,7 @@ def _timestamped_transcript(row, offset_seconds: float) -> tuple[str, float]:
         segments = json.loads(row["transcription_segments_json"] or "[]")
     except (TypeError, json.JSONDecodeError):
         segments = []
-    usable = [item for item in segments if isinstance(item, dict) and str(item.get("text") or "").strip()]
+    usable = canonicalize_segments(segments)
     if not usable:
         return row["transcription_text"] or "", 0
 
@@ -237,17 +241,17 @@ def _timestamped_transcript(row, offset_seconds: float) -> tuple[str, float]:
 
     def flush():
         if words:
-            speaker = f"Speaker {active_speaker}: " if active_speaker else ""
+            speaker = f"{active_speaker}: " if active_speaker else ""
             lines.append(f"[{_clock(offset_seconds + (window_start or 0))}] {speaker}{' '.join(words)}")
 
     for item in usable:
         try:
-            start = max(0.0, float(item.get("start") or 0))
-            end = max(start, float(item.get("end") or start))
+            start = max(0.0, float(item.get("start_seconds") or 0))
+            end = max(start, float(item.get("end_seconds") or start))
         except (TypeError, ValueError):
             start, end = 0.0, 0.0
         maximum_end = max(maximum_end, end)
-        speaker = str(item.get("speaker") or "UNKNOWN").strip()
+        speaker = str(item.get("speaker_label") or "Unknown speaker").strip()
         if words and (speaker != active_speaker or start - (window_start or 0) >= 30):
             flush()
             words = []
@@ -363,20 +367,23 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
             stored_segments = json.loads(row["transcription_segments_json"] or "[]")
         except (TypeError, json.JSONDecodeError):
             stored_segments = []
-        for stored in stored_segments:
-            if not isinstance(stored, dict) or not str(stored.get("text") or "").strip():
-                continue
+        canonical_stored = canonicalize_segments(stored_segments)
+        for stored in canonical_stored:
             try:
-                start = recording_offset + float(stored.get("start") or 0)
-                end = recording_offset + float(stored.get("end") or stored.get("start") or 0)
+                start = recording_offset + float(stored.get("start_seconds") or 0)
+                end = recording_offset + float(stored.get("end_seconds") or stored.get("start_seconds") or 0)
             except (TypeError, ValueError):
                 continue
             combined_segments.append({
                 "ingestion_id": row["ingestion_id"], "recording_id": recording_id,
                 "start": start, "end": max(start, end),
-                "recording_start_seconds": float(stored.get("start") or 0),
+                "recording_start_seconds": float(stored.get("start_seconds") or 0),
                 "text": str(stored.get("text") or "").strip(),
-                "speaker": stored.get("speaker") or "Unknown Speaker",
+                "speaker": stored.get("speaker_label") or "Unknown speaker",
+                "speaker_id": stored.get("speaker_id"),
+                "speaker_role": stored.get("speaker_role"),
+                "speaker_label": stored.get("speaker_label"),
+                "confidence": stored.get("confidence"),
                 "words": stored.get("words") if isinstance(stored.get("words"), list) else [],
             })
         sections.append(
@@ -438,6 +445,11 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "transcription_model": next((r["transcription_model"] for r in rows if r["transcription_model"]), None),
         "transcription_provider": next((r["transcription_provider"] for r in rows if r["transcription_provider"]), None),
         "timestamp_segments": combined_segments,
+        "transcript_segment_text_missing": any(
+            bool(json.loads(r["transcription_segments_json"] or "[]"))
+            and not canonicalize_segments(json.loads(r["transcription_segments_json"] or "[]"))
+            for r in rows
+        ),
         "timestamp_source": "stored_whisper_segments",
         "agent_usernames": agent_usernames,
         "is_transfer": is_transfer,

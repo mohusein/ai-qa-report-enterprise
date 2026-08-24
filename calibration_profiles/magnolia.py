@@ -7,7 +7,7 @@ def required(cid, description, rule, points, conditional=None):
 
 
 PROFILE = Profile("MAGNOLIA", "IR_MAG_Handout 10-22-25 9 (1).pptx",
-                  "magnolia-green-2026.08-v2", (
+                  "magnolia-green-2026.08-v3", (
     required("MAG-INTRO-FULL-NAME", "Spoken agent first and last name", "Opening contains the spoken full name; metadata is not speech evidence.", 4),
     required("MAG-INTRO-COMPANY", "Magnolia Bank identification", "Opening identifies Magnolia Bank.", 3),
     required("MAG-INTRO-RECORDED-LINE", "Recorded-line disclosure", "Opening discloses that the call is recorded.", 3),

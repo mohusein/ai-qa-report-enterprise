@@ -160,7 +160,7 @@ def test_approved_magnolia_auto_fail_is_persisted(tmp_path, monkeypatch):
     conn = db.get_connection()
     db.save_evaluation(conn, "mor-auto-fail", {}, "you are qualified", {
         "program": "MAGNOLIA", "call_type": "COMPLETE_CALL", "score": 89,
-        "rubric_version": "magnolia-green-2026.08-v2", "approved_auto_fail": True,
+        "rubric_version": "magnolia-green-2026.08-v3", "approved_auto_fail": True,
         "critical_failures": [{"criterion_id": "MAG-COMPLIANCE-LANGUAGE"}],
     })
     row = conn.execute("SELECT overall_status,qa_score FROM CallEvaluations WHERE call_uuid='mor-auto-fail'").fetchone()

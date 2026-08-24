@@ -821,7 +821,7 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
         is_gradable=call_type not in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CALLBACK_REQUEST"},
         approved_auto_fail=(
             str(analysis.get("program") or "").upper() == "MAGNOLIA"
-            and analysis.get("rubric_version") == "magnolia-green-2026.08-v2"
+            and analysis.get("rubric_version") == "magnolia-green-2026.08-v3"
             and analysis.get("approved_auto_fail") is True
         ),
     )

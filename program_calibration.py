@@ -167,6 +167,11 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     if program not in PROFILES or (not forced_program and classification.get("classification_status") == "manual_review"):
         return _terminal_result("UNKNOWN", call_type, "REVIEW_REQUIRED",
                                 "Unable to determine the correct calibration profile.", confidence)
+    if metadata.get("transcript_segment_text_missing"):
+        return _terminal_result(
+            program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED",
+            "TRANSCRIPT_SEGMENT_TEXT_MISSING", confidence,
+        )
     if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST"}:
         return _terminal_result(program, call_type, "NOT_APPLICABLE",
                                 f"{call_type.replace('_', ' ').title()} is not a complete agent-controlled call.", confidence)
@@ -208,7 +213,7 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     if raw is None:
         raise ValueError("Grading response did not contain usable criteria")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
-    if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v2":
+    if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v3":
         _apply_magnolia_overrides(supplied, transcript, metadata)
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:

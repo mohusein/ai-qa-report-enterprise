@@ -15,7 +15,8 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
     assert "evidence.timestamp" in source
     assert "evidence.excerpt" in source
     assert "Array.isArray(criterion.evidence)" in source
-    assert "formatSpeaker(segment.speaker)" in source
+    assert "segment.text || segment.content || segment.utterance" in source
+    assert "segment.speaker_label || segment.speaker_role || segment.speaker_id" in source
 
 
 def test_frontend_layout_keeps_content_clear_of_sidebar_and_formats_transcript_rows():

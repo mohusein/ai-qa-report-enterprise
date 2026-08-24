@@ -19,6 +19,7 @@ from db import (
     recover_stale_processing,
     requeue_ingestion,
     save_evaluation,
+    utc_now,
     update_ingestion_status,
 )
 from transcription import WhisperServiceUnavailable
@@ -27,6 +28,7 @@ from ingestion.call_grouping import (
     finish_group, recover_stale_grading, store_segment_transcript,
 )
 from program_calibration import grade_program_call, grading_failure_result
+from calibration_routing import select_calibration
 from ingestion.graded_backup import backup_pending_recordings
 from audio_validation import prepare_audio_for_transcription, normalize_audio_for_retry
 
@@ -136,7 +138,11 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> d
     """Route every call through the active VA, Debt, or Magnolia profiles."""
     identity = engine.extract_agent_name(transcript, metadata)
     metadata.update(resolve_agent_identity(transcript, metadata, identity))
-    return grade_program_call(transcript, metadata)
+    route = select_calibration(metadata, transcript)
+    metadata.update(route)
+    return grade_program_call(
+        transcript, metadata, forced_program=route.get("selected_calibration")
+    )
 
 
 # Uses concurrency to process multiple recordings instead of one at a time.
@@ -454,6 +460,21 @@ def process_downloaded_batch(
                     conn,
                     group_id,
                 )
+
+                if metadata.get("transcript_segment_text_missing"):
+                    for member in members:
+                        conn.execute(
+                            "UPDATE IngestedRecordings SET status='queued', "
+                            "transcription_status=NULL, last_error=?, updated_at=? "
+                            "WHERE ingestion_id=?",
+                            ("TRANSCRIPT_SEGMENT_TEXT_MISSING", utc_now(), member["ingestion_id"]),
+                        )
+                    conn.execute(
+                        "UPDATE CallGroups SET group_status='accumulating', last_error=?, "
+                        "ready_after=?, updated_at=? WHERE call_group_id=?",
+                        ("TRANSCRIPT_SEGMENT_TEXT_MISSING", utc_now(), utc_now(), group_id),
+                    )
+                    conn.commit()
 
                 stats["groups_graded"] += 1
 

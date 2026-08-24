@@ -54,7 +54,8 @@ def main():
                 metadata = json.loads(row["metadata_json"] or "{}")
                 metadata["retranscription_requested"] = True
                 metadata["previous_transcript_preserved_in_grade_history"] = True
-                conn.execute("UPDATE IngestedRecordings SET status='queued', last_error=NULL, metadata_json=? WHERE ingestion_id=?",
+                conn.execute("UPDATE IngestedRecordings SET status='queued', transcription_status=NULL, "
+                             "last_error=NULL, metadata_json=? WHERE ingestion_id=?",
                              (json.dumps(metadata), row["ingestion_id"]))
                 if row["call_group_id"]:
                     conn.execute("UPDATE CallGroups SET group_status='accumulating', last_error=NULL WHERE call_group_id=?",

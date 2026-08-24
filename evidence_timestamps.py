@@ -36,10 +36,12 @@ def normalize_segments(raw_segments: Iterable[dict], duration: object = None) ->
             continue
         if start < 0 or end < start or (maximum_duration is not None and end > maximum_duration + 0.5):
             continue
-        speaker = str(raw.get("speaker") or "").strip()
+        speaker = str(raw.get("speaker_label") or raw.get("speaker") or "").strip()
         if not speaker or speaker.upper() in {"UNKNOWN", "NONE", "NULL"}:
             speaker = "Unknown Speaker"
         normalized.append({"start": start, "end": end, "text": str(raw["text"]).strip(), "speaker": speaker,
+                           "speaker_id": raw.get("speaker_id"), "speaker_role": raw.get("speaker_role"),
+                           "confidence": raw.get("confidence"),
                            "ingestion_id": raw.get("ingestion_id"), "recording_id": raw.get("recording_id"),
                            "recording_start_seconds": raw.get("recording_start_seconds", start)})
     return normalized
@@ -59,6 +61,8 @@ def locate_excerpt(excerpt: object, segments: list[dict], duration: object = Non
             if needle in haystack:
                 selected = usable[start_index:end_index + 1]
                 speakers = {item["speaker"] for item in selected}
+                speaker_ids = {item.get("speaker_id") for item in selected if item.get("speaker_id")}
+                speaker_roles = {item.get("speaker_role") for item in selected if item.get("speaker_role")}
                 start = selected[0]["start"]
                 end = selected[-1]["end"]
                 return [{
@@ -66,6 +70,12 @@ def locate_excerpt(excerpt: object, segments: list[dict], duration: object = Non
                     "end_seconds": end,
                     "timestamp": format_timestamp(start, end),
                     "speaker": speakers.pop() if len(speakers) == 1 else "Unknown Speaker",
+                    "speaker_id": speaker_ids.pop() if len(speaker_ids) == 1 else None,
+                    "speaker_role": speaker_roles.pop() if len(speaker_roles) == 1 else "unknown",
+                    "confidence": min(
+                        (float(item["confidence"]) for item in selected if item.get("confidence") is not None),
+                        default=None,
+                    ),
                     "excerpt": str(excerpt).strip(),
                     "ingestion_id": selected[0].get("ingestion_id"),
                     "recording_id": selected[0].get("recording_id"),

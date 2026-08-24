@@ -80,3 +80,13 @@ def test_fha_path_does_not_require_va_disability(monkeypatch):
     result = grading.grade_program_call(transcript, setup(monkeypatch, transcript))
     assert result["overall_status"] == "PASS"
     assert result["program"] == "MAGNOLIA"
+
+
+def test_missing_segment_text_is_technical_review_not_agent_failure(monkeypatch):
+    monkeypatch.setattr(grading, "get_openai_client", lambda: pytest.fail("model must not grade blank segments"))
+    result = grading.grade_program_call("fallback transcript", {
+        "database_program": "MAGNOLIA", "source_dialer": "vicidial_green",
+        "transcript_segment_text_missing": True,
+    })
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["processing_error"] == "TRANSCRIPT_SEGMENT_TEXT_MISSING"

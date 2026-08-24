@@ -70,6 +70,7 @@ export type Criterion = {
 };
 export type EvidenceSegment = {
   start_seconds: number; end_seconds: number; timestamp: string; speaker: string;
+  speaker_id?: string; speaker_role?: string; confidence?: number;
   excerpt: string; ingestion_id?: number; recording_id?: string; seek_seconds?: number;
 };
 export type Evaluation = Call & {
@@ -86,10 +87,15 @@ export type Evaluation = Call & {
 export type TranscriptSegment = {
   ingestion_id: number;
   filename: string;
-  speaker: string;
-  text: string;
-  start: number;
-  end: number;
+  speaker_id: string;
+  speaker_role: "agent" | "homeowner" | "banker" | "unknown";
+  speaker_label: string;
+  text?: string;
+  content?: string;
+  utterance?: string;
+  start_seconds: number;
+  end_seconds: number;
+  confidence?: number;
 };
 export type Ingestion = {
   ingestion_id: number;

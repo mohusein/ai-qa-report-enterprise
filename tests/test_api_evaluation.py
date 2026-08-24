@@ -81,3 +81,20 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
     assert result["grading_status"] == "PASS"
     assert result["audio_format"] == "mp3"
     assert result["transcript_word_count"] == 420
+def test_segments_endpoint_maps_legacy_fields_and_drops_empty_rows(monkeypatch):
+    import api.main as api
+    import json
+    monkeypatch.setattr(api, "fetch_rows", lambda *args, **kwargs: [{
+        "ingestion_id": 7, "filename": "green.mp3", "segment_number": 1,
+        "segment_order": 1, "transcription_segments_json": json.dumps([
+            {"speaker": "UNKNOWN", "text": "Hello, this is Jane Smith.", "start": 46, "end": 50},
+            {"speaker": "UNKNOWN", "text": "", "start": 50, "end": 51},
+        ]),
+    }])
+    result = api.evaluation_segments(99)
+    assert result["items"] == [{
+        "speaker_id": "SPEAKER_00", "speaker_role": "agent", "speaker_label": "Agent",
+        "text": "Hello, this is Jane Smith.", "start_seconds": 46.0,
+        "end_seconds": 50.0, "confidence": None, "words": [],
+        "ingestion_id": 7, "filename": "green.mp3",
+    }]

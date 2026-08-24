@@ -5,6 +5,7 @@ import json
 import hashlib
 import csv
 import io
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from transcript_segments import canonicalize_segments
 from pydantic import BaseModel, Field
 
 from config import (
@@ -813,15 +815,15 @@ def evaluation_segments(evaluation_id: int):
     for row in rows:
         try: segments = json.loads(row.get("transcription_segments_json") or "[]")
         except (TypeError, json.JSONDecodeError): segments = []
+        canonical = canonicalize_segments(segments)
         maximum = 0.0
-        for segment in segments:
-            if not isinstance(segment, dict): continue
-            start = float(segment.get("start") or 0); end = float(segment.get("end") or start)
-            items.append({"ingestion_id": row["ingestion_id"], "filename": row["filename"],
-                "speaker": segment.get("speaker") or "UNKNOWN", "text": segment.get("text") or "",
-                "start": offset + start, "end": offset + end})
+        for segment in canonical:
+            start = float(segment["start_seconds"]); end = float(segment["end_seconds"])
+            items.append({**segment, "ingestion_id": row["ingestion_id"], "filename": row["filename"],
+                "start_seconds": offset + start, "end_seconds": offset + end})
             maximum = max(maximum, end)
         offset += maximum
+    logging.getLogger(__name__).info("api_transcript_segments evaluation_id=%s returned=%d", evaluation_id, len(items))
     return {"items": items, "duration": offset}
 
 
