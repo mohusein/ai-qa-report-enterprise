@@ -1,4 +1,41 @@
 import db
+from final_result import FAIL, PASS
+
+
+def test_rubric_score_uses_only_applicable_criteria():
+    assert db.rubric_score({"criteria": [
+        {"status": "pass"}, {"status": "partial"}, {"status": "fail"},
+        {"status": "not_applicable"},
+    ]}) == 50
+    assert db.rubric_score({"criteria": []}) is None
+
+
+def test_rubric_score_does_not_invent_score_for_unresolved_evidence():
+    assert db.rubric_score({"criteria": [
+        {"status": "pass"}, {"status": "review_required"},
+    ]}) is None
+
+
+def test_routing_audit_fields_are_persisted(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "routing.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "route-call", {"call_group_id": "group-1"}, "transcript", {
+        "program": "DEBT", "selected_calibration": "DEBT",
+        "source_dialer": "vicidial_blue", "campaign_id": "DEBT", "list_id": "42",
+        "calibration_selection_method": "source_dialer_plus_campaign",
+        "calibration_routing_error": None, "overall_status": "PASS", "score": 100,
+    })
+    row = conn.execute(
+        "SELECT source_dialer,campaign_id,list_id,selected_calibration,"
+        "calibration_selection_method,calibration_routing_error "
+        "FROM CallEvaluations WHERE call_uuid='route-call'"
+    ).fetchone()
+    conn.close()
+    assert tuple(row) == (
+        "vicidial_blue", "DEBT", "42", "DEBT",
+        "source_dialer_plus_campaign", None,
+    )
 import pandas as pd
 
 
@@ -72,3 +109,48 @@ def test_review_override_creates_audit_record(tmp_path, monkeypatch):
     conn.close()
     assert tuple(row) == (72, "overridden")
     assert audit_count == 1
+def test_database_persists_shared_final_result_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "final-result.db")
+    db.init_db()
+    conn = db.get_connection()
+    db.save_evaluation(conn, "score-50", {}, "transcript", {
+        "score": 50, "overall_status": "PASS", "critical_failures": [],
+    })
+    db.save_evaluation(conn, "ai-fail-89", {}, "transcript", {
+        "score": "89", "overall_status": "FAIL",
+        "critical_failures": [{"criterion_id": "AI_CRITICAL_LABEL"}],
+    })
+    rows = conn.execute(
+        "SELECT call_uuid,overall_status FROM CallEvaluations "
+        "WHERE call_uuid IN ('score-50','ai-fail-89') ORDER BY call_uuid"
+    ).fetchall()
+    conn.close()
+    assert {row["call_uuid"]: row["overall_status"] for row in rows} == {
+        "ai-fail-89": PASS, "score-50": FAIL,
+    }
+
+
+def test_backfill_corrects_and_audits_historical_inconsistent_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "backfill.db")
+    db.init_db()
+    conn = db.get_connection()
+    conn.execute(
+        """INSERT INTO CallEvaluations
+           (call_uuid,qa_score,overall_status,grading_status,review_status,review_reason)
+           VALUES ('old-review-89',89,'REVIEW_REQUIRED','REVIEW_REQUIRED','needs_review','stale')"""
+    )
+    conn.commit()
+    first_report = db._backfill_final_results(conn)
+    second_report = db._backfill_final_results(conn)
+    row = conn.execute(
+        "SELECT overall_status,grading_status,review_status,review_reason "
+        "FROM CallEvaluations WHERE call_uuid='old-review-89'"
+    ).fetchone()
+    audits = conn.execute(
+        "SELECT COUNT(*) FROM FinalResultBackfillAudit WHERE migration_version='numeric-score-v2'"
+    ).fetchone()[0]
+    conn.close()
+    assert tuple(row) == ("PASS", "PASS", "pending", None)
+    assert audits == 1
+    assert first_report == {"inspected": 1, "changed": 1}
+    assert second_report == {"inspected": 1, "changed": 0}

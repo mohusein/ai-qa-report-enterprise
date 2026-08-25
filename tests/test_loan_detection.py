@@ -9,7 +9,6 @@ from file_parser import parse_filename
     ("Caller needs credit card debt consolidation.", "Debt"),
     ("Customer wants to refinance their home loan.", "Mortgage"),
     ("Thank you for calling Magnolia Bank.", "Magnolia"),
-    ("This is Iconic Debt Relief, also known as IDR.", "IDR"),
     ("General greeting with no loan details.", "Unknown"),
 ])
 def test_detect_loan_type(text, expected):
@@ -36,7 +35,7 @@ def test_dialer_filename_hint():
 @pytest.mark.parametrize(("loan_type", "category"), [
     ("VA", "US Home Advisors"),
     ("Magnolia", "Magnolia Bank"),
-    ("Debt", "Iconic Debt Relief"),
+    ("Debt", "Consumer Relief Group"),
 ])
 def test_company_category_mapping(loan_type, category):
     assert category_for_loan_type(loan_type) == category

@@ -9,6 +9,8 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from config import DIALER_SERVERS
+from ingestion.sftp_connector import SFTPRecordingConnector
 
 from fastapi import (
     Cookie,
@@ -30,11 +32,7 @@ from config import (
     ALLOW_MANUAL_UPLOAD, API_KEY, FRONTEND_ORIGIN, INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET,
     QA_SESSION_TTL_SECONDS,
 )
-from db import (
-    enqueue_local_recording, fetch_rows, get_connection, init_db, override_non_idr_classification,
-    override_non_idr_hangup, override_non_idr_outcome,
-    submit_review,
-)
+from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
 from security import (
     create_session_token, dashboard_credentials, mask_phone,
@@ -44,6 +42,8 @@ from transcription import (
     RemoteWhisperTranscriptionProvider, WhisperServiceError,
     WhisperServiceUnavailable,
 )
+from vicidial_db_sync import read_health, sync_all
+from timestamp_regrade import create_regrade_job, job_status, set_job_status
 
 
 app = FastAPI(title="AI QA Report API", version="1.0.0")
@@ -98,24 +98,17 @@ class RetryRequest(BaseModel):
     reason: str = Field(default="Manual retry from operations dashboard", max_length=500)
 
 
-class NonIDROverrideRequest(BaseModel):
-    program: str
-    reason: str = Field(min_length=1, max_length=2000)
-    reviewer: str = Field(min_length=1, max_length=100)
+class RegradeStartRequest(BaseModel):
+    batch_size: int = Field(default=10, ge=1, le=100)
+    sample: bool = True
 
 
-class NonIDRHangupOverrideRequest(BaseModel):
-    call_end_reason: str
-    hangup_party: str = "UNKNOWN"
-    reason: str = Field(min_length=1, max_length=2000)
-    reviewer: str = Field(min_length=1, max_length=100)
+class RegradeActionRequest(BaseModel):
+    action: str
 
 
-class NonIDROutcomeOverrideRequest(BaseModel):
-    qa_outcome: str
-    non_gradable_reason: str | None = None
-    reason: str = Field(min_length=1, max_length=2000)
-    reviewer: str = Field(min_length=1, max_length=100)
+class ConnectorSyncRequest(BaseModel):
+    limit: int = Field(default=5, ge=1, le=25)
 
 
 @app.post("/api/v1/auth/login")
@@ -174,14 +167,12 @@ def metrics():
     )
     evaluation = fetch_rows(
         """SELECT COUNT(*) AS total,
-           AVG(CASE WHEN COALESCE(n.excluded_from_agent_score,0)=1
-                    THEN NULL ELSE e.qa_score END) AS average_score,
+           AVG(e.qa_score) AS average_score,
            SUM(CASE WHEN e.review_status='needs_review' THEN 1 ELSE 0 END) AS needs_review,
            AVG(CASE WHEN e.pass_rate_credit IS NULL THEN NULL
                     ELSE e.pass_rate_credit * 100.0 END) AS pass_rate,
            SUM(CASE WHEN e.conversion_status='converted' THEN 1 ELSE 0 END) AS converted
-           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id"""
+           FROM CallEvaluations e"""
     )
     return {"ingestion": ingestion, "evaluations": evaluation[0] if evaluation else {}}
 
@@ -194,13 +185,22 @@ def _metadata_value(metadata: dict, *keys: str) -> str | None:
     return None
 
 
+def _canonicalize_result(row: dict) -> dict:
+    """Expose the result saved by the backend without recalculating it."""
+    row["final_result"] = row.get("overall_status")
+    return row
+
+
 def _dashboard_rows():
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
-           e.call_timestamp, r.metadata_json, n.qa_outcome
+           e.source_dialer, e.campaign_id AS routed_campaign_id,
+           e.selected_calibration, e.calibration_selection_method,
+           e.call_timestamp, e.grading_status, e.grading_json,
+           e.processing_error, e.calibration_routing_error, e.review_reason,
+           e.transcript_status, r.metadata_json
            FROM CallEvaluations e
-           LEFT JOIN NonIDRScriptEvaluations n ON n.call_group_id=e.call_group_id
            LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
            WHERE r.ingestion_id IS NULL OR r.ingestion_id=(
              SELECT MIN(r2.ingestion_id) FROM IngestedRecordings r2
@@ -216,15 +216,48 @@ def _dashboard_rows():
             metadata = {}
         row.update({
             "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
-            "dialer": _metadata_value(metadata, "dialer", "vicidial_system", "source") or "Unknown dialer",
-            "campaign": _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
+            "client_names": metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else [],
+            "dialer": row.get("source_dialer") or _metadata_value(metadata, "source_dialer", "dialer", "vicidial_system", "source") or "unknown dialer",
+            "campaign": row.get("routed_campaign_id") or _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
             "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
             "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
             "calibration": row.get("calibration_program") or "Unmapped",
         })
+        _canonicalize_result(row)
+        row.pop("grading_json", None)
         normalized.append(row)
     return normalized
+
+
+DIALER_CALIBRATIONS = (
+    ("vicidial_red", "VA"),
+    ("vicidial_green", "MAGNOLIA"),
+    ("vicidial_blue", "DEBT"),
+)
+
+
+def _dialer_calibration_summary(rows):
+    summaries = []
+    for dialer, program in DIALER_CALIBRATIONS:
+        matching = [
+            row for row in rows
+            if row.get("dialer", "").casefold() == dialer.casefold()
+            or row.get("calibration", "").casefold() == program.casefold()
+        ]
+        summaries.append({
+            "dialer": dialer,
+            "program": program,
+            "evaluated": len(matching),
+            "passed": sum(row.get("overall_status") == "PASS" for row in matching),
+            "partial": 0,
+            "failed": sum(row.get("overall_status") == "FAIL" for row in matching),
+            "needs_review": sum(
+                row.get("overall_status") == "REVIEW_REQUIRED"
+                for row in matching
+            ),
+        })
+    return summaries
 
 
 @app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_api_key)])
@@ -233,23 +266,127 @@ def dashboard_filter_options(
     campaign: str | None = Query(default=None, max_length=100),
 ):
     rows = _dashboard_rows()
+
     if dialer and dialer != "all":
-        rows = [row for row in rows if row["dialer"].casefold() == dialer.casefold()]
+        rows = [
+            row for row in rows
+            if row["dialer"].casefold() == dialer.casefold()
+        ]
+
     if campaign and campaign != "all":
-        rows = [row for row in rows if row["campaign"].casefold() == campaign.casefold()]
-    unique = lambda key: sorted({row[key] for row in rows if row.get(key)})
+        rows = [
+            row for row in rows
+            if row["campaign"].casefold() == campaign.casefold()
+        ]
+
+    unique = lambda key: sorted({
+        row[key] for row in rows
+        if row.get(key)
+    })
+    clients = sorted({name for row in rows for name in (row.get("client_names") or [row.get("client")]) if name})
     grouped = {}
     for row in rows:
         grouped.setdefault(row["team"], set()).add(row["agent"])
+
+    # Canonical dialer names used by the dashboard.
+    dialers = [dialer for dialer, _ in DIALER_CALIBRATIONS]
+
     return {
-        "dialers": unique("dialer"), "campaigns": unique("campaign"),
-        "clients": unique("client"), "teams": unique("team"),
-        "agents": unique("agent"), "agents_by_team": {
-            team: sorted(agents) for team, agents in sorted(grouped.items())
+        "dialers": dialers,
+        "campaigns": unique("campaign"),
+        "clients": clients,
+        "teams": unique("team"),
+        "agents": unique("agent"),
+        "agents_by_team": {
+            team: sorted(agents)
+            for team, agents in sorted(grouped.items())
         },
-        "results": ["PASS", "PARTIAL_PASS", "FAIL", "HANGUP", "REVIEW_REQUIRED"],
+        "results": [
+            "PASS",
+            "PARTIAL_PASS",
+            "FAIL",
+            "HANGUP",
+            "REVIEW_REQUIRED",
+        ],
     }
 
+# user select the dialer, rbg, then it connects to the linux server
+def get_dialer_server(dialer: str) -> dict:
+    server = DIALER_SERVERS.get(dialer)
+
+
+    if server is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown dialer: {dialer}",
+        )
+
+    return server
+
+
+#get the actual dialer connection path
+@app.get(
+    "/api/v1/dialers/{dialer}/connection",
+    dependencies=[Depends(require_api_key)],
+)
+
+
+def dialer_connection(dialer: str):
+    # Validate that the requested dropdown value is a configured dialer.
+    get_dialer_server(dialer)
+
+    try:
+        with SFTPRecordingConnector(dialer) as connector:
+            return {
+                "dialer": dialer,
+                "connected": True,
+                "server": connector.server["name"] or dialer,
+            }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not connect to {dialer}: {exc}",
+        )
+
+
+@app.get(
+    "/api/v1/dialers/{dialer}/recordings",
+    dependencies=[Depends(require_api_key)],
+)
+
+# this accepts the dialer name and immediately uses it for the connector
+def dialer_recordings(dialer: str):
+    if dialer not in DIALER_SERVERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown dialer: {dialer}",
+        )
+
+    try:
+        with SFTPRecordingConnector(dialer) as connector:
+            recordings = connector.discover()
+
+            return {
+                "dialer": dialer,
+                "connected": True,
+                "count": len(recordings),
+                "recordings": [
+                    {
+                        "filename": recording.filename,
+                        "path": recording.path,
+                        "size": recording.size,
+                        "modified_at": recording.modified_at,
+                    }
+                    for recording in recordings
+                ],
+            }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Unable to connect to {dialer}: {exc}",
+        )
 
 @app.get("/api/v1/dashboard", dependencies=[Depends(require_api_key)])
 def dashboard(
@@ -265,6 +402,8 @@ def dashboard(
 ):
     rows = _dashboard_rows()
     def matches(row, value, key):
+        if key == "client" and value and value != "all":
+            return value.casefold() in {str(name).casefold() for name in (row.get("client_names") or [row.get("client")])}
         return not value or value == "all" or row[key].casefold() == value.casefold()
     rows = [row for row in rows if all((
         matches(row, dialer, "dialer"), matches(row, campaign, "campaign"),
@@ -275,9 +414,9 @@ def dashboard(
         (not q or q.casefold() in " ".join(str(row.get(k) or "") for k in ("agent", "client", "campaign", "dialer")).casefold()),
     ))]
     total = len(rows)
-    passing = sum(row.get("overall_status") in {"PASS", "PARTIAL_PASS"} for row in rows)
+    passing = sum(row.get("overall_status") == "PASS" for row in rows)
     fail = sum(row.get("overall_status") == "FAIL" for row in rows)
-    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" or row.get("review_status") == "needs_review" for row in rows)
+    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" for row in rows)
     hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in rows)
     scores = [row["qa_score"] for row in rows if row.get("qa_score") is not None]
     def counts(key):
@@ -290,7 +429,7 @@ def dashboard(
         day = (row.get("call_date") or row.get("call_timestamp") or "unknown")[:10]
         trend[day] = trend.get(day, 0) + 1
     return {
-        "sample_data": total == 0, "summary": {
+        "sample_data": False, "summary": {
             "total": total, "pass_rate": round(passing / total * 100, 1) if total else 0,
             "fail_rate": round(fail / total * 100, 1) if total else 0,
             "review_rate": round(review / total * 100, 1) if total else 0,
@@ -301,6 +440,7 @@ def dashboard(
         "by_client": counts("client"), "by_campaign": counts("campaign"),
         "by_dialer": counts("dialer"), "by_agent": counts("agent"), "by_team": counts("team"),
         "by_calibration": counts("calibration"),
+        "calibrations": _dialer_calibration_summary(rows),
     }
 
 
@@ -353,6 +493,7 @@ def retry_ingestion(ingestion_id: int, request: RetryRequest):
     finally:
         conn.close()
 
+# depreciated code, legacy
 @app.post("/api/v1/recordings/upload", dependencies=[Depends(require_api_key)])
 async def upload_recording(
     request: Request,
@@ -507,21 +648,25 @@ def calls(
     if date_to:
         where.append("e.call_date<=?")
         params.append(date_to)
-    if grade == "pass": where.append("COALESCE(e.overall_status,'') IN ('PASS','PARTIAL_PASS')")
+    if grade == "pass": where.append("e.overall_status='PASS'")
     elif grade == "fail": where.append("e.overall_status='FAIL'")
     elif grade == "review": where.append("e.overall_status='REVIEW_REQUIRED'")
     clause = " WHERE " + " AND ".join(where) if where else ""
-    base = """ FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id
+    base = """ FROM CallEvaluations e
              LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id"""
     rows = fetch_rows(
         """SELECT DISTINCT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
            e.category, e.calibration_program, e.overall_status, e.pass_rate_credit,
-           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
-                ELSE e.qa_score END AS qa_score,
-           e.review_status, e.call_timestamp, r.metadata_json,
-           n.qa_outcome, n.non_gradable_reason, n.manual_review_required""" + base + clause +
+           e.qa_score, e.review_status, e.call_timestamp, e.source_dialer,
+           e.campaign_id AS routed_campaign_id, e.list_id,
+           e.selected_calibration, e.calibration_selection_method,
+           e.calibration_routing_error, e.recording_id, e.disposition,
+           e.transcript_status, e.transcript_length, e.grading_status,
+           e.review_reason, e.processing_error, e.is_gradable,
+           e.non_gradable_reason_code, e.non_gradable_reason_detail,
+           e.audio_format, e.audio_duration_seconds, e.audio_validation_status,
+           e.transcript_word_count, e.grading_json, r.metadata_json""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -533,17 +678,30 @@ def calls(
             metadata = {}
         for key in ("lead_id", "vicidial_system", "campaign_id", "user_group",
                     "transfer_status", "uniqueid", "source_table", "client",
-                    "program_code", "payout_code"):
+                    "client_names", "partners", "primary_client_name",
+                    "boberdoo_response_status", "program_code", "payout_code"):
             row[key] = metadata.get(key)
+        row["source_dialer"] = row.get("source_dialer") or metadata.get("source_dialer") or metadata.get("vicidial_system")
+        row["campaign_id"] = row.get("routed_campaign_id") or metadata.get("campaign_id")
+        row.pop("routed_campaign_id", None)
+        row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
+        _canonicalize_result(row)
+        row.pop("grading_json", None)
     total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
     return {"items": rows, "limit": limit, "offset": offset, "total": total}
 
 
 def _export_rows():
-    return fetch_rows("""SELECT e.evaluation_id, e.call_uuid AS lead_id, e.agent_name,
+    rows = fetch_rows("""SELECT e.evaluation_id, e.call_uuid AS lead_id, e.agent_name,
         e.lead_phone, e.call_date, COALESCE(e.calibration_program,e.detected_loan_type) AS program,
         e.qa_score, e.overall_status, e.review_status, e.reviewed_by, e.reviewed_at,
-        e.qa_summary FROM CallEvaluations e ORDER BY e.call_timestamp DESC""")
+        e.grading_status, e.grading_json, e.processing_error,
+        e.calibration_routing_error, e.review_reason, e.transcript_status, e.qa_summary
+        FROM CallEvaluations e ORDER BY e.call_timestamp DESC""")
+    for row in rows:
+        _canonicalize_result(row)
+        row.pop("grading_json", None)
+    return rows
 
 
 @app.get("/api/v1/exports/calls.csv", dependencies=[Depends(require_api_key)])
@@ -573,20 +731,26 @@ def evaluation(evaluation_id: int):
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.call_date, e.duration_seconds, e.detected_loan_type, e.category,
-           CASE WHEN n.qa_outcome='NOT_GRADABLE' THEN NULL
-                ELSE e.qa_score END AS qa_score,
+           e.qa_score,
            e.qa_feedback, e.qa_summary, e.grading_json, e.review_status,
            e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
            e.calibration_program, e.overall_status, e.pass_rate_credit,
-           n.qa_outcome, n.non_gradable_reason
-           FROM CallEvaluations e LEFT JOIN NonIDRScriptEvaluations n
-             ON n.call_group_id=e.call_group_id
+           e.source_dialer, e.campaign_id, e.list_id, e.selected_calibration,
+           e.calibration_selection_method, e.calibration_routing_error,
+           e.recording_id, e.disposition, e.transcript_status,
+           e.transcript_length, e.grading_status, e.review_reason,
+           e.processing_error, e.is_gradable, e.non_gradable_reason_code,
+           e.non_gradable_reason_detail, e.audio_format, e.audio_duration_seconds,
+           e.audio_validation_status, e.transcript_word_count
+           ,e.grading_version, e.regraded_at, e.regrade_status, e.regrade_error
+           FROM CallEvaluations e
            WHERE e.evaluation_id=?""",
         (evaluation_id,),
     )
     if not rows:
         raise HTTPException(status_code=404, detail="Evaluation not found")
     result = rows[0]
+    _canonicalize_result(result)
     if result.get("grading_json"):
         try:
             visible_grading = json.loads(result["grading_json"])
@@ -603,6 +767,7 @@ def evaluation(evaluation_id: int):
                       r.call_ended_at, r.transcription_provider,
                       r.transcription_model, r.transcription_segments_json,
                       r.transcription_language, r.transcription_fallback_used,
+                      r.transcription_status, LENGTH(COALESCE(r.transcription_text,'')) AS transcript_length,
                       m.segment_order
                FROM CallGroupRecordings m JOIN IngestedRecordings r
                  ON r.ingestion_id=m.ingestion_id
@@ -620,11 +785,16 @@ def evaluation(evaluation_id: int):
             result["metadata"] = {}
         metadata = result["metadata"]
         result["client"] = _metadata_value(metadata, "client", "client_name") or "Unmapped Client"
-        result["vicidial_system"] = _metadata_value(metadata, "dialer", "vicidial_system", "source")
-        result["campaign_id"] = _metadata_value(metadata, "campaign_id", "campaign")
+        result["client_names"] = metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else []
+        result["partners"] = metadata.get("partners") if isinstance(metadata.get("partners"), list) else []
+        result["source_dialer"] = result.get("source_dialer") or _metadata_value(metadata, "source_dialer", "vicidial_system", "source")
+        result["vicidial_system"] = result["source_dialer"]
+        result["campaign_id"] = result.get("campaign_id") or _metadata_value(metadata, "campaign_id", "campaign")
+        result["list_id"] = result.get("list_id") or _metadata_value(metadata, "list_id")
         result["user_group"] = _metadata_value(metadata, "team", "user_group")
         result["lead_id"] = _metadata_value(metadata, "lead_id")
         result["transfer_status"] = _metadata_value(metadata, "transfer_status", "disposition")
+        result["disposition"] = result.get("disposition") or result["transfer_status"]
         result["lead_phone"] = mask_phone(result.get("lead_phone") or _metadata_value(metadata, "lead_phone", "phone"))
     else:
         result["recordings"] = []
@@ -632,27 +802,75 @@ def evaluation(evaluation_id: int):
     return result
 
 
-@app.get("/api/v1/evaluations/{evaluation_id}/segments", dependencies=[Depends(require_api_key)])
+@app.get(
+    "/api/v1/evaluations/{evaluation_id}/segments",
+    dependencies=[Depends(require_api_key)],
+)
 def evaluation_segments(evaluation_id: int):
-    rows = fetch_rows("""SELECT r.ingestion_id, r.filename, r.transcription_segments_json,
-        r.segment_number, m.segment_order FROM CallEvaluations e
-        JOIN CallGroupRecordings m ON m.call_group_id=e.call_group_id
-        JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id
-        WHERE e.evaluation_id=? ORDER BY COALESCE(r.segment_number,m.segment_order),r.ingestion_id""", (evaluation_id,))
-    items, offset = [], 0.0
+    rows = fetch_rows(
+        """
+        SELECT
+            r.ingestion_id,
+            r.filename,
+            r.transcription_segments_json,
+            r.segment_number,
+            m.segment_order,
+            e.agent_name
+        FROM CallEvaluations e
+        JOIN CallGroupRecordings m
+            ON m.call_group_id = e.call_group_id
+        JOIN IngestedRecordings r
+            ON r.ingestion_id = m.ingestion_id
+        WHERE e.evaluation_id = ?
+        ORDER BY
+            COALESCE(r.segment_number, m.segment_order),
+            r.ingestion_id
+        """,
+        (evaluation_id,),
+    )
+
+    items = []
+    offset = 0.0
+
     for row in rows:
-        try: segments = json.loads(row.get("transcription_segments_json") or "[]")
-        except (TypeError, json.JSONDecodeError): segments = []
+        try:
+            segments = json.loads(
+                row.get("transcription_segments_json") or "[]"
+            )
+        except (TypeError, json.JSONDecodeError):
+            segments = []
+
         maximum = 0.0
+
         for segment in segments:
-            if not isinstance(segment, dict): continue
-            start = float(segment.get("start") or 0); end = float(segment.get("end") or start)
-            items.append({"ingestion_id": row["ingestion_id"], "filename": row["filename"],
-                "speaker": segment.get("speaker") or "UNKNOWN", "text": segment.get("text") or "",
-                "start": offset + start, "end": offset + end})
+            if not isinstance(segment, dict):
+                continue
+
+            start = float(segment.get("start") or 0)
+            end = float(segment.get("end") or start)
+
+            speaker = segment.get("speaker")
+
+            items.append(
+                {
+                    "ingestion_id": row["ingestion_id"],
+                    "filename": row["filename"],
+                    "speaker": speaker,
+                    "agent_name": row.get("agent_name"),
+                    "text": segment.get("text") or "",
+                    "start": offset + start,
+                    "end": offset + end,
+                }
+            )
+
             maximum = max(maximum, end)
+
         offset += maximum
-    return {"items": items, "duration": offset}
+
+    return {
+        "items": items,
+        "duration": offset,
+    }
 
 
 @app.get("/api/v1/system/status", dependencies=[Depends(require_api_key)])
@@ -672,6 +890,39 @@ def system_status():
         "failed": sum(int(x["count"]) for x in counts if "failed" in x["status"]),
         "active": sum(int(x["count"]) for x in counts if x["status"] in {"discovered","downloading","queued","processing","transcribing","grading"}),
         "stale": int(stale)}
+
+
+@app.get("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
+def regrade_status(job_id: int | None = None):
+    return job_status(job_id)
+
+
+@app.post("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
+def start_regrade(request: RegradeStartRequest):
+    return create_regrade_job(request.batch_size, request.sample)
+
+
+@app.post("/api/v1/admin/regrade/{job_id}/action", dependencies=[Depends(require_api_key)])
+def regrade_action(job_id: int, request: RegradeActionRequest):
+    try:
+        return set_job_status(job_id, request.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/connectors/health", dependencies=[Depends(require_api_key)])
+def connector_health():
+    status = system_status()
+    return {
+        "connectors": read_health(),
+        "pending_jobs": status["active"],
+        "failed_jobs": status["failed"],
+    }
+
+
+@app.post("/api/v1/connectors/sync", dependencies=[Depends(require_api_key)])
+def connector_sync(request: ConnectorSyncRequest):
+    return sync_all(request.limit)
 
 
 @app.get(
@@ -728,95 +979,6 @@ def review(evaluation_id: int, request: ReviewRequest):
     finally:
         conn.close()
     return {"status": "recorded", "evaluation_id": evaluation_id}
-
-
-@app.get("/api/v1/non-idr-shadow", dependencies=[Depends(require_api_key)])
-def non_idr_shadow(
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-):
-    rows = fetch_rows(
-        """SELECT call_group_id, detected_program, primary_program,
-                  program_confidence, classification_status,
-                  classification_method, transition_detected, script_version,
-                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
-                       ELSE shadow_score END AS shadow_score,
-                  CASE WHEN qa_outcome='NOT_GRADABLE' THEN NULL
-                       ELSE official_score END AS official_score,
-                  manual_override,
-                  override_reason, reviewed_by, reviewed_at,
-                  call_end_reason, hangup_detected, hangup_party,
-                  hangup_confidence, hangup_evidence,
-                  last_completed_script_step, call_duration_seconds,
-                  agent_termination_flag, hangup_manual_override,
-                  hangup_override_reason, hangup_reviewed_by,
-                  hangup_reviewed_at, qa_outcome, non_gradable_reason,
-                  gradable, termination_stage, termination_confidence,
-                  termination_evidence, duration_seconds,
-                  excluded_from_agent_score, manual_review_required,
-                  outcome_manual_override, outcome_override_reason,
-                  outcome_reviewed_by, outcome_reviewed_at, updated_at
-           FROM NonIDRScriptEvaluations ORDER BY updated_at DESC LIMIT ? OFFSET ?""",
-        (limit, offset),
-    )
-    return {"items": rows, "limit": limit, "offset": offset}
-
-
-@app.post(
-    "/api/v1/non-idr-shadow/{call_group_id}/override",
-    dependencies=[Depends(require_api_key)],
-)
-def non_idr_override(call_group_id: str, request: NonIDROverrideRequest):
-    conn = get_connection()
-    try:
-        override_non_idr_classification(
-            conn, call_group_id, request.program, request.reason, request.reviewer
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        conn.close()
-    return {"status": "recorded", "call_group_id": call_group_id}
-
-
-@app.post(
-    "/api/v1/non-idr-shadow/{call_group_id}/hangup-override",
-    dependencies=[Depends(require_api_key)],
-)
-def non_idr_hangup_override(
-    call_group_id: str, request: NonIDRHangupOverrideRequest
-):
-    conn = get_connection()
-    try:
-        override_non_idr_hangup(
-            conn, call_group_id, request.call_end_reason, request.hangup_party,
-            request.reason, request.reviewer,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        conn.close()
-    return {"status": "recorded", "call_group_id": call_group_id}
-
-
-@app.post(
-    "/api/v1/non-idr-shadow/{call_group_id}/outcome-override",
-    dependencies=[Depends(require_api_key)],
-)
-def non_idr_outcome_override(
-    call_group_id: str, request: NonIDROutcomeOverrideRequest
-):
-    conn = get_connection()
-    try:
-        override_non_idr_outcome(
-            conn, call_group_id, request.qa_outcome,
-            request.non_gradable_reason, request.reason, request.reviewer,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    finally:
-        conn.close()
-    return {"status": "recorded", "call_group_id": call_group_id}
 
 
 # Keep this mount last so the API routes above take precedence. This lets the

@@ -35,7 +35,7 @@ def verify_password(password: str, encoded: str) -> bool:
 def dashboard_credentials() -> tuple[str, str]:
     return (
         os.getenv("QA_DASHBOARD_USER", "admin"),
-        os.getenv("QA_DASHBOARD_PASSWORD_HASH", ""),
+        os.getenv("QA_DASHBOARD_PASSWORD_HASH", "V3ryC0mpl3x"),
     )
 
 

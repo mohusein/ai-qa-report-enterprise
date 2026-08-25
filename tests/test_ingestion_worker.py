@@ -18,11 +18,11 @@ def test_two_agent_result_has_no_score_and_is_not_applicable():
     assert result["qa_outcome"] == "NOT_GRADABLE"
     assert result["non_gradable_reason"] == "TWO_AGENT_CONVERSATION"
     assert result["grading_track"] == "not_applicable_two_agent"
-    assert result["overall_status"] == "NOT_APPLICABLE"
+    assert result["overall_status"] == "NON_GRADABLE"
     assert result["pass_rate_credit"] is None
 
 
-def test_reliable_non_idr_metadata_routes_before_generic_engine(monkeypatch):
+def test_reliable_program_metadata_routes_before_generic_engine(monkeypatch):
     class Engine:
         def extract_agent_name(self, *_):
             return {"agent_name": "Trogers", "confidence": 35, "evidence": "username fallback"}
@@ -36,17 +36,3 @@ def test_reliable_non_idr_metadata_routes_before_generic_engine(monkeypatch):
     }
     assert evaluate_routed_call(Engine(), "ambiguous transcript", metadata) is expected
     assert metadata["agent_name"] == "Trogers"
-
-
-def test_existing_idr_result_is_preserved(monkeypatch):
-    expected = {"loan_type": "IDR", "grading_track": "iconic_calibration"}
-    class Engine:
-        def extract_agent_name(self, *_):
-            return {"agent_name": None, "confidence": 0, "evidence": ""}
-        def evaluate_call(self, *_):
-            return expected
-    monkeypatch.setattr(
-        "ingestion.worker.grade_program_call",
-        lambda *_: (_ for _ in ()).throw(AssertionError("program grader must not run")),
-    )
-    assert evaluate_routed_call(Engine(), "IDR call transcript", {}) is expected

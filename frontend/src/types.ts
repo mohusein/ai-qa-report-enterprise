@@ -13,15 +13,37 @@ export type Call = {
   review_status: string;
   call_timestamp: string;
   overall_status?: string;
+  final_result?: string;
   qa_outcome?: string;
   non_gradable_reason?: string;
   vicidial_system?: string;
+  source_dialer?: string;
   campaign_id?: string;
+  list_id?: string;
+  selected_calibration?: string;
+  calibration_selection_method?: string;
+  calibration_routing_error?: string;
+  recording_id?: string;
+  disposition?: string;
+  transcript_status?: string;
+  transcript_length?: number;
+  grading_status?: string;
+  review_reason?: string;
+  processing_error?: string;
+  is_gradable?: boolean;
+  non_gradable_reason_code?: string;
+  non_gradable_reason_detail?: string;
+  audio_format?: string;
+  audio_duration_seconds?: number;
+  audio_validation_status?: string;
+  transcript_word_count?: number;
   user_group?: string;
   transfer_status?: string;
   uniqueid?: string;
   source_table?: string;
   client?: string;
+  client_names?: string[];
+  partners?: Array<{client_name?: string; partner_id?: string; filter_id?: string; filter_title?: string}>;
   program_code?: string;
   payout_code?: string;
 };
@@ -31,6 +53,8 @@ export type Recording = {
   segment_order?: number;
   transcription_provider?: string;
   transcription_model?: string;
+  transcription_status?: string;
+  transcript_length?: number;
 };
 export type Criterion = {
   criterion_id?: string;
@@ -38,11 +62,15 @@ export type Criterion = {
   description?: string;
   name?: string;
   status?: string;
-  evidence?: string;
+  evidence?: string | EvidenceSegment[];
   timestamp?: string;
   rationale?: string;
   program_rule?: string;
   severity?: string;
+};
+export type EvidenceSegment = {
+  start_seconds: number; end_seconds: number; timestamp: string; speaker: string;
+  excerpt: string; ingestion_id?: number; recording_id?: string; seek_seconds?: number;
 };
 export type Evaluation = Call & {
   qa_feedback?: string;
@@ -89,6 +117,19 @@ export type SystemStatus = {
   queue: { status: string; count: number }[];
   failures: Ingestion[];
 };
+export type RegradeJob = {
+  job_id?: number; status: string; total_recordings?: number; eligible_recordings?: number;
+  progress_percentage?: number; counts: Record<string, number>; grading_version?: string;
+};
+export type ConnectorHealth = {
+  connectors: Record<string, {
+    database_status?: string; recording_server_status?: string;
+    last_successful_sync?: string; last_attempt?: string;
+    observed?: number; downloaded?: number; failed?: number; error?: string;
+  }>;
+  pending_jobs: number;
+  failed_jobs: number;
+};
 export type MetricPoint = { label: string; count: number };
 export type Dashboard = {
   sample_data: boolean;
@@ -108,6 +149,15 @@ export type Dashboard = {
   by_agent: MetricPoint[];
   by_team: MetricPoint[];
   by_calibration: MetricPoint[];
+  calibrations: Array<{
+    dialer: string;
+    program: string;
+    evaluated: number;
+    passed: number;
+    partial: number;
+    failed: number;
+    needs_review: number;
+  }>;
 };
 export type FilterOptions = {
   dialers: string[];

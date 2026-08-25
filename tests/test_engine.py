@@ -2,8 +2,7 @@ import json
 
 import engine
 from engine import (
-    QAEngine, agent_name_from_recording_title, calibration_eligibility,
-    completed_transfer_evidence,
+    QAEngine, completed_transfer_evidence,
     standard_transfer_scoring,
 )
 from rubric import CRITERIA
@@ -22,18 +21,18 @@ class DummyCompletions:
             {
                 "key": item.key,
                 "status": "pass",
-                "evidence": "Hello, I'm Tyler Wanger with Iconic Debt Relief.",
+                "evidence": "Hello, I'm Jordan with Consumer Relief Group.",
                 "rationale": "Requirement observed.",
             }
             for item in CRITERIA
         ]
         return DummyResponse(json.dumps({
             "loan_type": "Mortgage",
-            "agent_name": "Tyler Wanger",
+            "agent_name": "Jordan",
             "agent_name_confidence": 95,
-            "agent_name_evidence": "I'm Tyler Wanger",
-            "agent_company": "Iconic Debt Relief",
-            "agent_company_evidence": "I'm Tyler Wanger with Iconic Debt Relief",
+            "agent_name_evidence": "I'm Jordan",
+            "agent_company": "Consumer Relief Group",
+            "agent_company_evidence": "I'm Jordan with Consumer Relief Group",
             "agent_speaker": "Speaker 0",
             "confidence": 95,
             "category": "cold call",
@@ -83,7 +82,7 @@ class DummyAI:
 def test_evaluate_call_uses_deterministic_rubric(monkeypatch):
     monkeypatch.setattr(engine, "ai_client", DummyAI())
     transcript = (
-        "Speaker 0: Hello, I'm Tyler Wanger with Iconic Debt Relief. This call is about a mortgage. "
+        "Speaker 0: Hello, I'm Jordan with Consumer Relief Group. This call is about a mortgage. "
         "Speaker 1: My name is Jane Smith. I currently owe about $25,000. "
         "My hours were cut and I want lower monthly payments."
     )
@@ -92,33 +91,19 @@ def test_evaluate_call_uses_deterministic_rubric(monkeypatch):
         {"duration": 120, "hangup": "Customer", "transfer_ext": "Mortgage"},
     )
 
-    assert result["score"] == 100
+    assert result["score"] == 50
     assert result["loan_type"] == "Mortgage"
-    assert result["agent_name"] == "Tyler Wanger"
-    assert result["calibration_eligible"] is True
+    assert result["agent_name"] == "Jordan"
+    assert result["calibration_eligible"] is False
     assert result["rubric_version"]
-    assert len(result["criteria"]) == len(CRITERIA)
+    assert {item["key"] for item in result["criteria"]} == {
+        "transfer_completed", "program_overview"
+    }
     assert result["client_profile"]["name"]["value"] == "Jane Smith"
     assert result["client_profile"]["financial_amounts"][0]["normalized_amount"] == 25000
     assert result["client_profile"]["financial_amounts"][0]["debt_timeframe"] == "current_delinquent"
     assert result["client_profile"]["life_context"]["circumstances"][0]["type"] == "income reduction"
     assert result["conversion_status"] == "converted"
-
-
-def test_calibration_requires_approved_agent_and_iconic_company_quote():
-    transcript = "Speaker 0: I am Tyler Wanger with Iconic Debt Relief."
-    assert calibration_eligibility(
-        "Tyler Wanger", "I am Tyler Wanger with Iconic Debt Relief", transcript
-    )[0] is True
-    assert calibration_eligibility(
-        "Unlisted Agent", "I am Tyler Wanger with Iconic Debt Relief", transcript
-    )[0] is True
-    assert calibration_eligibility(
-        "Tyler Wanger", "I am with another company", transcript
-    )[0] is True
-    assert calibration_eligibility(
-        "Unlisted Agent", "I am with another company", transcript
-    )[0] is False
 
 
 def test_standard_grade_uses_transfer_and_program_equally():
@@ -155,15 +140,3 @@ def test_explicit_agent_handoff_is_deterministic_transfer_evidence():
 
 def test_proposed_transfer_alone_is_not_completed_transfer():
     assert completed_transfer_evidence("Agent: I am going to transfer you now.") == ""
-
-
-def test_approved_agent_can_be_recovered_from_recording_title():
-    assert agent_name_from_recording_title({
-        "filename": "20260803_5551234567_jdorado-all.mp3",
-    }) == "Jessica Dorado"
-    assert agent_name_from_recording_title({
-        "recording_title": "Call - Michael Ceja - transfer.mp3",
-    }) == "Michael Ceja"
-    assert agent_name_from_recording_title({
-        "filename": "20260803_unknown-agent.mp3",
-    }) is None

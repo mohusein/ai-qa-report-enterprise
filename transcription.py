@@ -1,6 +1,7 @@
 """Provider-neutral speech-to-text support for recorded call audio."""
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, field
 from os import name
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any, Protocol
 from threading import Lock
 
 from faster_whisper import WhisperModel
+from psycopg import Pipeline
 
 import config
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -146,6 +148,14 @@ _local_whisper_model = None
 _local_whisper_model_key = None
 _local_whisper_lock = Lock()
 
+def speaker_for_segment(
+    start: float,
+    end: float,
+    diarization: list[dict],
+) -> str:
+    best_speaker = "UNKNOWN"
+    best_overlap = 0.0
+
 
 class LocalWhisperTranscriptionProvider:
     """Run Faster-Whisper fully on the application host."""
@@ -176,6 +186,8 @@ class LocalWhisperTranscriptionProvider:
 
     def transcribe(self, audio_path: str) -> TranscriptionResult:
         model = self._load_model()
+
+        # Transcribe the audio with Faster-Whisper.
         raw_segments, info = model.transcribe(
             audio_path,
             language=config.TRANSCRIPTION_LANGUAGE or None,
@@ -185,28 +197,72 @@ class LocalWhisperTranscriptionProvider:
             condition_on_previous_text=False,
             initial_prompt=config.TRANSCRIPTION_PROMPT or None,
         )
-        segments = [
-            TranscriptSegment(
-                speaker="UNKNOWN",
-                text=str(segment.text or "").strip(),
-                start=float(segment.start),
-                end=float(segment.end),
+
+        # Faster-Whisper returns a generator, so materialize it before
+        # correlating the transcript with the diarization results.
+        raw_segments = list(raw_segments)
+
+        # Determine who is speaking throughout the recording.
+        diarization = diarize_audio(audio_path)
+
+        segments: list[TranscriptSegment] = []
+
+        for segment in raw_segments:
+            text = str(segment.text or "").strip()
+
+            if not text:
+                continue
+
+            start = float(segment.start)
+            end = float(segment.end)
+
+            # Match this Whisper timestamp range to the speaker with
+            # the greatest overlapping diarization range.
+            speaker = speaker_for_segment(
+                start,
+                end,
+                diarization,
             )
-            for segment in raw_segments if str(segment.text or "").strip()
-        ]
-        flat_text = " ".join(segment.text for segment in segments)
+
+            segments.append(
+                TranscriptSegment(
+                    speaker=speaker,
+                    text=text,
+                    start=start,
+                    end=end,
+                )
+            )
+
+        flat_text = " ".join(
+            segment.text
+            for segment in segments
+            if segment.text
+        ).strip()
+
         duration = getattr(info, "duration", None)
+
         if duration is None and segments:
-            duration = max(segment.end or 0 for segment in segments)
+            duration = max(
+                segment.end or 0
+                for segment in segments
+            )
+
         return TranscriptionResult(
             text=_turn_text(segments, flat_text),
             provider=self.name,
             model=self.model,
             segments=segments,
-            language=str(getattr(info, "language", None) or config.TRANSCRIPTION_LANGUAGE or "") or None,
-            duration_seconds=max(0, round(float(duration))) if duration is not None else None,
+            language=str(
+                getattr(info, "language", None)
+                or config.TRANSCRIPTION_LANGUAGE
+                or ""
+            ) or None,
+            duration_seconds=(
+                max(0, round(float(duration)))
+                if duration is not None
+                else None
+            ),
         )
-
 
 class WhisperServiceUnavailable(RuntimeError):
     """The replaceable remote Whisper worker cannot currently accept work."""
@@ -483,20 +539,6 @@ class DeepgramTranscriptionProvider:
             duration_seconds=duration_seconds,
         )
 
-
-# uses local whisper as a text to speech api
-class LocalWhisperTranscriptionProvider:
-    name = "local_whisper"
-
-    # constructor
-    def __init__(self, model_name: str = "small"):
-        self.model_name = model_name
-        self.model = WhisperModel(
-            model_name,
-            device="cpu",        # right now, this will run on a local desktop pc. inevitably, it will have to run on a server with a nvidia gpu
-            compute_type="int8", # CPU-friendly 8-bit quantization
-        )
-
     def transcribe(self, audio_path: str) -> TranscriptionResult:
         segments, info = self.model.transcribe(audio_path)
 
@@ -543,21 +585,20 @@ class LocalWhisperTranscriptionProvider:
 def _provider(name: str) -> TranscriptionProvider:
     if name == "openai":
         return OpenAITranscriptionProvider()
+
     if name == "deepgram":
         return DeepgramTranscriptionProvider()
+
     if name in {"local_whisper", "faster_whisper", "whisper"}:
         return LocalWhisperTranscriptionProvider()
+
     if name in {"whisper_api", "remote_whisper"}:
         return RemoteWhisperTranscriptionProvider()
-    raise ValueError("TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', or 'deepgram'.")
-    if name == "local_whisper":
-        return LocalWhisperTranscriptionProvider()
 
     raise ValueError(
         "TRANSCRIPTION_PROVIDER must be "
-        "'openai', 'deepgram', or 'local_whisper'."
+        "'whisper_api', 'local_whisper', 'openai', or 'deepgram'."
     )
-
 
 def transcribe_audio(audio_path: str) -> TranscriptionResult:
     primary = _provider(config.TRANSCRIPTION_PROVIDER)
