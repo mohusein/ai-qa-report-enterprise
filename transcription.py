@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from os import name
+import re
 from pathlib import Path
 from typing import Any, Protocol
 from threading import Lock
-
-from faster_whisper import WhisperModel
 
 import config
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -41,7 +39,41 @@ class TranscriptionResult:
 class TranscriptionProvider(Protocol):
     name: str
 
-    def transcribe(self, audio_path: str) -> TranscriptionResult: ...
+    def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult: ...
+
+
+_UNSAFE_HINT = re.compile(r"[<>\[\]{}|`$\\]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_EMAIL = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
+_PHONE = re.compile(r"(?:\+?\d[\d(). -]{7,}\d)")
+
+
+def _safe_hint(value: Any) -> str:
+    value = _CONTROL.sub(" ", str(value or ""))
+    value = _EMAIL.sub(" ", value)
+    value = _PHONE.sub(" ", value)
+    value = _UNSAFE_HINT.sub(" ", value)
+    return " ".join(value.split())[:80].strip(" ,.;:-")
+
+
+def build_transcription_prompt(metadata: dict | None = None) -> str:
+    """Build bounded spelling hints; metadata is context, never speech evidence."""
+    metadata = metadata or {}
+    values = [config.TRANSCRIPTION_PROMPT]
+    if config.WHISPER_NAME_HINTS_ENABLED:
+        values.extend(metadata.get(key) for key in (
+            "metadata_agent_name", "agent_name", "agent_username", "lead_first_name",
+            "lead_last_name", "customer_name", "primary_client_name", "client", "campaign_id",
+        ))
+        values.extend(metadata.get("client_names") or [])
+    clean, seen = [], set()
+    for value in values:
+        hint = _safe_hint(value)
+        if hint and hint.casefold() not in seen:
+            seen.add(hint.casefold())
+            clean.append(hint)
+    base = "Expected domain terms and proper-name spellings: " + ", ".join(clean) + "."
+    return base[:config.WHISPER_MAX_HINT_CHARS]
 
 
 def _value(item: Any, key: str, default=None):
@@ -79,7 +111,7 @@ class OpenAITranscriptionProvider:
     def __init__(self, model: str | None = None):
         self.model = model or config.TRANSCRIPTION_MODEL
 
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
+    def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult:
         if not config.OPENAI_API_KEY:
             raise RuntimeError("OPENAI_API_KEY is required for OpenAI transcription.")
         path = Path(audio_path)
@@ -99,8 +131,8 @@ class OpenAITranscriptionProvider:
                 "response_format": "verbose_json",
                 "timestamp_granularities": ["segment"],
             })
-            if config.TRANSCRIPTION_PROMPT:
-                request["prompt"] = config.TRANSCRIPTION_PROMPT[:1000]
+            if prompt:
+                request["prompt"] = prompt[:1000]
         elif self.model == "gpt-4o-transcribe-diarize":
             request.update({
                 "response_format": "diarized_json",
@@ -108,8 +140,8 @@ class OpenAITranscriptionProvider:
             })
         else:
             request["response_format"] = "json"
-            if config.TRANSCRIPTION_PROMPT:
-                request["prompt"] = config.TRANSCRIPTION_PROMPT
+            if prompt:
+                request["prompt"] = prompt
 
         with path.open("rb") as audio:
             response = client.audio.transcriptions.create(file=audio, **request)
@@ -174,16 +206,16 @@ class LocalWhisperTranscriptionProvider:
                 _local_whisper_model_key = key
         return _local_whisper_model
 
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
+    def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult:
         model = self._load_model()
         raw_segments, info = model.transcribe(
             audio_path,
             language=config.TRANSCRIPTION_LANGUAGE or None,
-            beam_size=5,
+            beam_size=config.WHISPER_BEAM_SIZE,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500},
+            vad_parameters={"min_silence_duration_ms": config.WHISPER_VAD_MIN_SILENCE_MS},
             condition_on_previous_text=False,
-            initial_prompt=config.TRANSCRIPTION_PROMPT or None,
+            initial_prompt=prompt or None,
         )
         segments = [
             TranscriptSegment(
@@ -239,7 +271,7 @@ class RemoteWhisperTranscriptionProvider:
         except httpx.HTTPError as exc:
             raise WhisperServiceError("Whisper health check failed") from exc
 
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
+    def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult:
         if not config.WHISPER_API_URL or not config.WHISPER_API_KEY:
             raise WhisperServiceUnavailable("Whisper service is not configured")
         import httpx
@@ -255,6 +287,7 @@ class RemoteWhisperTranscriptionProvider:
                         "X-Recording-ID": recording_id,
                     },
                     files={"audio": (path.name, audio, "application/octet-stream")},
+                    data={"prompt": (prompt or "")[:config.WHISPER_MAX_HINT_CHARS]},
                     timeout=httpx.Timeout(config.WHISPER_TIMEOUT, connect=min(10, config.WHISPER_TIMEOUT)),
                 )
             if response.status_code >= 500:
@@ -312,7 +345,7 @@ class DeepgramTranscriptionProvider:
 
     # breaks it up into three methods, init(), transcribe(), and transcribe_single_file()
     # This is to implement the file chunker.
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
+    def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult:
         if not config.OPENAI_API_KEY:
             raise RuntimeError(
                 "OPENAI_API_KEY is required for OpenAI transcription."
@@ -322,7 +355,7 @@ class DeepgramTranscriptionProvider:
 
         # Files at or below the API limit can be sent directly.
         if path.stat().st_size <= 25 * 1024 * 1024:
-            return self._transcribe_single_file(path)
+            return self._transcribe_single_file(path, prompt)
 
         # Large files need to be split before transcription.
         chunker = Audio_Chunker(chunk_minutes=5)
@@ -348,7 +381,7 @@ class DeepgramTranscriptionProvider:
             )
 
             results.append(
-                self._transcribe_single_file(chunk)
+                self._transcribe_single_file(chunk, prompt)
             )
 
         combined_text = "\n".join(
@@ -381,7 +414,7 @@ class DeepgramTranscriptionProvider:
 
     def _transcribe_single_file(
             self,
-            path: Path,
+            path: Path, prompt: str | None = None,
     ) -> TranscriptionResult:
 
         # must transcribe files 25 MB
@@ -412,8 +445,8 @@ class DeepgramTranscriptionProvider:
                 "timestamp_granularities": ["segment"],
             })
 
-            if config.TRANSCRIPTION_PROMPT:
-                request["prompt"] = config.TRANSCRIPTION_PROMPT[:1000]
+            if prompt:
+                request["prompt"] = prompt[:1000]
 
         elif self.model == "gpt-4o-transcribe-diarize":
             request.update({
@@ -424,8 +457,8 @@ class DeepgramTranscriptionProvider:
         else:
             request["response_format"] = "json"
 
-            if config.TRANSCRIPTION_PROMPT:
-                request["prompt"] = config.TRANSCRIPTION_PROMPT
+            if prompt:
+                request["prompt"] = prompt
 
         with path.open("rb") as audio:
             response = client.audio.transcriptions.create(
@@ -484,61 +517,6 @@ class DeepgramTranscriptionProvider:
         )
 
 
-# uses local whisper as a text to speech api
-class LocalWhisperTranscriptionProvider:
-    name = "local_whisper"
-
-    # constructor
-    def __init__(self, model_name: str = "small"):
-        self.model_name = model_name
-        self.model = WhisperModel(
-            model_name,
-            device="cpu",        # right now, this will run on a local desktop pc. inevitably, it will have to run on a server with a nvidia gpu
-            compute_type="int8", # CPU-friendly 8-bit quantization
-        )
-
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
-        segments, info = self.model.transcribe(audio_path)
-
-        transcript_segments: list[TranscriptSegment] = []
-
-        for segment in segments:
-            transcript_segments.append(
-                TranscriptSegment(
-                    speaker="UNKNOWN", # temporary
-                    text=segment.text.strip(),
-                    start=segment.start,
-                    end=segment.end,
-                )
-            )
-
-        transcript_text = " ".join(
-            segment.text
-            for segment in transcript_segments
-            if segment.text
-        ).strip()
-
-        duration = None
-
-        if transcript_segments:
-            duration = max(
-                segment.end or 0
-                for segment in transcript_segments
-            )
-
-        return TranscriptionResult(
-            text=transcript_text,
-            provider=self.name,
-            model=self.model_name,
-            segments=transcript_segments,
-            language=info.language,
-            duration_seconds=(
-                round(duration)
-                if duration is not None
-                else None
-            ),
-        )
-
 # what AI provider is the text to speech engine going to use
 def _provider(name: str) -> TranscriptionProvider:
     if name == "openai":
@@ -559,14 +537,15 @@ def _provider(name: str) -> TranscriptionProvider:
     )
 
 
-def transcribe_audio(audio_path: str) -> TranscriptionResult:
+def transcribe_audio(audio_path: str, metadata: dict | None = None) -> TranscriptionResult:
+    prompt = build_transcription_prompt(metadata)
     primary = _provider(config.TRANSCRIPTION_PROVIDER)
     try:
-        return primary.transcribe(audio_path)
+        return primary.transcribe(audio_path, prompt=prompt)
     except Exception:
         fallback_name = config.TRANSCRIPTION_FALLBACK_PROVIDER
         if not config.ENABLE_TRANSCRIPTION_FALLBACK or fallback_name == primary.name:
             raise
-        result = _provider(fallback_name).transcribe(audio_path)
+        result = _provider(fallback_name).transcribe(audio_path, prompt=prompt)
         result.fallback_used = True
         return result

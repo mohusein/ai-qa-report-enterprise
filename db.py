@@ -40,34 +40,58 @@ _INGESTION_GROUP_COLUMNS = {
     "transcription_fallback_used": "INTEGER NOT NULL DEFAULT 0",
     "transcription_confidence": "REAL",
     "next_attempt_at": "TEXT",
+    "backup_status": "TEXT NOT NULL DEFAULT 'pending'",
+    "backup_attempts": "INTEGER NOT NULL DEFAULT 0",
+    "backup_remote_path": "TEXT",
+    "backup_checksum_sha256": "TEXT",
+    "backup_error": "TEXT",
+    "backed_up_at": "TEXT",
 }
 
-
-_NON_IDR_HANGUP_COLUMNS = {
-    "call_end_reason": "TEXT", "hangup_detected": "INTEGER NOT NULL DEFAULT 0",
-    "hangup_party": "TEXT", "hangup_confidence": "REAL",
-    "hangup_evidence": "TEXT NOT NULL DEFAULT '[]'",
-    "last_completed_script_step": "TEXT", "call_duration_seconds": "INTEGER",
-    "agent_termination_flag": "TEXT",
-    "hangup_manual_override": "INTEGER NOT NULL DEFAULT 0",
-    "hangup_override_reason": "TEXT", "hangup_reviewed_by": "TEXT",
-    "hangup_reviewed_at": "TEXT",
-}
-
-_NON_IDR_OUTCOME_COLUMNS = {
-    "qa_outcome": "TEXT", "non_gradable_reason": "TEXT",
-    "gradable": "INTEGER NOT NULL DEFAULT 0", "termination_stage": "TEXT",
-    "termination_confidence": "REAL", "termination_evidence": "TEXT NOT NULL DEFAULT '[]'",
-    "duration_seconds": "INTEGER", "excluded_from_agent_score": "INTEGER NOT NULL DEFAULT 1",
-    "manual_review_required": "INTEGER NOT NULL DEFAULT 0",
-    "outcome_manual_override": "INTEGER NOT NULL DEFAULT 0",
-    "outcome_override_reason": "TEXT", "outcome_reviewed_by": "TEXT",
-    "outcome_reviewed_at": "TEXT",
-}
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def rubric_score(grading: dict) -> int | None:
+    """Calculate the visible score from applicable saved rubric criteria."""
+    if any(
+        isinstance(item, dict) and str(item.get("status") or "").lower() == "review_required"
+        for item in (grading.get("criteria") or [])
+    ):
+        return None
+    criteria = [
+        item for item in (grading.get("criteria") or [])
+        if isinstance(item, dict) and item.get("status") != "not_applicable"
+    ]
+    if not criteria:
+        return None
+    earned = sum(
+        1 if item.get("status") == "pass" else .5 if item.get("status") == "partial" else 0
+        for item in criteria
+    )
+    return round(earned / len(criteria) * 100)
+
+
+def _backfill_rubric_scores(conn) -> int:
+    rows = conn.execute(
+        "SELECT evaluation_id, grading_json FROM CallEvaluations "
+        "WHERE qa_score IS NULL AND grading_json IS NOT NULL"
+    ).fetchall()
+    updated = 0
+    for row in rows:
+        try:
+            score = rubric_score(json.loads(row["grading_json"] or "{}"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if score is not None:
+            conn.execute(
+                "UPDATE CallEvaluations SET qa_score=? WHERE evaluation_id=?",
+                (score, row["evaluation_id"]),
+            )
+            updated += 1
+    return updated
 
 
 class HybridRow:
@@ -162,11 +186,40 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     call_timestamp TEXT DEFAULT (datetime('now')),
     duration_seconds INTEGER, hangup_source TEXT, transfer_destination TEXT,
     detected_loan_type TEXT, category TEXT, transcription_text TEXT,
-    qa_score INTEGER, qa_feedback TEXT, qa_summary TEXT, grading_json TEXT,
+    qa_score REAL, qa_feedback TEXT, qa_summary TEXT, grading_json TEXT,
     conversion_status TEXT NOT NULL DEFAULT 'unknown', empathy_score INTEGER,
     review_status TEXT NOT NULL DEFAULT 'pending', reviewed_by TEXT,
     reviewed_at TEXT, rubric_version TEXT, model_name TEXT,
-    calibration_program TEXT, overall_status TEXT, pass_rate_credit INTEGER
+    calibration_program TEXT, overall_status TEXT, pass_rate_credit INTEGER,
+    source_dialer TEXT, campaign_id TEXT, list_id TEXT,
+    selected_calibration TEXT, calibration_selection_method TEXT,
+    calibration_routing_error TEXT, recording_id TEXT, disposition TEXT,
+    transcript_status TEXT, transcript_length INTEGER, grading_status TEXT,
+    review_reason TEXT, processing_error TEXT, is_gradable INTEGER,
+    non_gradable_reason_code TEXT, non_gradable_reason_detail TEXT,
+    audio_format TEXT, audio_duration_seconds REAL,
+    audio_validation_status TEXT, transcript_word_count INTEGER,
+    grading_version TEXT, regraded_at TEXT, regrade_status TEXT, regrade_error TEXT
+);
+CREATE TABLE IF NOT EXISTS EvaluationGradeHistory (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT, evaluation_id INTEGER NOT NULL,
+    call_uuid TEXT NOT NULL, grading_version TEXT, snapshot_json TEXT NOT NULL,
+    replaced_at TEXT NOT NULL, regrade_job_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS RegradeJobs (
+    job_id INTEGER PRIMARY KEY AUTOINCREMENT, grading_version TEXT NOT NULL,
+    status TEXT NOT NULL, batch_size INTEGER NOT NULL DEFAULT 10,
+    total_recordings INTEGER NOT NULL DEFAULT 0, eligible_recordings INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS RegradeItems (
+    item_id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL,
+    evaluation_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0, previous_grading_version TEXT,
+    new_grading_version TEXT, calibration_used TEXT, calibration_version TEXT,
+    transcription_model TEXT, grading_model TEXT, final_score REAL, final_result TEXT,
+    error TEXT, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL,
+    UNIQUE(job_id, evaluation_id)
 );
 CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,6 +248,10 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     status TEXT NOT NULL DEFAULT 'discovered', attempts INTEGER NOT NULL DEFAULT 0,
     download_attempts INTEGER NOT NULL DEFAULT 0,
     processing_attempts INTEGER NOT NULL DEFAULT 0,
+    backup_status TEXT NOT NULL DEFAULT 'pending',
+    backup_attempts INTEGER NOT NULL DEFAULT 0,
+    backup_remote_path TEXT, backup_checksum_sha256 TEXT,
+    backup_error TEXT, backed_up_at TEXT,
     last_error TEXT, metadata_json TEXT NOT NULL DEFAULT '{}',
     discovered_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(source, remote_path)
@@ -217,32 +274,6 @@ CREATE TABLE IF NOT EXISTS CallGroupRecordings (
     FOREIGN KEY (call_group_id) REFERENCES CallGroups(call_group_id),
     FOREIGN KEY (ingestion_id) REFERENCES IngestedRecordings(ingestion_id)
 );
-CREATE TABLE IF NOT EXISTS NonIDRScriptEvaluations (
-    non_idr_evaluation_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    evaluation_id BIGINT NOT NULL, call_group_id TEXT NOT NULL UNIQUE,
-    detected_program TEXT NOT NULL, primary_program TEXT NOT NULL,
-    program_confidence REAL NOT NULL, classification_status TEXT NOT NULL,
-    classification_method TEXT NOT NULL, classification_evidence TEXT NOT NULL,
-    transition_detected INTEGER NOT NULL DEFAULT 0, script_version TEXT,
-    shadow_score INTEGER, official_score INTEGER,
-    criteria_json TEXT NOT NULL DEFAULT '[]', manual_override INTEGER NOT NULL DEFAULT 0,
-    override_reason TEXT, reviewed_by TEXT, reviewed_at TEXT,
-    call_end_reason TEXT, hangup_detected INTEGER NOT NULL DEFAULT 0,
-    hangup_party TEXT, hangup_confidence REAL,
-    hangup_evidence TEXT NOT NULL DEFAULT '[]', last_completed_script_step TEXT,
-    call_duration_seconds INTEGER, agent_termination_flag TEXT,
-    hangup_manual_override INTEGER NOT NULL DEFAULT 0,
-    hangup_override_reason TEXT, hangup_reviewed_by TEXT, hangup_reviewed_at TEXT,
-    qa_outcome TEXT, non_gradable_reason TEXT, gradable INTEGER NOT NULL DEFAULT 0,
-    termination_stage TEXT, termination_confidence REAL,
-    termination_evidence TEXT NOT NULL DEFAULT '[]', duration_seconds INTEGER,
-    excluded_from_agent_score INTEGER NOT NULL DEFAULT 1,
-    manual_review_required INTEGER NOT NULL DEFAULT 0,
-    outcome_manual_override INTEGER NOT NULL DEFAULT 0,
-    outcome_override_reason TEXT, outcome_reviewed_by TEXT, outcome_reviewed_at TEXT,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-    FOREIGN KEY (evaluation_id) REFERENCES CallEvaluations(evaluation_id)
-);
 CREATE INDEX IF NOT EXISTS idx_agent_score ON CallEvaluations(agent_name, qa_score);
 CREATE INDEX IF NOT EXISTS idx_call_date ON CallEvaluations(call_date);
 CREATE INDEX IF NOT EXISTS idx_evaluation_timestamp ON CallEvaluations(call_timestamp DESC);
@@ -256,8 +287,6 @@ CREATE INDEX IF NOT EXISTS idx_group_ready ON CallGroups(group_status, ready_aft
 CREATE INDEX IF NOT EXISTS idx_group_source_conversation
     ON CallGroups(source, source_identifier_type, source_conversation_id);
 CREATE INDEX IF NOT EXISTS idx_group_membership ON CallGroupRecordings(call_group_id, segment_order);
-CREATE INDEX IF NOT EXISTS idx_non_idr_status
-    ON NonIDRScriptEvaluations(classification_status, primary_program);
 """
 
 POSTGRES_SCHEMA = SQLITE_SCHEMA.replace(
@@ -273,6 +302,10 @@ def init_db():
             _migrate_sqlite(conn)
         else:
             conn.execute(
+                "ALTER TABLE CallEvaluations ALTER COLUMN qa_score TYPE DOUBLE PRECISION "
+                "USING qa_score::double precision"
+            )
+            conn.execute(
                 """ALTER TABLE CallEvaluations
                    ADD COLUMN IF NOT EXISTS conversion_status TEXT NOT NULL DEFAULT 'unknown'"""
             )
@@ -284,6 +317,30 @@ def init_db():
                 "calibration_program": "TEXT",
                 "overall_status": "TEXT",
                 "pass_rate_credit": "INTEGER",
+                "source_dialer": "TEXT",
+                "campaign_id": "TEXT",
+                "list_id": "TEXT",
+                "selected_calibration": "TEXT",
+                "calibration_selection_method": "TEXT",
+                "calibration_routing_error": "TEXT",
+                "recording_id": "TEXT",
+                "disposition": "TEXT",
+                "transcript_status": "TEXT",
+                "transcript_length": "INTEGER",
+                "grading_status": "TEXT",
+                "review_reason": "TEXT",
+                "processing_error": "TEXT",
+                "is_gradable": "INTEGER",
+                "non_gradable_reason_code": "TEXT",
+                "non_gradable_reason_detail": "TEXT",
+                "audio_format": "TEXT",
+                "audio_duration_seconds": "REAL",
+                "audio_validation_status": "TEXT",
+                "transcript_word_count": "INTEGER",
+                "grading_version": "TEXT",
+                "regraded_at": "TEXT",
+                "regrade_status": "TEXT",
+                "regrade_error": "TEXT",
             }.items():
                 conn.execute(
                     f"ALTER TABLE CallEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -291,14 +348,6 @@ def init_db():
             for name, definition in _INGESTION_GROUP_COLUMNS.items():
                 conn.execute(
                     f"ALTER TABLE IngestedRecordings ADD COLUMN IF NOT EXISTS {name} {definition}"
-                )
-            for name, definition in _NON_IDR_HANGUP_COLUMNS.items():
-                conn.execute(
-                    f"ALTER TABLE NonIDRScriptEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
-                )
-            for name, definition in _NON_IDR_OUTCOME_COLUMNS.items():
-                conn.execute(
-                    f"ALTER TABLE NonIDRScriptEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
                 )
         # Older releases made source_call_id unique. A shared conversation ID
         # must be allowed on every recording leg.
@@ -329,9 +378,67 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_evaluation_conversion "
             "ON CallEvaluations(conversion_status)"
         )
+        _backfill_rubric_scores(conn)
+        final_result_report = _backfill_final_results(conn)
+        print(json.dumps({"event": "final_result_backfill", **final_result_report}), flush=True)
         conn.commit()
     finally:
         conn.close()
+
+
+def _backfill_final_results(conn) -> dict[str, int]:
+    """Idempotently normalize and audit every legacy result."""
+    from final_result import determine_final_result, numeric_score, pass_rate_credit
+    conn.execute("""CREATE TABLE IF NOT EXISTS FinalResultBackfillAudit (
+        evaluation_id INTEGER NOT NULL,
+        migration_version TEXT NOT NULL, previous_result TEXT,
+        corrected_result TEXT NOT NULL, normalized_score REAL,
+        corrected_at TEXT NOT NULL, PRIMARY KEY(evaluation_id, migration_version)
+    )""")
+    rows = conn.execute(
+        "SELECT evaluation_id,qa_score,overall_status,grading_status,grading_json,"
+        "processing_error,calibration_routing_error,review_reason,transcript_status "
+        "FROM CallEvaluations"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        try:
+            grading = json.loads(row["grading_json"] or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            grading = {}
+        score = numeric_score(row["qa_score"])
+        previous = row["overall_status"]
+        final = determine_final_result(
+            score,
+            is_hangup=previous == "HANGUP",
+            is_gradable=previous != "NON_GRADABLE",
+        )
+        if previous != final or row["grading_status"] != final:
+            changed += 1
+            conn.execute(
+                """INSERT INTO FinalResultBackfillAudit
+                   (evaluation_id,migration_version,previous_result,corrected_result,
+                    normalized_score,corrected_at) VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(evaluation_id,migration_version) DO NOTHING""",
+                (row["evaluation_id"], "numeric-score-v2", previous, final, score, utc_now()),
+            )
+        credit = None if pass_rate_credit(final) is None else int(pass_rate_credit(final))
+        if score is not None:
+            conn.execute(
+                """UPDATE CallEvaluations SET qa_score=?, overall_status=?,grading_status=?,
+                   pass_rate_credit=?,
+                   review_status=CASE WHEN review_status='needs_review' THEN 'pending' ELSE review_status END,
+                   review_reason=NULL, processing_error=NULL, calibration_routing_error=NULL
+                   WHERE evaluation_id=?""",
+                (score, final, final, credit, row["evaluation_id"]),
+            )
+        else:
+            conn.execute(
+                """UPDATE CallEvaluations SET qa_score=NULL, overall_status=?,grading_status=?,
+                   pass_rate_credit=? WHERE evaluation_id=?""",
+                (final, final, credit, row["evaluation_id"]),
+            )
+    return {"inspected": len(rows), "changed": changed}
 
 
 def _migrate_sqlite(conn):
@@ -345,6 +452,30 @@ def _migrate_sqlite(conn):
         "calibration_program": "TEXT",
         "overall_status": "TEXT",
         "pass_rate_credit": "INTEGER",
+        "source_dialer": "TEXT",
+        "campaign_id": "TEXT",
+        "list_id": "TEXT",
+        "selected_calibration": "TEXT",
+        "calibration_selection_method": "TEXT",
+        "calibration_routing_error": "TEXT",
+        "recording_id": "TEXT",
+        "disposition": "TEXT",
+        "transcript_status": "TEXT",
+        "transcript_length": "INTEGER",
+        "grading_status": "TEXT",
+        "review_reason": "TEXT",
+        "processing_error": "TEXT",
+        "is_gradable": "INTEGER",
+        "non_gradable_reason_code": "TEXT",
+        "non_gradable_reason_detail": "TEXT",
+        "audio_format": "TEXT",
+        "audio_duration_seconds": "REAL",
+        "audio_validation_status": "TEXT",
+        "transcript_word_count": "INTEGER",
+        "grading_version": "TEXT",
+        "regraded_at": "TEXT",
+        "regrade_status": "TEXT",
+        "regrade_error": "TEXT",
     }.items():
         if name not in evaluation_columns:
             conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
@@ -357,22 +488,6 @@ def _migrate_sqlite(conn):
     for name, definition in definitions.items():
         if name not in ingestion_columns:
             conn.execute(f"ALTER TABLE IngestedRecordings ADD COLUMN {name} {definition}")
-    shadow_columns = {
-        row[1] for row in conn.execute("PRAGMA table_info(NonIDRScriptEvaluations)")
-    }
-    for name, definition in _NON_IDR_HANGUP_COLUMNS.items():
-        if name not in shadow_columns:
-            conn.execute(
-                f"ALTER TABLE NonIDRScriptEvaluations ADD COLUMN {name} {definition}"
-            )
-    shadow_columns = {
-        row[1] for row in conn.execute("PRAGMA table_info(NonIDRScriptEvaluations)")
-    }
-    for name, definition in _NON_IDR_OUTCOME_COLUMNS.items():
-        if name not in shadow_columns:
-            conn.execute(
-                f"ALTER TABLE NonIDRScriptEvaluations ADD COLUMN {name} {definition}"
-            )
 # changed to track and up date the database state of a remote recording file during the ingestion process
 def observe_remote_recording(
     conn: Any,
@@ -697,6 +812,30 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
 
 
 def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
+    from final_result import determine_final_result, numeric_score, pass_rate_credit
+    score = numeric_score(analysis.get("score"))
+    call_type = str(analysis.get("call_type") or "").upper()
+    final_status = determine_final_result(
+        score,
+        is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
+        is_gradable=call_type not in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CALLBACK_REQUEST"},
+        approved_auto_fail=(
+            str(analysis.get("program") or "").upper() == "MAGNOLIA"
+            and analysis.get("rubric_version") == "magnolia-green-2026.08-v3"
+            and analysis.get("approved_auto_fail") is True
+        ),
+    )
+    analysis["score"] = score
+    analysis["overall_status"] = final_status
+    analysis["grading_status"] = final_status
+    analysis["pass_rate_credit"] = pass_rate_credit(final_status)
+    analysis["review_required"] = final_status == "REVIEW_REQUIRED"
+    if score is not None:
+        analysis["review_reason"] = None
+        analysis["processing_error"] = None
+        analysis["calibration_routing_error"] = None
+    elif final_status == "REVIEW_REQUIRED" and not analysis.get("review_reason"):
+        analysis["review_reason"] = "Final score is missing or invalid."
     agent_name = metadata.get("agent_name") or analysis.get("agent_name")
     # Retained only for schema compatibility; empathy is no longer graded.
     empathy_score = None
@@ -707,8 +846,13 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             detected_loan_type, category, transcription_text, qa_score,
             qa_feedback, qa_summary, grading_json, conversion_status, empathy_score,
             review_status, rubric_version, model_name, calibration_program,
-            overall_status, pass_rate_credit)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            overall_status, pass_rate_credit, source_dialer, campaign_id, list_id,
+            selected_calibration, calibration_selection_method, calibration_routing_error,
+            recording_id, disposition, transcript_status, transcript_length,
+            grading_status, review_reason, processing_error, is_gradable,
+            non_gradable_reason_code, non_gradable_reason_detail, audio_format,
+            audio_duration_seconds, audio_validation_status, transcript_word_count)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(call_uuid) DO UPDATE SET
             call_group_id=excluded.call_group_id,
             agent_name=excluded.agent_name, agent_id=excluded.agent_id,
@@ -726,7 +870,27 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             model_name=excluded.model_name,
             calibration_program=excluded.calibration_program,
             overall_status=excluded.overall_status,
-            pass_rate_credit=excluded.pass_rate_credit""",
+            pass_rate_credit=excluded.pass_rate_credit,
+            source_dialer=excluded.source_dialer,
+            campaign_id=excluded.campaign_id,
+            list_id=excluded.list_id,
+            selected_calibration=excluded.selected_calibration,
+            calibration_selection_method=excluded.calibration_selection_method,
+            calibration_routing_error=excluded.calibration_routing_error,
+            recording_id=excluded.recording_id,
+            disposition=excluded.disposition,
+            transcript_status=excluded.transcript_status,
+            transcript_length=excluded.transcript_length,
+            grading_status=excluded.grading_status,
+            review_reason=excluded.review_reason,
+            processing_error=excluded.processing_error,
+            is_gradable=excluded.is_gradable,
+            non_gradable_reason_code=excluded.non_gradable_reason_code,
+            non_gradable_reason_detail=excluded.non_gradable_reason_detail,
+            audio_format=excluded.audio_format,
+            audio_duration_seconds=excluded.audio_duration_seconds,
+            audio_validation_status=excluded.audio_validation_status,
+            transcript_word_count=excluded.transcript_word_count""",
         (call_uuid, metadata.get("call_group_id"), agent_name, metadata.get("agent_id"), metadata.get("lead_phone"),
          metadata.get("call_date"), utc_now(), metadata.get("duration"),
          metadata.get("hangup"), metadata.get("transfer_ext"), analysis.get("loan_type"),
@@ -736,206 +900,33 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          "needs_review" if analysis.get("review_required") else "pending",
          analysis.get("rubric_version"), analysis.get("model_name"),
          analysis.get("program"), analysis.get("overall_status"),
-         None if analysis.get("pass_rate_credit") is None else int(bool(analysis.get("pass_rate_credit")))),
+         None if analysis.get("pass_rate_credit") is None else int(bool(analysis.get("pass_rate_credit"))),
+         analysis.get("source_dialer") or metadata.get("source_dialer"),
+         analysis.get("campaign_id") or metadata.get("campaign_id"),
+         analysis.get("list_id") or metadata.get("list_id"),
+         analysis.get("selected_calibration") or analysis.get("program"),
+         analysis.get("calibration_selection_method"),
+         analysis.get("calibration_routing_error"),
+         metadata.get("recording_id") or next(iter(metadata.get("recording_ids") or []), None),
+         metadata.get("transfer_status") or metadata.get("disposition"),
+         metadata.get("transcript_status") or ("completed" if transcript else "missing"),
+         metadata.get("transcript_length") or len(transcript or ""),
+         analysis.get("grading_status") or analysis.get("overall_status"),
+         analysis.get("review_reason"), analysis.get("processing_error"),
+         None if analysis.get("is_gradable") is None else int(bool(analysis.get("is_gradable"))),
+         analysis.get("non_gradable_reason_code"), analysis.get("non_gradable_reason_detail"),
+         analysis.get("audio_format") or metadata.get("audio_format"),
+         analysis.get("audio_duration_seconds") or metadata.get("audio_duration_seconds"),
+         analysis.get("audio_validation_status") or metadata.get("audio_validation_status"),
+         analysis.get("transcript_word_count") or metadata.get("transcript_word_count") or len((transcript or "").split())),
     )
+    if analysis.get("grading_version"):
+        conn.execute(
+            "UPDATE CallEvaluations SET grading_version=? WHERE call_uuid=?",
+            (analysis.get("grading_version"), call_uuid),
+        )
     conn.commit()
 
-
-def save_non_idr_shadow(conn, evaluation_id: int, call_group_id: str,
-                        classification: dict, grading: dict | None,
-                        official_score: int | None, call_end: dict | None = None,
-                        outcome: dict | None = None):
-    now = utc_now()
-
-    grading = grading or {}
-    call_end = call_end or {}
-    outcome = outcome or {}
-    conn.execute(
-        """INSERT INTO NonIDRScriptEvaluations
-           (evaluation_id, call_group_id, detected_program, primary_program,
-            program_confidence, classification_status, classification_method,
-            classification_evidence, transition_detected, script_version,
-            shadow_score, official_score, criteria_json, call_end_reason,
-            hangup_detected, hangup_party, hangup_confidence, hangup_evidence,
-            last_completed_script_step, call_duration_seconds,
-            agent_termination_flag, qa_outcome, non_gradable_reason, gradable,
-            termination_stage, termination_confidence, termination_evidence,
-            duration_seconds, excluded_from_agent_score, manual_review_required,
-            created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-           ON CONFLICT(call_group_id) DO UPDATE SET
-            evaluation_id=excluded.evaluation_id,
-            detected_program=excluded.detected_program,
-            primary_program=CASE WHEN NonIDRScriptEvaluations.manual_override=1
-                                 THEN NonIDRScriptEvaluations.primary_program
-                                 ELSE excluded.primary_program END,
-            program_confidence=excluded.program_confidence,
-            classification_status=CASE WHEN NonIDRScriptEvaluations.manual_override=1
-                                       THEN NonIDRScriptEvaluations.classification_status
-                                       ELSE excluded.classification_status END,
-            classification_method=excluded.classification_method,
-            classification_evidence=excluded.classification_evidence,
-            transition_detected=excluded.transition_detected,
-            script_version=CASE WHEN NonIDRScriptEvaluations.manual_override=1
-                                THEN NonIDRScriptEvaluations.script_version
-                                ELSE excluded.script_version END,
-            shadow_score=CASE WHEN NonIDRScriptEvaluations.manual_override=1
-                              THEN NonIDRScriptEvaluations.shadow_score
-                              ELSE excluded.shadow_score END,
-            official_score=excluded.official_score,
-            call_end_reason=CASE WHEN NonIDRScriptEvaluations.hangup_manual_override=1
-                                 THEN NonIDRScriptEvaluations.call_end_reason
-                                 ELSE excluded.call_end_reason END,
-            hangup_detected=CASE WHEN NonIDRScriptEvaluations.hangup_manual_override=1
-                                 THEN NonIDRScriptEvaluations.hangup_detected
-                                 ELSE excluded.hangup_detected END,
-            hangup_party=CASE WHEN NonIDRScriptEvaluations.hangup_manual_override=1
-                              THEN NonIDRScriptEvaluations.hangup_party
-                              ELSE excluded.hangup_party END,
-            hangup_confidence=excluded.hangup_confidence,
-            hangup_evidence=excluded.hangup_evidence,
-            last_completed_script_step=excluded.last_completed_script_step,
-            call_duration_seconds=excluded.call_duration_seconds,
-            agent_termination_flag=excluded.agent_termination_flag,
-            qa_outcome=CASE WHEN NonIDRScriptEvaluations.outcome_manual_override=1
-                            THEN NonIDRScriptEvaluations.qa_outcome
-                            ELSE excluded.qa_outcome END,
-            non_gradable_reason=CASE WHEN NonIDRScriptEvaluations.outcome_manual_override=1
-                                     THEN NonIDRScriptEvaluations.non_gradable_reason
-                                     ELSE excluded.non_gradable_reason END,
-            gradable=CASE WHEN NonIDRScriptEvaluations.outcome_manual_override=1
-                          THEN NonIDRScriptEvaluations.gradable ELSE excluded.gradable END,
-            termination_stage=excluded.termination_stage,
-            termination_confidence=excluded.termination_confidence,
-            termination_evidence=excluded.termination_evidence,
-            duration_seconds=excluded.duration_seconds,
-            excluded_from_agent_score=CASE WHEN NonIDRScriptEvaluations.outcome_manual_override=1
-                                           THEN NonIDRScriptEvaluations.excluded_from_agent_score
-                                           ELSE excluded.excluded_from_agent_score END,
-            manual_review_required=CASE WHEN NonIDRScriptEvaluations.outcome_manual_override=1
-                                        THEN NonIDRScriptEvaluations.manual_review_required
-                                        ELSE excluded.manual_review_required END,
-            criteria_json=CASE WHEN NonIDRScriptEvaluations.manual_override=1
-                               THEN NonIDRScriptEvaluations.criteria_json
-                               ELSE excluded.criteria_json END,
-            updated_at=excluded.updated_at""",
-        (
-            evaluation_id, call_group_id, classification["detected_program"],
-            classification["primary_program"], classification["program_confidence"],
-            classification["classification_status"],
-            classification["classification_method"],
-            json.dumps(classification.get("classification_evidence") or []),
-            int(bool(classification.get("transition_detected"))),
-            grading.get("script_version"), grading.get("score"), official_score,
-            json.dumps(grading.get("criteria") or []), call_end.get("call_end_reason"),
-            int(bool(call_end.get("hangup_detected"))), call_end.get("hangup_party"),
-            call_end.get("hangup_confidence"),
-            json.dumps(call_end.get("hangup_evidence") or []),
-            call_end.get("last_completed_script_step"),
-            call_end.get("call_duration_seconds"),
-            call_end.get("agent_termination_flag"), outcome.get("qa_outcome"),
-            outcome.get("non_gradable_reason"), int(bool(outcome.get("gradable"))),
-            outcome.get("termination_stage"), outcome.get("termination_confidence"),
-            json.dumps(outcome.get("termination_evidence") or []),
-            outcome.get("duration_seconds"),
-            int(bool(outcome.get("excluded_from_agent_score", True))),
-            int(bool(outcome.get("manual_review_required"))), now, now,
-        ),
-    )
-    conn.commit()
-
-
-def override_non_idr_classification(conn, call_group_id: str, program: str,
-                                    reason: str, reviewer: str):
-    program = program.strip().upper()
-    reason, reviewer = reason.strip(), reviewer.strip()
-    if program == "MAGVA":
-        program = "MAGNOLIA"
-    if program not in {"DEBT", "VA", "MAGNOLIA", "UNKNOWN_SCRIPT"}:
-        raise ValueError("Invalid non-IDR program override.")
-    if not reason or not reviewer:
-        raise ValueError("Reviewer and override reason are required.")
-    row = conn.execute(
-        "SELECT primary_program FROM NonIDRScriptEvaluations WHERE call_group_id=?",
-        (call_group_id,),
-    ).fetchone()
-    if row is None:
-        raise ValueError("Non-IDR shadow evaluation not found.")
-    from non_idr_rubrics import SCRIPT_VERSIONS
-    conn.execute(
-        """UPDATE NonIDRScriptEvaluations SET primary_program=?,
-           classification_status='manual_override', classification_method='manual_override',
-           script_version=?, shadow_score=NULL, criteria_json='[]', manual_override=1,
-           override_reason=?, reviewed_by=?, reviewed_at=?, updated_at=?
-           WHERE call_group_id=?""",
-        (program, SCRIPT_VERSIONS.get(program), reason, reviewer,
-         utc_now(), utc_now(), call_group_id),
-    )
-    conn.commit()
-
-
-def override_non_idr_hangup(conn, call_group_id: str, call_end_reason: str,
-                            hangup_party: str, reason: str, reviewer: str):
-    valid_reasons = {
-        "COMPLETED", "CUSTOMER_HANGUP", "AGENT_HANGUP", "DISCONNECTED",
-        "POSSIBLE_HANGUP", "UNKNOWN_END_REASON",
-    }
-    call_end_reason = call_end_reason.strip().upper()
-    hangup_party = hangup_party.strip().upper()
-    reason, reviewer = reason.strip(), reviewer.strip()
-    if call_end_reason not in valid_reasons:
-        raise ValueError("Invalid call-end reason.")
-    if hangup_party not in {"CUSTOMER", "AGENT", "UNKNOWN"}:
-        raise ValueError("Invalid hangup party.")
-    if not reason or not reviewer:
-        raise ValueError("Reviewer and hangup override reason are required.")
-    if call_end_reason not in {"CUSTOMER_HANGUP", "AGENT_HANGUP"}:
-        hangup_party = "UNKNOWN"
-    cursor = conn.execute(
-        """UPDATE NonIDRScriptEvaluations SET call_end_reason=?,
-           hangup_detected=?, hangup_party=?, hangup_manual_override=1,
-           hangup_override_reason=?, hangup_reviewed_by=?, hangup_reviewed_at=?,
-           updated_at=? WHERE call_group_id=?""",
-        (call_end_reason, int(call_end_reason != "COMPLETED"), hangup_party,
-         reason, reviewer, utc_now(), utc_now(), call_group_id),
-    )
-    if cursor.rowcount == 0:
-        raise ValueError("Non-IDR shadow evaluation not found.")
-    conn.commit()
-
-
-def override_non_idr_outcome(conn, call_group_id: str, qa_outcome: str,
-                             non_gradable_reason: str | None,
-                             reason: str, reviewer: str):
-    qa_outcome = qa_outcome.strip().upper()
-    non_gradable_reason = (non_gradable_reason or "").strip().upper() or None
-    reason, reviewer = reason.strip(), reviewer.strip()
-    valid_outcomes = {"PASS", "FAIL", "NOT_GRADABLE", "NEEDS_REVIEW"}
-    valid_reasons = {
-        "CUSTOMER_HANGUP", "EARLY_TERMINATION", "TECHNICAL_DISCONNECTION",
-        "NO_CUSTOMER_CONNECTION", "VOICEMAIL_OR_ANSWERING_MACHINE", "WRONG_NUMBER",
-        "LANGUAGE_BARRIER", "UNUSABLE_AUDIO", "INSUFFICIENT_CONVERSATION",
-        "DUPLICATE_RECORDING", "UNKNOWN_TERMINATION",
-    }
-    if qa_outcome not in valid_outcomes:
-        raise ValueError("Invalid non-IDR QA outcome.")
-    if qa_outcome in {"NOT_GRADABLE", "NEEDS_REVIEW"} and non_gradable_reason not in valid_reasons:
-        raise ValueError("A valid non-gradable reason is required.")
-    if not reason or not reviewer:
-        raise ValueError("Reviewer and outcome override reason are required.")
-    gradable = qa_outcome in {"PASS", "FAIL"}
-    cursor = conn.execute(
-        """UPDATE NonIDRScriptEvaluations SET qa_outcome=?, non_gradable_reason=?,
-           gradable=?, excluded_from_agent_score=?, manual_review_required=?,
-           outcome_manual_override=1, outcome_override_reason=?, outcome_reviewed_by=?,
-           outcome_reviewed_at=?, updated_at=? WHERE call_group_id=?""",
-        (qa_outcome, None if gradable else non_gradable_reason, int(gradable),
-         int(not gradable), int(qa_outcome == "NEEDS_REVIEW"), reason, reviewer,
-         utc_now(), utc_now(), call_group_id),
-    )
-    if cursor.rowcount == 0:
-        raise ValueError("Non-IDR shadow evaluation not found.")
-    conn.commit()
 
 
 def submit_review(conn, evaluation_id, reviewer, action, notes, new_score=None):

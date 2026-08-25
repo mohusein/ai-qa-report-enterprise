@@ -7,7 +7,6 @@ from pathlib import Path
 from engine import QAEngine
 from client_resolution import resolve_client
 from config import (
-    ENABLE_PHASE_ONE_IDR,
     INGESTION_WORKER_BATCH_SIZE,
     INGESTION_WORKER_MAX_ATTEMPTS,
     INGESTION_WORKER_STALE_MINUTES,
@@ -20,6 +19,7 @@ from db import (
     recover_stale_processing,
     requeue_ingestion,
     save_evaluation,
+    utc_now,
     update_ingestion_status,
 )
 from transcription import WhisperServiceUnavailable
@@ -27,10 +27,78 @@ from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
 )
-from non_idr_service import run_non_idr_shadow
-from non_idr_service import is_existing_idr_result
-from non_idr_classifier import classify_non_idr
-from program_calibration import grade_program_call
+from program_calibration import grade_program_call, grading_failure_result
+from calibration_routing import select_calibration
+from ingestion.graded_backup import backup_pending_recordings
+from audio_validation import prepare_audio_for_transcription, normalize_audio_for_retry
+
+
+class EmptyTranscriptionError(RuntimeError):
+    pass
+
+
+def resolve_agent_identity(transcript: str, metadata: dict, extracted: dict | None = None) -> dict:
+    """Separate transcript-supported identity from trusted VICIdial fallback data."""
+    extracted = extracted or {}
+    spoken = str(extracted.get("agent_name") or "").strip()
+    evidence = str(extracted.get("evidence") or "").strip()
+    customer = str(metadata.get("customer_name") or "").strip()
+    metadata_name = str(metadata.get("metadata_agent_name") or "").strip()
+    username = str(metadata.get("agent_username") or "").strip()
+    transcript_folded = transcript.casefold()
+    evidence_supported = bool(
+        spoken and spoken.casefold() in transcript_folded
+        and evidence and evidence.casefold() in transcript_folded
+        and (not customer or spoken.casefold() != customer.casefold())
+    )
+    if evidence_supported:
+        source = (
+            "spoken_metadata_match" if metadata_name and spoken.casefold() == metadata_name.casefold()
+            else "spoken_self_introduction"
+        )
+        return {"agent_name": spoken, "spoken_agent_name": spoken,
+                "agent_name_source": source,
+                "agent_name_confidence": int(extracted.get("confidence") or 0),
+                "agent_name_evidence": evidence}
+    if metadata_name:
+        return {"agent_name": metadata_name, "spoken_agent_name": None,
+                "agent_name_source": "vicidial_full_name_fallback",
+                "agent_name_confidence": 60, "agent_name_evidence": ""}
+    if username:
+        return {"agent_name": username.capitalize(), "spoken_agent_name": None,
+                "agent_name_source": "username_fallback",
+                "agent_name_confidence": 25, "agent_name_evidence": ""}
+    return {"agent_name": "Unknown Agent", "spoken_agent_name": None,
+            "agent_name_source": "unknown", "agent_name_confidence": 0,
+            "agent_name_evidence": ""}
+
+
+def transcribe_validated_audio(engine: QAEngine, source_path: Path, metadata: dict | None = None) -> tuple[str, dict]:
+    """Validate by content and retry one empty transcription with normalized WAV."""
+    prepared, probe, prepared_cleanup = prepare_audio_for_transcription(source_path)
+    normalized = None
+    try:
+        transcript = engine.transcribe_audio(str(prepared), metadata).strip()
+        if not transcript:
+            normalized = normalize_audio_for_retry(source_path)
+            transcript = engine.transcribe_audio(str(normalized), metadata).strip()
+        if not transcript:
+            raise EmptyTranscriptionError("Transcription remained empty after one normalized retry")
+        return transcript, {
+            "audio_format": probe.format_name,
+            "audio_duration_seconds": probe.duration_seconds,
+            "audio_sample_rate": probe.sample_rate,
+            "audio_channels": probe.channels,
+            "audio_bit_rate": probe.bit_rate,
+            "audio_validation_status": "valid",
+            "transcription_status": "completed",
+            "transcript_word_count": len(transcript.split()),
+        }
+    finally:
+        if prepared_cleanup:
+            prepared_cleanup.unlink(missing_ok=True)
+        if normalized:
+            normalized.unlink(missing_ok=True)
 
 
 def two_agent_not_applicable_result(metadata: dict) -> dict:
@@ -38,7 +106,7 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
     return {
         "program": "UNKNOWN",
         "call_type": "HANGUP_DURING_TRANSFER",
-        "overall_status": "NOT_APPLICABLE",
+        "overall_status": "NON_GRADABLE",
         "pass_rate_credit": None,
         "confidence": 0.99,
         "critical_failures": [],
@@ -57,35 +125,24 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
         "rubric_version": "not-applicable-two-agent-v1",
         "model_name": None,
         "review_required": False,
+        "grading_status": "NON_GRADABLE",
         "qa_outcome": "NOT_GRADABLE",
         "non_gradable_reason": "TWO_AGENT_CONVERSATION",
+        "is_gradable": False,
+        "non_gradable_reason_code": "INSUFFICIENT_CONVERSATION",
+        "non_gradable_reason_detail": "The recording contains only an incomplete two-agent handoff.",
     }
 
 
 def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
-    """Route reliable non-IDR metadata first while preserving the IDR engine."""
-    if not metadata.get("agent_name"):
-        identity = engine.extract_agent_name(transcript, metadata)
-        if identity.get("agent_name"):
-            metadata["agent_name"] = identity["agent_name"]
-            metadata["agent_name_confidence"] = identity.get("confidence")
-            metadata["agent_name_evidence"] = identity.get("evidence")
-    routed = classify_non_idr(transcript, metadata)
-    reliable_non_idr = (
-        routed.get("classification_method") == "reliable_metadata"
-        and routed.get("primary_program") in {"VA", "DEBT", "MAGNOLIA"}
+    """Route every call through the active VA, Debt, or Magnolia profiles."""
+    identity = engine.extract_agent_name(transcript, metadata)
+    metadata.update(resolve_agent_identity(transcript, metadata, identity))
+    route = select_calibration(metadata, transcript)
+    metadata.update(route)
+    return grade_program_call(
+        transcript, metadata, forced_program=route.get("selected_calibration")
     )
-    if reliable_non_idr:
-        return grade_program_call(transcript, metadata)
-    analysis = engine.evaluate_call(transcript, metadata)
-    if not ENABLE_PHASE_ONE_IDR and is_existing_idr_result(analysis):
-        analysis["review_required"] = True
-        analysis["overall_status"] = "REVIEW_REQUIRED"
-        analysis["review_reason"] = "IDR grading is disabled during Phase One"
-        analysis["grading_track"] = "phase_one_idr_disabled"
-        analysis["qa_score"] = None
-        return analysis
-    return analysis if is_existing_idr_result(analysis) else grade_program_call(transcript, metadata)
 
 
 # Uses concurrency to process multiple recordings instead of one at a time.
@@ -121,6 +178,9 @@ def process_downloaded_batch(
         "groups_failed": 0,
         "recovered_stale": recovered,
         "recovered_stale_grading": recovered_grading,
+        "backups_selected": 0,
+        "backed_up": 0,
+        "backups_failed": 0,
     }
 
     def process_one_record(row):
@@ -168,9 +228,46 @@ def process_downloaded_batch(
                 flush=True,
             )
 
-            transcript = engine.transcribe_audio(
-                str(local_path)
+            try:
+                transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
+                metadata.update(validation)
+            except WhisperServiceUnavailable:
+                raise
+            except Exception as exc:
+                metadata.update({
+                    "audio_validation_status": "error",
+                    "transcription_status": "error",
+                    "transcript_word_count": 0,
+                    "processing_error": f"{type(exc).__name__}: transcription processing failed",
+                })
+                worker_conn.execute(
+                    "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
+                    (json.dumps(metadata), ingestion_id),
+                )
+                worker_conn.commit()
+                group_id, _ = assign_recording_to_group(worker_conn, row, metadata)
+                metadata["call_group_id"] = group_id
+                analysis = grading_failure_result("", metadata, exc)
+                analysis.update({
+                    "is_gradable": True,
+                    "processing_error": metadata["processing_error"],
+                    "review_reason": "Transcription failed for audio that could not be graded.",
+                })
+                save_evaluation(worker_conn, group_id, metadata, "", analysis)
+                update_ingestion_status(
+                    worker_conn, ingestion_id, "failed", error=metadata["processing_error"],
+                )
+                finish_group(worker_conn, group_id)
+                return {
+                    "success": False, "requeued": False, "group_id": group_id,
+                    "ingestion_id": ingestion_id, "error": metadata["processing_error"],
+                }
+
+            worker_conn.execute(
+                "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
+                (json.dumps(metadata), ingestion_id),
             )
+            worker_conn.commit()
 
             if not metadata.get("duration"):
                 metadata["duration"] = getattr(
@@ -359,57 +456,50 @@ def process_downloaded_batch(
                     analysis,
                 )
 
-                evaluation = conn.execute(
-                    """
-                    SELECT evaluation_id
-                    FROM CallEvaluations
-                    WHERE call_group_id=?
-                    """,
-                    (group_id,),
-                ).fetchone()
-
-                if evaluation:
-                    try:
-                        run_non_idr_shadow(
-                            conn,
-                            evaluation_id=evaluation[
-                                "evaluation_id"
-                            ],
-                            call_group_id=group_id,
-                            transcript=transcript,
-                            metadata=metadata,
-                            official_result=analysis,
-                        )
-
-                    except Exception as shadow_exc:
-                        # Shadow processing can never invalidate
-                        # an official grade.
-                        print(
-                            f"Non-IDR shadow failed for "
-                            f"call_group_id={group_id}: "
-                            f"{type(shadow_exc).__name__}",
-                            flush=True,
-                        )
-
                 finish_group(
                     conn,
                     group_id,
                 )
+
+                if metadata.get("transcript_segment_text_missing"):
+                    for member in members:
+                        conn.execute(
+                            "UPDATE IngestedRecordings SET status='queued', "
+                            "transcription_status=NULL, last_error=?, updated_at=? "
+                            "WHERE ingestion_id=?",
+                            ("TRANSCRIPT_SEGMENT_TEXT_MISSING", utc_now(), member["ingestion_id"]),
+                        )
+                    conn.execute(
+                        "UPDATE CallGroups SET group_status='accumulating', last_error=?, "
+                        "ready_after=?, updated_at=? WHERE call_group_id=?",
+                        ("TRANSCRIPT_SEGMENT_TEXT_MISSING", utc_now(), utc_now(), group_id),
+                    )
+                    conn.commit()
 
                 stats["groups_graded"] += 1
 
             except Exception as exc:
-                finish_group(
-                    conn,
-                    group_id,
-                    str(exc)[:1000],
+                error_result = grading_failure_result(
+                    locals().get("transcript", ""), locals().get("metadata", {}), exc,
                 )
-
+                save_evaluation(
+                    conn, group_id, locals().get("metadata", {}),
+                    locals().get("transcript", ""), error_result,
+                )
+                print(json.dumps({
+                    "event": "grading_failed", "call_group_id": group_id,
+                    "grading_status": "REVIEW_REQUIRED",
+                    "error_type": type(exc).__name__,
+                }), flush=True)
+                finish_group(conn, group_id)
                 stats["groups_failed"] += 1
+
+        backup_stats = backup_pending_recordings(conn, limit=max(1, limit * 3))
+        stats["backups_selected"] = backup_stats["selected"]
+        stats["backed_up"] = backup_stats["backed_up"]
+        stats["backups_failed"] = backup_stats["failed"]
 
     finally:
         conn.close()
 
     return stats
-
-

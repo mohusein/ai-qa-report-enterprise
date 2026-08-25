@@ -1,6 +1,7 @@
 """
 Central configuration for the QA Report system.
 """
+import json
 import os
 from pathlib import Path
 
@@ -46,6 +47,14 @@ WHISPER_API_URL = os.getenv("WHISPER_API_URL", "").rstrip("/")
 WHISPER_API_KEY = os.getenv("WHISPER_API_KEY", "")
 WHISPER_TIMEOUT = max(5.0, float(os.getenv("WHISPER_TIMEOUT", "1800")))
 WHISPER_RETRY_SECONDS = max(5, int(os.getenv("WHISPER_RETRY_SECONDS", "60")))
+WHISPER_BEAM_SIZE = max(1, int(os.getenv("WHISPER_BEAM_SIZE", "5")))
+WHISPER_VAD_MIN_SILENCE_MS = max(0, int(os.getenv("WHISPER_VAD_MIN_SILENCE_MS", "500")))
+WHISPER_NAME_HINTS_ENABLED = os.getenv("WHISPER_NAME_HINTS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+WHISPER_MAX_HINT_CHARS = max(100, int(os.getenv("WHISPER_MAX_HINT_CHARS", "800")))
+ENABLE_NAME_SECOND_PASS = os.getenv("ENABLE_NAME_SECOND_PASS", "false").strip().lower() in {"1", "true", "yes", "on"}
+NAME_SECOND_PASS_MODEL = os.getenv("NAME_SECOND_PASS_MODEL", "medium.en").strip()
+NAME_SECOND_PASS_SECONDS = max(15, int(os.getenv("NAME_SECOND_PASS_SECONDS", "60")))
+NAME_SECOND_PASS_CONFIDENCE_THRESHOLD = float(os.getenv("NAME_SECOND_PASS_CONFIDENCE_THRESHOLD", "0.65"))
 
 QA_PROVIDER = os.getenv("QA_PROVIDER", "ollama").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
@@ -58,12 +67,6 @@ QA_MAX_TRANSCRIPT_CHARS = max(
     10000,
     min(200000, int(os.getenv("QA_MAX_TRANSCRIPT_CHARS", _DEFAULT_QA_MAX_TRANSCRIPT_CHARS))),
 )
-ENABLE_NON_IDR_SCRIPT_CLASSIFICATION = os.getenv(
-    "ENABLE_NON_IDR_SCRIPT_CLASSIFICATION", "false"
-).strip().lower() in {"1", "true", "yes", "on"}
-NON_IDR_SCRIPT_CLASSIFICATION_MODE = os.getenv(
-    "NON_IDR_SCRIPT_CLASSIFICATION_MODE", "shadow"
-).strip().lower()
 MINIMUM_GRADABLE_SCRIPT_STEPS = {
     "DEBT": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_DEBT", "3"))),
     "VA": max(1, int(os.getenv("MINIMUM_GRADABLE_SCRIPT_STEPS_VA", "3"))),
@@ -98,29 +101,76 @@ SFTP_PRIVATE_KEY_FILE = os.getenv("SFTP_PRIVATE_KEY_FILE", "")
 SFTP_KNOWN_HOSTS_FILE = os.getenv("SFTP_KNOWN_HOSTS_FILE", "")
 SFTP_ROOT = os.getenv("SFTP_ROOT", "/home/archive")
 SFTP_SOURCE_TIMEZONE = os.getenv("SFTP_SOURCE_TIMEZONE", "UTC")
-SFTP_LOOKBACK_DAYS = int(os.getenv("SFTP_LOOKBACK_DAYS", "2"))
+SFTP_LOOKBACK_DAYS = int(os.getenv("SFTP_LOOKBACK_DAYS", "30"))
 SFTP_MIN_FILE_AGE_SECONDS = int(os.getenv("SFTP_MIN_FILE_AGE_SECONDS", "120"))
 SFTP_MAX_DOWNLOADS_PER_RUN = int(os.getenv("SFTP_MAX_DOWNLOADS_PER_RUN", "100"))
 SFTP_MAX_ATTEMPTS = int(os.getenv("SFTP_MAX_ATTEMPTS", "3"))
 
-# --- Ytel CCaaS recording ingestion ---
-ENABLE_YTEL_INGESTION = os.getenv("ENABLE_YTEL_INGESTION", "false").casefold() == "true"
-YTEL_API_BASE_URL = os.getenv("YTEL_API_BASE_URL", "https://api.ytel.com").rstrip("/")
-YTEL_API_TOKEN = os.getenv("YTEL_API_TOKEN", "")
-YTEL_SOURCE_NAME = os.getenv("YTEL_SOURCE_NAME", "ytel_ccaas_recordings")
-YTEL_IDR_AGENTS = tuple(
-    value.strip()
-    for value in os.getenv("YTEL_IDR_AGENTS", "").split(",")
-    if value.strip()
-)
-YTEL_LOOKBACK_DAYS = max(1, int(os.getenv("YTEL_LOOKBACK_DAYS", "2")))
-YTEL_MAX_DOWNLOADS_PER_RUN = max(1, int(os.getenv("YTEL_MAX_DOWNLOADS_PER_RUN", "100")))
-YTEL_MAX_ATTEMPTS = max(1, int(os.getenv("YTEL_MAX_ATTEMPTS", "3")))
-YTEL_HTTP_TIMEOUT_SECONDS = max(5, int(os.getenv("YTEL_HTTP_TIMEOUT_SECONDS", "60")))
-YTEL_SYNC_INTERVAL_SECONDS = max(30, int(os.getenv("YTEL_SYNC_INTERVAL_SECONDS", "300")))
-YTEL_SYNC_TIMEZONE = os.getenv("YTEL_SYNC_TIMEZONE", "America/Phoenix")
-YTEL_SYNC_HOUR = min(23, max(0, int(os.getenv("YTEL_SYNC_HOUR", "3"))))
-YTEL_SYNC_MINUTE = min(59, max(0, int(os.getenv("YTEL_SYNC_MINUTE", "0"))))
+# --- Post-grading recording backup ---
+GRADED_BACKUP_ENABLED = os.getenv("GRADED_BACKUP_ENABLED", "false").lower() in {
+    "1", "true", "yes", "on",
+}
+GRADED_BACKUP_HOST = os.getenv("GRADED_BACKUP_HOST", "")
+GRADED_BACKUP_PORT = int(os.getenv("GRADED_BACKUP_PORT", "22"))
+GRADED_BACKUP_USERNAME = os.getenv("GRADED_BACKUP_USERNAME", "")
+GRADED_BACKUP_PASSWORD = os.getenv("GRADED_BACKUP_PASSWORD", "")
+GRADED_BACKUP_ROOT = os.getenv("GRADED_BACKUP_ROOT", "/home/mulki/graded-recordings")
+GRADED_BACKUP_KNOWN_HOSTS_FILE = os.getenv("GRADED_BACKUP_KNOWN_HOSTS_FILE", "")
+GRADED_BACKUP_MAX_ATTEMPTS = max(1, int(os.getenv("GRADED_BACKUP_MAX_ATTEMPTS", "10")))
+
+
+# --- RGBY source recording server information ---
+GREEN_SFTP_SERVER = os.getenv("GREEN_SFTP_SERVER", "")
+GREEN_SFTP_PORT = int(os.getenv("GREEN_SFTP_PORT", "22"))
+GREEN_SFTP_NAME = os.getenv("GREEN_SFTP_NAME", "")
+GREEN_SFTP_USER = os.getenv("GREEN_SFTP_USER", "")
+GREEN_SFTP_PASSWORD = os.getenv("GREEN_SFTP_PASSWORD", "")
+
+BLUE_SFTP_SERVER = os.getenv("BLUE_SFTP_SERVER", "")
+BLUE_SFTP_PORT = int(os.getenv("BLUE_SFTP_PORT", "22"))
+BLUE_SFTP_NAME = os.getenv("BLUE_SFTP_NAME", "")
+BLUE_SFTP_USER = os.getenv("BLUE_SFTP_USER", "")
+BLUE_SFTP_PASSWORD = os.getenv("BLUE_SFTP_PASSWORD", "")
+
+RED_SFTP_SERVER = os.getenv("RED_SFTP_SERVER", "")
+RED_SFTP_PORT = int(os.getenv("RED_SFTP_PORT", "22"))
+RED_SFTP_NAME = os.getenv("RED_SFTP_NAME", "")
+RED_SFTP_USER = os.getenv("RED_SFTP_USER", "")
+RED_SFTP_PASSWORD = os.getenv("RED_SFTP_PASSWORD", "")
+
+# --- VICIdial dialer recording server mapping ---
+DIALER_SERVERS = {
+    "Red Vici": {
+        "host": RED_SFTP_SERVER,
+        "port": RED_SFTP_PORT,
+        "name": RED_SFTP_NAME,
+        "username": RED_SFTP_USER,
+        "password": RED_SFTP_PASSWORD,
+        "root": os.getenv("RED_SFTP_ROOT", "/home/recordings/VA"),
+        "program": "VA",
+    },
+
+    "Blue Vici": {
+        "host": BLUE_SFTP_SERVER,
+        "port": BLUE_SFTP_PORT,
+        "name": BLUE_SFTP_NAME,
+        "username": BLUE_SFTP_USER,
+        "password": BLUE_SFTP_PASSWORD,
+        "root": os.getenv("BLUE_SFTP_ROOT", "/home/archive/DEBT"),
+        "program": "DEBT",
+    },
+
+    "Green Vici": {
+        "host": GREEN_SFTP_SERVER,
+        "port": GREEN_SFTP_PORT,
+        "name": GREEN_SFTP_NAME,
+        "username": GREEN_SFTP_USER,
+        "password": GREEN_SFTP_PASSWORD,
+        "root": os.getenv("GREEN_SFTP_ROOT", "/home/recordings/DEBT_MAG"),
+        "program": "VA",
+    },
+}
+
 # --- HTTP recording archive ingestion ---
 HTTP_ARCHIVE_SOURCE_NAME = os.getenv("HTTP_ARCHIVE_SOURCE_NAME", "archive_192_168_9_29")
 HTTP_ARCHIVE_BASE_URL = os.getenv(
@@ -136,24 +186,104 @@ HTTP_ARCHIVE_TIMEOUT_SECONDS = int(os.getenv("HTTP_ARCHIVE_TIMEOUT_SECONDS", "30
 
 # --- RGBY source recording server information ---
 GREEN_DB_HOST = os.getenv("GREEN_DB_HOST", "")
-GREEN_DB_PORT = int(os.getenv("GREEN_DB_PORT", "22"))
+GREEN_DB_PORT = int(os.getenv("GREEN_DB_PORT", "3306"))
 GREEN_DB_NAME = os.getenv("GREEN_DB_NAME", "")
 GREEN_DB_USER = os.getenv("GREEN_DB_USER", "")
 GREEN_DB_PASSWORD = os.getenv("GREEN_DB_PASSWORD", "")
 
 BLUE_DB_HOST = os.getenv("BLUE_DB_HOST", "")
-BLUE_DB_PORT = int(os.getenv("BLUE_DB_PORT", "22"))
+BLUE_DB_PORT = int(os.getenv("BLUE_DB_PORT", "3306"))
 BLUE_DB_NAME = os.getenv("BLUE_DB_NAME", "")
 BLUE_DB_USER = os.getenv("BLUE_DB_USER", "")
 BLUE_DB_PASSWORD = os.getenv("BLUE_DB_PASSWORD", "")
 
 RED_DB_HOST = os.getenv("RED_DB_HOST", "")
-RED_DB_PORT = int(os.getenv("RED_DB_PORT", "22"))
+RED_DB_PORT = int(os.getenv("RED_DB_PORT", "3306"))
 RED_DB_NAME = os.getenv("RED_DB_NAME", "")
 RED_DB_USER = os.getenv("RED_DB_USER", "")
 RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
 
 # --- VICIdial database recording ingestion ---
+ENABLE_VICIDIAL_FTP_RECORDINGS = os.getenv(
+    "ENABLE_VICIDIAL_FTP_RECORDINGS", "false"
+).lower() in {"1", "true", "yes", "on"}
+VICIDIAL_FTP_TIMEOUT = max(5, int(os.getenv("VICIDIAL_FTP_TIMEOUT", "60")))
+
+
+def _ftp_route(color: str, default_host: str, default_root: str, rewrites: dict) -> dict:
+    prefix = color.upper()
+    return {
+        "color": color.title(),
+        "enabled": os.getenv(f"{prefix}_VICIDIAL_ENABLED", "true").lower()
+        in {"1", "true", "yes", "on"},
+        "db_host": os.getenv(f"{prefix}_DB_HOST", ""),
+        "db_port": int(os.getenv(f"{prefix}_DB_PORT", "3306")),
+        "db_name": os.getenv(f"{prefix}_DB_NAME", "asterisk"),
+        "db_user": os.getenv(f"{prefix}_DB_USER", ""),
+        "db_password": os.getenv(f"{prefix}_DB_PASSWORD", ""),
+        "ftp_host": os.getenv(f"{prefix}_FTP_HOST", default_host),
+        "ftp_port": int(os.getenv(f"{prefix}_FTP_PORT", "21")),
+        "ftp_username": os.getenv(f"{prefix}_FTP_USERNAME", ""),
+        "ftp_password": os.getenv(f"{prefix}_FTP_PASSWORD", ""),
+        "ftp_root": os.getenv(
+            f"{prefix}_FTP_BASE_PATH", os.getenv(f"{prefix}_FTP_ROOT", default_root)
+        ),
+        "ftp_path_template": os.getenv(
+            f"{prefix}_FTP_PATH_TEMPLATE", f"{default_root}/{{date}}/{{filename}}"
+        ),
+        "ftp_date_format": os.getenv(f"{prefix}_FTP_DATE_FORMAT", "%Y-%m-%d"),
+        "ftp_passive": os.getenv(f"{prefix}_FTP_PASSIVE", "true").lower()
+        in {"1", "true", "yes", "on"},
+        "ftp_tls": os.getenv(f"{prefix}_FTP_TLS", "false").lower()
+        in {"1", "true", "yes", "on"},
+        "http_rewrites": rewrites,
+    }
+
+
+VICIDIAL_SOURCE_ROUTES = {
+    "red": _ftp_route("red", "206.80.213.21", "/RecordingsVA", {
+        "192.168.0.28": "206.80.213.28", "192.168.0.27": "206.80.213.27",
+        "192.168.0.29": "206.80.213.29",
+    }),
+    "green": _ftp_route("green", "206.80.213.23", "/recordings", {
+        "192.168.0.25": "67.132.250.181",
+    }),
+    "blue": _ftp_route("blue", "192.168.8.54", "/recordings", {
+        "192.168.9.29": "65.132.159.78",
+    }),
+}
+VICIDIAL_CLIENT_MAPPING_JSON = os.getenv("VICIDIAL_CLIENT_MAPPING_JSON", "{}")
+
+
+def _json_mapping(name: str, defaults: dict) -> dict:
+    try:
+        configured = json.loads(os.getenv(name, "{}") or "{}")
+    except json.JSONDecodeError:
+        configured = {}
+    return {**defaults, **configured} if isinstance(configured, dict) else dict(defaults)
+
+
+# These are the stable source identifiers persisted by the three active
+# VICIdial connectors. Environment JSON can add or override routes safely.
+DIALER_CALIBRATION_MAP = {
+    str(key).strip().casefold(): str(value).strip().upper()
+    for key, value in _json_mapping("DIALER_CALIBRATION_MAP_JSON", {
+        "vicidial_red": "VA",
+        "vicidial_green": "MAGNOLIA",
+        "vicidial_blue": "DEBT",
+    }).items()
+}
+_ROUTE_DEFAULTS = {
+    "vicidial_red|campaign:VA": "VA",
+    "vicidial_green|campaign:MOR": "MAGNOLIA",
+    "vicidial_blue|campaign:DEBT": "DEBT",
+}
+_ROUTE_CONFIG = _json_mapping("CALIBRATION_ROUTES_JSON", _ROUTE_DEFAULTS)
+CALIBRATION_ROUTES = {
+    tuple(part.strip().casefold() for part in key.split("|", 1)): str(value).strip().upper()
+    for key, value in _ROUTE_CONFIG.items()
+    if isinstance(key, str) and "|" in key
+}
 VICIDIAL_DB_HOST = os.getenv("VICIDIAL_DB_HOST", "")
 VICIDIAL_DB_PORT = int(os.getenv("VICIDIAL_DB_PORT", "3306"))
 VICIDIAL_DB_NAME = os.getenv("VICIDIAL_DB_NAME", "asterisk")
@@ -163,7 +293,7 @@ ENABLE_VICIDIAL_DB_INGESTION = os.getenv(
     "ENABLE_VICIDIAL_DB_INGESTION", "true"
 ).lower() in {"1", "true", "yes", "on"}
 VICIDIAL_SYNC_INTERVAL_SECONDS = max(
-    30, int(os.getenv("VICIDIAL_SYNC_INTERVAL_SECONDS", "120"))
+    30, int(os.getenv("VICIDIAL_SYNC_INTERVAL_SECONDS", "300"))
 )
 VICIDIAL_DB_CONNECT_TIMEOUT = int(os.getenv("VICIDIAL_DB_CONNECT_TIMEOUT", "10"))
 VICIDIAL_SOURCE_TIMEZONE = os.getenv("VICIDIAL_SOURCE_TIMEZONE", "UTC")
@@ -190,14 +320,9 @@ VICIDIAL_ENABLED_CAMPAIGNS = tuple(
     for value in os.getenv("VICIDIAL_ENABLED_CAMPAIGNS", "").split(",")
     if value.strip()
 )
-# Phase One keeps the legacy IDR engine available for later reactivation but
-# excludes IDR campaigns from automatic grading by default.
-ENABLE_PHASE_ONE_IDR = os.getenv("ENABLE_PHASE_ONE_IDR", "false").lower() in {
-    "1", "true", "yes", "on"
-}
 VICIDIAL_EXCLUDED_CAMPAIGNS = tuple(
     value.strip().upper()
-    for value in os.getenv("VICIDIAL_EXCLUDED_CAMPAIGNS", "IDR,IDRDEBT").split(",")
+    for value in os.getenv("VICIDIAL_EXCLUDED_CAMPAIGNS", "").split(",")
     if value.strip()
 )
 VICIDIAL_URL_REWRITE_RULES = os.getenv("VICIDIAL_URL_REWRITE_RULES", "{}")

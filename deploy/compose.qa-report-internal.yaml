@@ -1,0 +1,77 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: qa-report-internal-db
+    env_file: .env.destination
+    volumes:
+      - qa_report_postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  web:
+    build: .
+    image: qa-report-internal:latest
+    container_name: qa-report-internal-web
+    env_file: .env.destination
+    environment:
+      INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+      FRONTEND_ORIGIN: http://qa-report.internal
+    ports:
+      - "127.0.0.1:8502:8502"
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+      - ./ingested_audio:/home/jason/qa-report/ingested_audio
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8502/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  worker:
+    image: qa-report-internal:latest
+    container_name: qa-report-internal-worker
+    env_file: .env.destination
+    environment:
+      INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+      - ./ingested_audio:/home/jason/qa-report/ingested_audio
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    command: ["python", "ingestion_worker.py", "--continuous"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      web:
+        condition: service_healthy
+
+  vicidial-sync:
+    image: qa-report-internal:latest
+    container_name: qa-report-internal-vicidial-sync
+    env_file: .env.destination
+    environment:
+      INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "5"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  qa_report_postgres_data:

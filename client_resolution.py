@@ -16,7 +16,6 @@ Calibration → client mapping
   DEBT  (SRC=DEBT, TYPE=29)   → Consumer Relief Group
   VA    (campaign VA/*)       → US Home Advisors
   MAGNOLIA (SRC=Magnolia, TYPE=37) → Magnolia Bank
-  IDR   (campaign IDR/IDRDEBT – Phase 1 excluded) → Iconic Debt Relief
 
 These mappings are intentionally code-only and do not require a database table
 because the source identifiers are stable.  A future database-driven mapping
@@ -35,8 +34,6 @@ _SRC_TO_CLIENT: dict[str, str] = {
     "debt": "Consumer Relief Group",
     "magnolia": "Magnolia Bank",
     "va": "US Home Advisors",
-    "idr": "Iconic Debt Relief",
-    "iconic": "Iconic Debt Relief",
 }
 
 _TYPE_TO_CLIENT: dict[str, str] = {
@@ -49,18 +46,15 @@ _CAMPAIGN_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"^va\b", re.I), "US Home Advisors"),
     (re.compile(r"^mor\b|^mortgage\b", re.I), "Magnolia Bank"),
     (re.compile(r"^mag\b|^magnolia\b", re.I), "Magnolia Bank"),
-    (re.compile(r"^idr\b", re.I), "Iconic Debt Relief"),
     (re.compile(r"consumer.?relief", re.I), "Consumer Relief Group"),
     (re.compile(r"us.?home.?advisors", re.I), "US Home Advisors"),
     (re.compile(r"magnolia.?bank", re.I), "Magnolia Bank"),
-    (re.compile(r"iconic.?debt", re.I), "Iconic Debt Relief"),
 ]
 
 _TRANSCRIPT_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bconsumer relief group\b", re.I), "Consumer Relief Group"),
     (re.compile(r"\bus home advisors\b", re.I), "US Home Advisors"),
     (re.compile(r"\bmagnolia bank\b", re.I), "Magnolia Bank"),
-    (re.compile(r"\biconic debt relief\b", re.I), "Iconic Debt Relief"),
 ]
 
 UNMAPPED = "Unmapped Client"
