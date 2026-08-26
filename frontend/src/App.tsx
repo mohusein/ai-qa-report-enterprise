@@ -882,6 +882,7 @@ function Drawer({
 function App() {
   const [user, setUser] = useState<string | null>(null),
     [checking, setChecking] = useState(true),
+    const [rangeDays, setRangeDays] = useState(90);
     [filters, setFilters] = useState(emptyFilters),
     [options, setOptions] = useState<FilterOptions>({
       dialers: [],
@@ -891,10 +892,18 @@ function App() {
       agents: [],
       results: [],
       agents_by_team: {},
-    }),
+    });
+
+   const [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard);
+   const [calls, setCalls] = useState<Call[]>([]);
+   const [page, setPage] = useState<Page>("overview");
+   const [selected, setSelected] = useState<number | null>(null);
+   const [error, setError] = useState("");
+
     [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
     [calls, setCalls] = useState<Call[]>([]),
     [page, setPage] = useState<Page>("overview"),
+    const [rangeDays, setRangeDays] = useState(90);
     [selected, setSelected] = useState<number | null>(null),
     [error, setError] = useState("");
   useEffect(() => {
@@ -908,7 +917,14 @@ function App() {
     const query = new URLSearchParams(
       Object.entries(filters).filter(([, value]) => value && value !== "all"),
     );
-    const optionQuery = new URLSearchParams();
+    const dateTo = new Date();
+    const dateFrom = new Date();
+
+    dateFrom.setDate(dateTo.getDate() - (rangeDays - 1));
+
+    query.set("date_from", dateFrom.toISOString().slice(0, 10));
+    query.set("date_to", dateTo.toISOString().slice(0, 10));
+
     if (filters.dialer !== "all") optionQuery.set("dialer", filters.dialer);
     if (filters.campaign !== "all")
       optionQuery.set("campaign", filters.campaign);
@@ -926,7 +942,7 @@ function App() {
       .catch((err) =>
         setError(err instanceof Error ? err.message : "Dashboard unavailable"),
       );
-  }, [user, filters]);
+  }, [user, filters, rangeDays]);
   if (checking) return <div className="app-loading">Loading...</div>;
   if (!user) return <Login done={setUser} />;
   const summary = dashboard.summary;
@@ -992,7 +1008,28 @@ function App() {
         </section>
         <div className="analytics-heading">
           <div><h2>Performance analytics</h2></div>
-          <div className="range-buttons"><button>7 days</button><button>30 days</button><button className="active">90 days</button></div>
+          <div className="range-buttons">
+        <button
+           className={rangeDays === 7 ? "active" : ""}
+            onClick={() => setRangeDays(7)}
+        >
+        7 days
+        </button>
+
+        <button
+        className={rangeDays === 30 ? "active" : ""}
+            onClick={() => setRangeDays(30)}
+        >
+        30 days
+        </button>
+
+        <button
+            className={rangeDays === 90 ? "active" : ""}
+            onClick={() => setRangeDays(90)}
+        >
+        90 days
+        </button>
+            </div>
         </div>
         <section className="charts">
           <Trend items={dashboard.over_time} />

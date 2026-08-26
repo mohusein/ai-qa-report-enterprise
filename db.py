@@ -998,14 +998,18 @@ def submit_review(conn, evaluation_id, reviewer, action, notes, new_score=None):
     conn.commit()
 
     #saves the notes connected to the 'pass' or 'fail' event
-    save_review_notes(
-        evaluation_id=evaluation_id,
-        reviewer=reviewer,
-        action=action,
-        notes=notes,
-        created_at=now,
-    )
-
+    try:
+        save_review_notes(
+            evaluation_id=evaluation_id,
+            reviewer=reviewer,
+            action=action,
+            notes=notes,
+            created_at=now,
+        )
+    except Exception as exc:
+        print(
+            f"Unable to save review notes for evaluation {evaluation_id}: {exc}"
+        )
 
 def fetch_rows(sql: str, params=()):
     conn = get_connection()

@@ -117,6 +117,30 @@ AIQA_REVIEW_PORT = int(os.getenv("AIQA_REVIEW_PORT", "22"))
 AIQA_REVIEW_USERNAME = os.getenv("AIQA_REVIEW_USERNAME", "")
 AIQA_REVIEW_PASSWORD = os.getenv("AIQA_REVIEW_PASSWORD", "")
 
+RECSERVER_SFTP_SERVER = os.getenv(
+    "RECSERVER_STFP_SERVER",
+    ""
+).strip()
+
+RECSERVER_SFTP_PORT = int(
+    os.getenv("RECSERVER_STFP_PORT", "22")
+)
+
+RECSERVER_SFTP_USER = os.getenv(
+    "RECSERVER_STFP_USER",
+    ""
+).strip()
+
+RECSERVER_SFTP_PASSWORD = os.getenv(
+    "RECSERVER_STFP_PASSWORD",
+    ""
+)
+
+AIQA_REVIEW_NOTES_DIR = os.getenv(
+    "AIQA_REVIEW_NOTES_DIR",
+    "/notes",
+).strip()
+
 # save the notes to the aiqarecserver
 AIQA_REVIEW_ROOT = os.getenv(
     "AIQA_REVIEW_ROOT",
