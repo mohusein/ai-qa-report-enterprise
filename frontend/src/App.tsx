@@ -866,10 +866,10 @@ function Drawer({
                 onChange={(e) => setNotes(e.target.value)}
               />
               <div className="review-actions">
-                <button className="primary" onClick={() => review("Pass")}>
+                <button className="primary" onClick={() => review("pass")}>
                   Pass
                 </button>
-                <button onClick={() => review("Fail")}>Fail</button>
+                <button onClick={() => review("fail")}>Fail</button>
               </div>
               {message && <p className="success-text">{message}</p>}
             </section>
