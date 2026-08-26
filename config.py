@@ -43,11 +43,12 @@ LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "cpu").strip().lower()
 LOCAL_WHISPER_COMPUTE_TYPE = os.getenv("LOCAL_WHISPER_COMPUTE_TYPE", "int8").strip()
 LOCAL_WHISPER_CPU_THREADS = max(0, int(os.getenv("LOCAL_WHISPER_CPU_THREADS", "4")))
 LOCAL_WHISPER_MODEL_DIR = os.getenv("LOCAL_WHISPER_MODEL_DIR", "/models/faster-whisper")
+SHERPA_SEGMENTATION_MODEL = os.getenv("SHERPA_SEGMENTATION_MODEL", "").strip()
+SHERPA_EMBEDDING_MODEL = os.getenv("SHERPA_EMBEDDING_MODEL", "").strip()
 WHISPER_API_URL = os.getenv("WHISPER_API_URL", "").rstrip("/")
 WHISPER_API_KEY = os.getenv("WHISPER_API_KEY", "")
 WHISPER_TIMEOUT = max(5.0, float(os.getenv("WHISPER_TIMEOUT", "1800")))
 WHISPER_RETRY_SECONDS = max(5, int(os.getenv("WHISPER_RETRY_SECONDS", "60")))
-
 QA_PROVIDER = os.getenv("QA_PROVIDER", "ollama").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -110,6 +111,17 @@ GRADED_BACKUP_ROOT = os.getenv("GRADED_BACKUP_ROOT", "/home/mulki/graded-recordi
 GRADED_BACKUP_KNOWN_HOSTS_FILE = os.getenv("GRADED_BACKUP_KNOWN_HOSTS_FILE", "")
 GRADED_BACKUP_MAX_ATTEMPTS = max(1, int(os.getenv("GRADED_BACKUP_MAX_ATTEMPTS", "10")))
 
+# -- review notes will be saved on the local server
+AIQA_REVIEW_HOST = os.getenv("AIQA_REVIEW_HOST", "")
+AIQA_REVIEW_PORT = int(os.getenv("AIQA_REVIEW_PORT", "22"))
+AIQA_REVIEW_USERNAME = os.getenv("AIQA_REVIEW_USERNAME", "")
+AIQA_REVIEW_PASSWORD = os.getenv("AIQA_REVIEW_PASSWORD", "")
+
+# save the notes to the aiqarecserver
+AIQA_REVIEW_ROOT = os.getenv(
+    "AIQA_REVIEW_ROOT",
+    "/notes",
+).strip()
 
 # --- RGBY source recording server information ---
 GREEN_SFTP_SERVER = os.getenv("GREEN_SFTP_SERVER", "")

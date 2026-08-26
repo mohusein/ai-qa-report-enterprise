@@ -667,17 +667,23 @@ function Drawer({
     });
   }, [id]);
   async function review(action: string) {
-    await api(`/api/v1/evaluations/${id}/review`, {
-      method: "POST",
-      body: JSON.stringify({
-        reviewer: user,
-        action,
-        notes: notes || "Reviewed in command center",
-        new_score: score ? Number(score) : undefined,
-      }),
-    });
-    setMessage("Review saved");
+  if (!notes.trim()) {
+    setMessage("Please enter review notes before selecting Pass or Fail.");
+    return;
   }
+
+  await api(`/api/v1/evaluations/${id}/review`, {
+    method: "POST",
+    body: JSON.stringify({
+      reviewer: user,
+      action,
+      notes: notes.trim(),
+      new_score: score ? Number(score) : undefined,
+    }),
+  });
+
+  setMessage(`Review saved as ${action.toUpperCase()}`);
+}
   let criteria: any[] = [];
   try {
     criteria = JSON.parse(item?.grading_json || "{}").criteria || [];
@@ -860,10 +866,10 @@ function Drawer({
                 onChange={(e) => setNotes(e.target.value)}
               />
               <div className="review-actions">
-                <button className="primary" onClick={() => review("approve")}>
-                  Approve
+                <button className="primary" onClick={() => review("Pass")}>
+                  Pass
                 </button>
-                <button onClick={() => review("override")}>Override</button>
+                <button onClick={() => review("Fail")}>Fail</button>
               </div>
               {message && <p className="success-text">{message}</p>}
             </section>
@@ -1005,7 +1011,9 @@ function App() {
         </section>}
         {page === "review" && <section className="subpage">
           <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />
-          <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
+          <div className="pipeline-note">
+            {calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript and mark it as pass or fail.
+           </div>
           <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
         {page === "intake" && <IntakePage />}

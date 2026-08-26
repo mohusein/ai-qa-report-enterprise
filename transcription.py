@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from threading import Lock
 
-from faster_whisper import WhisperModel
-from psycopg import Pipeline
+
+from LocalDiarizationProvider import LocalDiarizationProvider
 
 import config
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -79,7 +79,12 @@ class OpenAITranscriptionProvider:
     name = "openai"
 
     def __init__(self, model: str | None = None):
-        self.model = model or config.TRANSCRIPTION_MODEL
+        self.model = model or config.LOCAL_WHISPER_MODEL
+
+        self.diarizer = LocalDiarizationProvider(
+            segmentation_model=config.SHERPA_SEGMENTATION_MODEL,
+            embedding_model=config.SHERPA_EMBEDDING_MODEL,
+        )
 
     def transcribe(self, audio_path: str) -> TranscriptionResult:
         if not config.OPENAI_API_KEY:
@@ -148,14 +153,6 @@ _local_whisper_model = None
 _local_whisper_model_key = None
 _local_whisper_lock = Lock()
 
-def speaker_for_segment(
-    start: float,
-    end: float,
-    diarization: list[dict],
-) -> str:
-    best_speaker = "UNKNOWN"
-    best_overlap = 0.0
-
 
 class LocalWhisperTranscriptionProvider:
     """Run Faster-Whisper fully on the application host."""
@@ -203,7 +200,7 @@ class LocalWhisperTranscriptionProvider:
         raw_segments = list(raw_segments)
 
         # Determine who is speaking throughout the recording.
-        diarization = diarize_audio(audio_path)
+        speaker_turns = self.diarizer.diarize(audio_path)
 
         segments: list[TranscriptSegment] = []
 
@@ -218,10 +215,11 @@ class LocalWhisperTranscriptionProvider:
 
             # Match this Whisper timestamp range to the speaker with
             # the greatest overlapping diarization range.
-            speaker = speaker_for_segment(
+            # Match the Whisper segment to the diarized speaker.
+            speaker = self.diarizer.speaker_for_segment(
                 start,
                 end,
-                diarization,
+                speaker_turns
             )
 
             segments.append(

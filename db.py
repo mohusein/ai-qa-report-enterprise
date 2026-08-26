@@ -7,6 +7,8 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from pathlib import Path
+
 import config
 
 DB_PATH = config.DB_PATH  # compatibility for tests and local overrides
@@ -922,31 +924,70 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
         )
     conn.commit()
 
+REVIEW_NOTES_DIR = Path("review_notes")
+
+
+def save_review_notes(
+    evaluation_id: int,
+    reviewer: str,
+    action: str,
+    notes: str,
+    created_at: str,
+) -> None:
+    REVIEW_NOTES_DIR.mkdir(parents=True, exist_ok=True)
+
+    file_path = REVIEW_NOTES_DIR / f"evaluation_{evaluation_id}.txt"
+
+    with file_path.open("a", encoding="utf-8") as file:
+        file.write(
+            f"Date: {created_at}\n"
+            f"Reviewer: {reviewer}\n"
+            f"Action: {action.upper()}\n"
+            f"Notes: {notes}\n"
+            f"{'-' * 60}\n"
+        )
 
 
 def submit_review(conn, evaluation_id, reviewer, action, notes, new_score=None):
     reviewer, notes = reviewer.strip(), notes.strip()
     if not reviewer or not notes:
         raise ValueError("Reviewer and review notes are required.")
-    if action not in {"approved", "overridden"}:
-        raise ValueError("Review action must be approved or overridden.")
+    if action not in {"Pass","Fail"}:
+        raise ValueError("Review action must be pass or fail.")
     row = conn.execute(
         "SELECT qa_score FROM CallEvaluations WHERE evaluation_id=?", (evaluation_id,)
     ).fetchone()
     if row is None:
         raise ValueError("Evaluation not found.")
     previous_score = row["qa_score"]
-    if action == "overridden":
-        if new_score is None or not 0 <= int(new_score) <= 100:
-            raise ValueError("Override score must be between 0 and 100.")
-        final_score = int(new_score)
+
+    if action == "pass":
+        final_score = int(new_score) if new_score is not None else 100
     else:
-        final_score = previous_score
+        final_score = int(new_score) if new_score is not None else 0
+
+    if not 0 <= final_score <= 100:
+        raise ValueError("Review score must be between 0 and 100.")
+
     now = utc_now()
+    result = "PASS" if action == "pass" else "FAIL"
+
     conn.execute(
-        """UPDATE CallEvaluations SET qa_score=?, review_status=?, reviewed_by=?,
-           reviewed_at=? WHERE evaluation_id=?""",
-        (final_score, action, reviewer, now, evaluation_id),
+        """UPDATE CallEvaluations
+           SET qa_score=?,
+               overall_status=?,
+               review_status=?,
+               reviewed_by=?,
+               reviewed_at=?
+           WHERE evaluation_id=?""",
+        (
+            final_score,
+            result,
+            action,
+            reviewer,
+            now,
+            evaluation_id,
+        ),
     )
     conn.execute(
         """INSERT INTO EvaluationReviews
@@ -955,6 +996,15 @@ def submit_review(conn, evaluation_id, reviewer, action, notes, new_score=None):
         (evaluation_id, reviewer, action, previous_score, final_score, notes, now),
     )
     conn.commit()
+
+    #saves the notes connected to the 'pass' or 'fail' event
+    save_review_notes(
+        evaluation_id=evaluation_id,
+        reviewer=reviewer,
+        action=action,
+        notes=notes,
+        created_at=now,
+    )
 
 
 def fetch_rows(sql: str, params=()):
