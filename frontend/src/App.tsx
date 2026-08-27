@@ -880,32 +880,29 @@ function Drawer({
   );
 }
 function App() {
-  const [user, setUser] = useState<string | null>(null),
-    [checking, setChecking] = useState(true),
-    const [rangeDays, setRangeDays] = useState(90);
-    [filters, setFilters] = useState(emptyFilters),
-    [options, setOptions] = useState<FilterOptions>({
-      dialers: [],
-      campaigns: [],
-      clients: [],
-      teams: [],
-      agents: [],
-      results: [],
-      agents_by_team: {},
-    });
+  const [user, setUser] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [rangeDays, setRangeDays] = useState(90);
+  const [filters, setFilters] = useState(emptyFilters);
 
-   const [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard);
-   const [calls, setCalls] = useState<Call[]>([]);
-   const [page, setPage] = useState<Page>("overview");
-   const [selected, setSelected] = useState<number | null>(null);
-   const [error, setError] = useState("");
+  const [options, setOptions] = useState<FilterOptions>({
+    dialers: [],
+    campaigns: [],
+    clients: [],
+    teams: [],
+    agents: [],
+    results: [],
+    agents_by_team: {},
+  });
 
-    [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
-    [calls, setCalls] = useState<Call[]>([]),
-    [page, setPage] = useState<Page>("overview"),
-    const [rangeDays, setRangeDays] = useState(90);
-    [selected, setSelected] = useState<number | null>(null),
-    [error, setError] = useState("");
+  const [dashboard, setDashboard] =
+    useState<Dashboard>(emptyDashboard);
+
+  const [calls, setCalls] = useState<Call[]>([]);
+  const [page, setPage] = useState<Page>("overview");
+  const [selected, setSelected] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
   useEffect(() => {
     api<{ username: string }>("/api/v1/auth/me")
       .then((x) => setUser(x.username))
@@ -925,7 +922,10 @@ function App() {
     query.set("date_from", dateFrom.toISOString().slice(0, 10));
     query.set("date_to", dateTo.toISOString().slice(0, 10));
 
-    if (filters.dialer !== "all") optionQuery.set("dialer", filters.dialer);
+    const optionQuery = new URLSearchParams();
+
+    if (filters.dialer !== "all")
+      optionQuery.set("dialer", filters.dialer);
     if (filters.campaign !== "all")
       optionQuery.set("campaign", filters.campaign);
     Promise.all([
