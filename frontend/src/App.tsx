@@ -924,71 +924,61 @@ function Drawer({
   );
 }
 function App() {
-  const [user, setUser] = useState<string | null>(null),
-    [canReview, setCanReview] = useState(false),
-    [checking, setChecking] = useState(true),
-    [filters, setFilters] = useState(emptyFilters),
-    [options, setOptions] = useState<FilterOptions>({
-      dialers: [],
-      campaigns: [],
-      clients: [],
-      teams: [],
-      agents: [],
-      results: [],
-      raw_dispositions: [],
-      canonical_dispositions: [],
-      disposition_resolution_statuses: [],
-      agents_by_team: {},
-    }),
-    [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
-    [calls, setCalls] = useState<Call[]>([]),
-    [page, setPage] = useState<Page>("overview"),
-    [selected, setSelected] = useState<number | null>(null),
-    [searchDraft, setSearchDraft] = useState(""),
-    [loading, setLoading] = useState(false),
-    [rangeDays, setRangeDays] = useState(90),
-    [refreshKey, setRefreshKey] = useState(0),
-    [error, setError] = useState("");
+  const [user, setUser] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [filters, setFilters] = useState(emptyFilters);
+  const [options, setOptions] = useState<FilterOptions>({
+    dialers: [],
+    campaigns: [],
+    clients: [],
+    teams: [],
+    agents: [],
+    results: [],
+    agents_by_team: {},
+  });
+  const [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard);
+  const [calls, setCalls] = useState<Call[]>([]);
+  const [page, setPage] = useState<Page>("overview");
+  const [selected, setSelected] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [rangeDays, setRangeDays] = useState(90);
+
+
   useEffect(() => {
     api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
       .then((x) => { setUser(x.username); setCanReview(x.can_review); })
       .catch(() => {})
       .finally(() => setChecking(false));
   }, []);
+
   useEffect(() => {
     setSearchDraft(filters.q);
   }, [filters.q]);
   useEffect(() => {
     if (!user) return;
+
     const query = new URLSearchParams(
-      Object.entries(filters).filter(([, value]) => value && value !== "all"),
+      Object.entries(filters).filter(
+        ([, value]) => value && value !== "all",
+      ),
     );
-    const dateTo = new Date();
-    const dateFrom = new Date();
-
-    dateFrom.setDate(dateTo.getDate() - (rangeDays - 1));
-
-    query.set("date_from", dateFrom.toISOString().slice(0, 10));
-    query.set("date_to", dateTo.toISOString().slice(0, 10));
 
     const optionQuery = new URLSearchParams();
-    const callQuery = new URLSearchParams(query);
-    if (filters.q) {
-      query.delete("q");
-      query.set("search", filters.q);
-      query.set("search_type", "auto");
-      callQuery.delete("q");
-      callQuery.set("search", filters.q);
-      callQuery.set("search_type", "auto");
+
+    if (filters.dialer !== "all") {
+      optionQuery.set("dialer", filters.dialer);
     }
-    if (filters.dialer !== "all") optionQuery.set("dialer", filters.dialer);
-    if (filters.campaign !== "all")
+
+    if (filters.campaign !== "all") {
       optionQuery.set("campaign", filters.campaign);
-    setLoading(true);
+    }
+
     Promise.all([
       api<Dashboard>(`/api/v1/dashboard?${query}`),
-      api<{ items: Call[] }>(`/api/v1/calls?limit=100&${callQuery}`),
-      api<FilterOptions>(`/api/v1/dashboard/filter-options?${optionQuery}`),
+      api<{ items: Call[] }>(`/api/v1/calls?limit=100&${query}`),
+      api<FilterOptions>(
+        `/api/v1/dashboard/filter-options?${optionQuery}`,
+      ),
     ])
       .then(([data, callData, filterData]) => {
         setDashboard(data);
@@ -997,149 +987,236 @@ function App() {
         setError("");
       })
       .catch((err) =>
-        setError(err instanceof Error ? err.message : "Dashboard unavailable"),
-      )
-      .finally(() => setLoading(false));
-  }, [user, filters, rangeDays, refreshKey]);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Dashboard unavailable",
+        ),
+      );
+  }, [user, filters]);
+
+  function setDateRange(days: number) {
+    const dateTo = new Date();
+    const dateFrom = new Date();
+
+    dateFrom.setDate(dateTo.getDate() - (days - 1));
+
+    setRangeDays(days);
+
+    setFilters({
+      ...filters,
+      date_from: dateFrom.toISOString().slice(0, 10),
+      date_to: dateTo.toISOString().slice(0, 10),
+    });
+  }
+
   if (checking) return <div className="app-loading">Loading...</div>;
   if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;
   const reviewCount = Math.round((summary.total * summary.review_rate) / 100);
-  return (
-    <div className="app-shell">
-      <Filters filters={filters} setFilters={setFilters} options={options} page={page} setPage={setPage} />
-      <main className="main-content">
-        <header className="topbar">
-          <h1>{page === "overview" ? "Overview" : page === "evaluations" ? "Call evaluations" : page === "review" ? "Human review" : page === "regrade" ? "Timestamp regrading" : "Dialer intake"}</h1>
-          <div className="topbar-meta">
-            <span className="status-dot" />
-            Pipeline operational
-          </div>
-        </header>
-        {error && <div className="error-banner">{error}</div>}
-        {page === "overview" && <>
-        <section className="overview-hero">
-          <span className="hero-glyph">Q</span>
-          <h2>How is the call center performing?</h2>
-          <p>Your dialer recordings are collected and evaluated automatically. Review recent results,<br /> investigate exceptions, and keep every score auditable.</p>
-          <form className="overview-recording-search" onSubmit={(event) => {
-            event.preventDefault();
-            setFilters({ ...filters, q: searchDraft.trim() });
-          }}>
-            <label htmlFor="overview-recording-search">Search by Lead ID or Phone Number</label>
-            <div>
-              <input
-                id="overview-recording-search"
-                type="search"
-                value={searchDraft}
-                placeholder="Search by Lead ID or Phone Number"
-                onChange={(event) => setSearchDraft(event.target.value)}
-                aria-invalid={Boolean(error)}
-              />
-              <button className="primary" type="submit" disabled={loading || !searchDraft.trim()}>
-                {loading ? "Searching…" : "Search"}
-              </button>
-              {(filters.q || searchDraft) && <button type="button" onClick={() => {
-                setSearchDraft("");
-                setFilters({ ...filters, q: "" });
-              }}>Clear search</button>}
-            </div>
-            {filters.q && <small>{loading ? "Loading matching recordings…" : `${calls.length} matching recording${calls.length === 1 ? "" : "s"}`}</small>}
-          </form>
-        </section>
-        <section className="metrics overview-metrics">
-          <Metric
-            label="Evaluated calls"
-            value={summary.total.toLocaleString()}
-            detail=""
-          />
-          <Metric
-            label="Pass rate"
-            value={`${summary.pass_rate}%`}
-            detail=""
-            tone="positive"
-          />
-          <Metric
-            label="Needs review"
-            value={reviewCount.toLocaleString()}
-            detail=""
-            tone="warning"
-          />
-          <Metric
-            label="Recordings found"
-            value={(summary.total + summary.hangup_count).toLocaleString()}
-            detail=""
-          />
-        </section>
-        <section className="calibration-section">
-          <div className="analytics-heading"><div><h2>Dialer grading calibrations</h2></div></div>
-          <div className="calibration-grid">
-            {dashboard.calibrations.map((item) => (
-              <article className="calibration-card" key={item.dialer}>
-                <div><span className="status-dot" /><strong>{item.dialer}</strong></div>
-                <h3>{item.program} calibration</h3>
-                <p>{item.evaluated.toLocaleString()} real evaluated calls</p>
-                <small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small>
-              </article>
-            ))}
-          </div>
-        </section>
-        <div className="analytics-heading">
-          <div><h2>Performance analytics</h2></div>
-          <div className="range-buttons">
-        <button
-           className={rangeDays === 7 ? "active" : ""}
-            onClick={() => setRangeDays(7)}
-        >
-        7 days
-        </button>
+ return (
+  <div className="app-shell">
+    <Filters
+      filters={filters}
+      setFilters={setFilters}
+      options={options}
+      page={page}
+      setPage={setPage}
+    />
 
-        <button
-        className={rangeDays === 30 ? "active" : ""}
-            onClick={() => setRangeDays(30)}
-        >
-        30 days
-        </button>
+    <main className="main-content">
+      <header className="topbar">
+        <h1>
+          {page === "overview"
+            ? "Overview"
+            : page === "evaluations"
+              ? "Call evaluations"
+              : page === "review"
+                ? "Human review"
+                : page === "regrade"
+                  ? "Timestamp regrading"
+                  : "Dialer intake"}
+        </h1>
 
-        <button
-            className={rangeDays === 90 ? "active" : ""}
-            onClick={() => setRangeDays(90)}
-        >
-        90 days
-        </button>
-            </div>
+        <div className="topbar-meta">
+          <span className="status-dot" />
+          Pipeline operational
         </div>
-        <section className="charts">
-          <Trend items={dashboard.over_time} />
-          <Bars title="Results by client" items={dashboard.by_client} />
-          <Bars title="Results by campaign" items={dashboard.by_campaign} />
-          <Bars title="Results by dialer" items={dashboard.by_dialer} />
-          <Bars title="Agent performance" items={dashboard.by_agent} />
-          <Bars title="Team performance" items={dashboard.by_team} />
-          <Bars title="Calibration usage" items={dashboard.by_calibration} />
-          <Bars title="Disposition outcomes" items={dashboard.by_disposition} />
-        </section>
-        <Calls items={calls} onOpen={setSelected} />
-        </>}
-        {page === "evaluations" && <section className="subpage">
-          <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
-          <EvaluationRows items={calls} onOpen={setSelected} />
-        </section>}
-        {page === "review" && <section className="subpage">
-          <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />
-          <div className="pipeline-note">
-            {calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript and mark it as pass or fail.
+      </header>
+
+      {error && <div className="error-banner">{error}</div>}
+
+      {page === "overview" && (
+        <>
+          <section className="overview-hero">
+            <span className="hero-glyph">Q</span>
+            <h2>How is the call center performing?</h2>
+            <p>
+              Your dialer recordings are collected and evaluated automatically.
+              Review recent results,
+              <br />
+              investigate exceptions, and keep every score auditable.
+            </p>
+
+            <div className="report-search">
+              <span>Ask about evaluations, agents, or campaigns...</span>
+              <button onClick={() => setPage("evaluations")}>
+                View reports
+              </button>
+            </div>
+          </section>
+
+          <section className="metrics overview-metrics">
+            <Metric
+              label="Evaluated calls"
+              value={summary.total.toLocaleString()}
+              detail=""
+            />
+
+            <Metric
+              label="Pass rate"
+              value={`${summary.pass_rate}%`}
+              detail=""
+              tone="positive"
+            />
+
+            <Metric
+              label="Needs review"
+              value={reviewCount.toLocaleString()}
+              detail=""
+              tone="warning"
+            />
+
+            <Metric
+              label="Recordings found"
+              value={(summary.total + summary.hangup_count).toLocaleString()}
+              detail=""
+            />
+          </section>
+
+          <section className="calibration-section">
+            <div className="analytics-heading">
+              <div>
+                <h2>Dialer grading calibrations</h2>
+              </div>
+            </div>
+
+            <div className="calibration-grid">
+              {dashboard.calibrations.map((item) => (
+                <article className="calibration-card" key={item.dialer}>
+                  <div>
+                    <span className="status-dot" />
+                    <strong>{item.dialer}</strong>
+                  </div>
+
+                  <h3>{item.program} calibration</h3>
+                  <p>{item.evaluated.toLocaleString()} real evaluated calls</p>
+                  <small>
+                    {item.passed} pass · {item.partial} partial · {item.failed} fail
+                    · {item.needs_review} review
+                  </small>
+                </article>
+              ))}
+            </div>
+          </section>
+
+          <div className="analytics-heading">
+            <div>
+              <h2>Performance analytics</h2>
+            </div>
+
+       <div className="range-buttons">
+                 <button
+                type="button"
+                onClick={() => setDateRange(7)}
+            >
+            7 days
+        </button>
+
+            <button
+            type="button"
+            onClick={() => setDateRange(30)}
+            >
+            30 days
+        </button>
+
+            <button
+            type="button"
+            onClick={() => setDateRange(90)}
+            >
+            90 days
+        </button>
+            </div>
            </div>
-          <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
-        </section>}
-        {page === "intake" && <IntakePage />}
-        {page === "regrade" && <RegradePage />}
-      </main>
-      {selected && (
-        <Drawer id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
+
+          <section className="charts">
+            <Trend items={dashboard.over_time} />
+            <Bars title="Results by client" items={dashboard.by_client} />
+            <Bars title="Results by campaign" items={dashboard.by_campaign} />
+            <Bars title="Results by dialer" items={dashboard.by_dialer} />
+            <Bars title="Agent performance" items={dashboard.by_agent} />
+            <Bars title="Team performance" items={dashboard.by_team} />
+            <Bars
+              title="Calibration usage"
+              items={dashboard.by_calibration}
+            />
+          </section>
+
+          <Calls items={calls} onOpen={setSelected} />
+        </>
       )}
-    </div>
-  );
+
+      {page === "evaluations" && (
+        <section className="subpage">
+          <PageIntro
+            title="Call evaluations"
+            copy="Every transferred call imported from the dialer, with concise findings and source metadata."
+          />
+          <EvaluationRows items={calls} onOpen={setSelected} />
+        </section>
+      )}
+
+      {page === "review" && (
+        <section className="subpage">
+          <PageIntro
+            title="Human review"
+            copy="Resolve only the calls where evidence or routing needs a person’s judgment."
+          />
+
+          <div className="pipeline-note">
+            {
+              calls.filter(
+                (x) =>
+                  (x.final_result || x.overall_status) === "REVIEW_REQUIRED",
+              ).length
+            }{" "}
+            calls are awaiting review. Open a call to inspect its transcript,
+            approve it, or override its score.
+          </div>
+
+          <EvaluationRows
+            items={calls.filter(
+              (x) =>
+                (x.final_result || x.overall_status) === "REVIEW_REQUIRED",
+            )}
+            onOpen={setSelected}
+          />
+        </section>
+      )}
+
+      {page === "intake" && <IntakePage />}
+      {page === "regrade" && <RegradePage />}
+    </main>
+
+    {selected !== null && (
+      <Drawer
+        id={selected}
+        user={user}
+        close={() => setSelected(null)}
+      />
+    )}
+  </div>
+);
 }
 
 export default App;
