@@ -14,6 +14,14 @@ export type Call = {
   call_timestamp: string;
   overall_status?: string;
   final_result?: string;
+  automated_score?: number | null;
+  automated_result?: string;
+  review_required?: boolean;
+  reviewed?: boolean;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  review_reason?: string;
+  decision_source?: "automatic" | "manual";
   qa_outcome?: string;
   non_gradable_reason?: string;
   vicidial_system?: string;
@@ -22,13 +30,20 @@ export type Call = {
   list_id?: string;
   selected_calibration?: string;
   calibration_selection_method?: string;
+  calibration_key?: string;
+  calibration_selection_reason?: string;
   calibration_routing_error?: string;
   recording_id?: string;
   disposition?: string;
+  raw_disposition?: string;
+  canonical_disposition?: string;
+  disposition_description?: string;
+  disposition_resolution_status?: string;
+  disposition_source_table?: string;
+  disposition_source_call_id?: string;
   transcript_status?: string;
   transcript_length?: number;
   grading_status?: string;
-  review_reason?: string;
   processing_error?: string;
   is_gradable?: boolean;
   non_gradable_reason_code?: string;
@@ -111,6 +126,11 @@ export type Metrics = {
   evaluations: {
     total: number;
     average_score: number | null;
+    successfully_transferred_graded: number;
+    transfer_no_pickup: number;
+    hangup_on_transfer: number;
+    disposition_unresolved: number;
+    excluded_non_xfer: number;
     needs_review: number;
     pass_rate: number | null;
   };
@@ -147,6 +167,11 @@ export type Dashboard = {
     hangup_count: number;
     hangup_rate: number;
     average_score: number | null;
+    successfully_transferred_graded: number;
+    transfer_no_pickup: number;
+    hangup_on_transfer: number;
+    disposition_unresolved: number;
+    excluded_non_xfer: number;
   };
   over_time: MetricPoint[];
   by_client: MetricPoint[];
@@ -155,6 +180,7 @@ export type Dashboard = {
   by_agent: MetricPoint[];
   by_team: MetricPoint[];
   by_calibration: MetricPoint[];
+  by_disposition: MetricPoint[];
   calibrations: Array<{
     dialer: string;
     program: string;
@@ -172,5 +198,8 @@ export type FilterOptions = {
   teams: string[];
   agents: string[];
   results: string[];
+  raw_dispositions: string[];
+  canonical_dispositions: string[];
+  disposition_resolution_statuses: string[];
   agents_by_team: Record<string, string[]>;
 };

@@ -3,6 +3,8 @@
 .agents
 .venv
 venv
+model_cache
+ffmpeg
 backups
 frontend/node_modules
 __pycache__
@@ -12,4 +14,7 @@ tests
 qa_reports.db
 ingested_audio
 .ssh
-.env
+.env*
+*.tar
+*.tar.gz
+*.dump

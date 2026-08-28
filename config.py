@@ -212,6 +212,7 @@ VICIDIAL_FTP_TIMEOUT = max(5, int(os.getenv("VICIDIAL_FTP_TIMEOUT", "60")))
 
 def _ftp_route(color: str, default_host: str, default_root: str, rewrites: dict) -> dict:
     prefix = color.upper()
+    sftp_host = os.getenv(f"{prefix}_SFTP_SERVER", "")
     return {
         "color": color.title(),
         "enabled": os.getenv(f"{prefix}_VICIDIAL_ENABLED", "true").lower()
@@ -236,6 +237,16 @@ def _ftp_route(color: str, default_host: str, default_root: str, rewrites: dict)
         in {"1", "true", "yes", "on"},
         "ftp_tls": os.getenv(f"{prefix}_FTP_TLS", "false").lower()
         in {"1", "true", "yes", "on"},
+        "recording_protocol": os.getenv(
+            f"{prefix}_RECORDING_PROTOCOL", "sftp" if sftp_host else "ftp"
+        ).strip().lower(),
+        "sftp_host": sftp_host,
+        "sftp_port": int(os.getenv(f"{prefix}_SFTP_PORT", "22")),
+        "sftp_username": os.getenv(f"{prefix}_SFTP_USER", ""),
+        "sftp_password": os.getenv(f"{prefix}_SFTP_PASSWORD", ""),
+        "sftp_known_hosts_file": os.getenv(
+            f"{prefix}_SFTP_KNOWN_HOSTS_FILE", SFTP_KNOWN_HOSTS_FILE
+        ),
         "http_rewrites": rewrites,
     }
 
@@ -276,7 +287,12 @@ DIALER_CALIBRATION_MAP = {
 _ROUTE_DEFAULTS = {
     "vicidial_red|campaign:VA": "VA",
     "vicidial_green|campaign:MOR": "MAGNOLIA",
+    "vicidial_green|campaign:10900": "MAGNOLIA",
     "vicidial_blue|campaign:DEBT": "DEBT",
+    "vicidial_blue|list:2026070216": "DEBT",
+    "vicidial_blue|list:2026073017": "DEBT",
+    "vicidial_blue|list:202607306": "DEBT",
+    "vicidial_blue|list:70120266": "DEBT",
 }
 _ROUTE_CONFIG = _json_mapping("CALIBRATION_ROUTES_JSON", _ROUTE_DEFAULTS)
 CALIBRATION_ROUTES = {
@@ -312,9 +328,20 @@ VICIDIAL_TRANSFER_ONLY = os.getenv("VICIDIAL_TRANSFER_ONLY", "true").lower() in 
 }
 VICIDIAL_TRANSFER_STATUSES = tuple(
     value.strip().upper()
-    for value in os.getenv("VICIDIAL_TRANSFER_STATUSES", "XFER,XFRENA").split(",")
+    for value in os.getenv("VICIDIAL_TRANSFER_STATUSES", "XFER").split(",")
     if value.strip()
 )
+VICIDIAL_ELIGIBLE_DISPOSITION = os.getenv(
+    "VICIDIAL_ELIGIBLE_DISPOSITION", "XFER"
+).strip().upper()
+VICIDIAL_TRACKED_DISPOSITIONS = tuple(
+    value.strip().upper()
+    for value in os.getenv("VICIDIAL_TRACKED_DISPOSITIONS", "XFER,XFERNA,HH").split(",")
+    if value.strip()
+)
+ALLOW_LAST_FOUR_PHONE_SEARCH = os.getenv(
+    "ALLOW_LAST_FOUR_PHONE_SEARCH", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
 VICIDIAL_ENABLED_CAMPAIGNS = tuple(
     value.strip().upper()
     for value in os.getenv("VICIDIAL_ENABLED_CAMPAIGNS", "").split(",")
@@ -367,9 +394,15 @@ ENABLE_RETENTION_CLEANUP = os.getenv("ENABLE_RETENTION_CLEANUP", "false").lower(
     "1", "true", "yes", "on"
 }
 API_KEY = os.getenv("QA_API_KEY", "")
+DASHBOARD_AUTH_ENABLED = os.getenv("DASHBOARD_AUTH_ENABLED", "true").strip().lower() in {
+    "1", "true", "yes", "on",
+}
 FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").rstrip("/")
 QA_SESSION_SECRET = os.getenv("QA_SESSION_SECRET", "")
 QA_SESSION_TTL_SECONDS = max(300, int(os.getenv("QA_SESSION_TTL_SECONDS", "28800")))
+QA_REVIEWERS = tuple(
+    value.strip() for value in os.getenv("QA_REVIEWERS", "").split(",") if value.strip()
+)
 MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "1024")))
 ALLOW_MANUAL_UPLOAD = os.getenv("ALLOW_MANUAL_UPLOAD", "false").lower() in {
     "1", "true", "yes", "on"

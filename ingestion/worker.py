@@ -140,6 +140,15 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> d
     metadata.update(resolve_agent_identity(transcript, metadata, identity))
     route = select_calibration(metadata, transcript)
     metadata.update(route)
+    if not route.get("selected_calibration"):
+        return {
+            **route, "program": None, "score": None,
+            "overall_status": "REVIEW_REQUIRED", "grading_status": "REVIEW_REQUIRED",
+            "review_required": True,
+            "review_reason": route.get("calibration_selection_reason"),
+            "is_gradable": False, "criteria": [],
+            "summary": "Calibration routing could not be resolved from authoritative call metadata.",
+        }
     return grade_program_call(
         transcript, metadata, forced_program=route.get("selected_calibration")
     )

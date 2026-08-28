@@ -7,16 +7,32 @@
 api_key.txt
 deepgram_key.txt
 .env
+.env*
+*.env
+*.pem
+*.key
+.postgres-password
 .ssh/
 
 # Database
 *.db
 *.db-shm
 *.db-wal
+*qa_reports.db*
+*.sqlite
+*.sqlite3
+*.dump
 
 # Transcript output folder contents
 output/
 ingested_audio/
+recordings/
+transcripts/
+backups/
+logs/
+model_cache/
+pyannote-audio/
+ffmpeg/
 
 # Python
 __pycache__/
@@ -31,8 +47,14 @@ frontend/dist/
 frontend/*.tsbuildinfo
 .testvenv/
 *.log
+*.lock
+*.backup
+node_modules/
+dist/
+build/
 artifacts/ytel_discovery/
 
 # OS
 .DS_Store
 Thumbs.db
+*-185.png

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from config import CALIBRATION_ROUTES, DIALER_CALIBRATION_MAP
+from config import CALIBRATION_ROUTES
 from program_classifier import classify_program
 
 
@@ -40,20 +40,11 @@ def select_calibration(metadata: dict, transcript: str = "") -> dict:
         if selected is not None:
             selected = _text(selected).upper()
             if selected not in VALID_CALIBRATIONS:
-                return _result(dialer, campaign, list_id, None, "routing_error",
+                return _result(dialer, campaign, list_id, None, "UNMAPPED",
                                f"Invalid calibration {selected!r} in exact {kind} route")
             return _result(dialer, campaign, list_id, selected,
-                           f"source_dialer_plus_{kind}",
-                           f"Exact route matched {dialer} + {kind}_id={identifier}")
-
-    selected = DIALER_CALIBRATION_MAP.get(dialer)
-    if selected is not None:
-        selected = _text(selected).upper()
-        if selected not in VALID_CALIBRATIONS:
-            return _result(dialer, campaign, list_id, None, "routing_error",
-                           f"Invalid calibration {selected!r} in source dialer map")
-        return _result(dialer, campaign, list_id, selected, "source_dialer",
-                       f"Source dialer map matched {dialer}")
+                           "DIALER_CAMPAIGN" if kind == "campaign" else "DIALER_LIST",
+                           f"Selected {selected} because source {dialer} and {kind}_id {identifier} matched an explicit routing rule.")
 
     # Preserve genuine database/filename metadata as the required fallback.
     # Dialer ingestion no longer injects these values, so they now represent
@@ -62,16 +53,17 @@ def select_calibration(metadata: dict, transcript: str = "") -> dict:
     classification = classify_program(transcript, fallback_metadata)
     selected = _text(classification.get("primary_program")).upper()
     if selected in VALID_CALIBRATIONS and classification.get("classification_status") != "manual_review":
-        method = _text(classification.get("classification_method")) or "metadata_filename_fallback"
+        classifier_method = _text(classification.get("classification_method")).casefold()
+        method = "CLIENT_MAPPING" if "client" in classifier_method else "FILENAME_HINT"
         return _result(dialer, campaign, list_id, selected,
-                       f"metadata_filename_fallback:{method}",
+                       method,
                        "No configured dialer route matched; existing metadata/filename detection selected the calibration")
 
     reason = (
         f"No valid calibration route for source_dialer={dialer or 'missing'}, "
         f"campaign_id={campaign or 'missing'}, list_id={list_id or 'missing'}"
     )
-    return _result(dialer, campaign, list_id, None, "unmapped_review_required", reason)
+    return _result(dialer, campaign, list_id, None, "UNMAPPED", reason)
 
 
 def _result(dialer, campaign, list_id, selected, method, reason):
@@ -85,6 +77,7 @@ def _result(dialer, campaign, list_id, selected, method, reason):
         "campaign_id": campaign or None,
         "list_id": list_id or None,
         "selected_calibration": selected,
+        "calibration_key": selected,
         "calibration_selection_method": method,
         "calibration_routing_error": None if selected else reason,
         "calibration_selection_reason": reason,

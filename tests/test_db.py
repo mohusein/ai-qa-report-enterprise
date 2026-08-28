@@ -23,18 +23,19 @@ def test_routing_audit_fields_are_persisted(tmp_path, monkeypatch):
     db.save_evaluation(conn, "route-call", {"call_group_id": "group-1"}, "transcript", {
         "program": "DEBT", "selected_calibration": "DEBT",
         "source_dialer": "vicidial_blue", "campaign_id": "DEBT", "list_id": "42",
-        "calibration_selection_method": "source_dialer_plus_campaign",
+        "calibration_selection_method": "DIALER_CAMPAIGN",
+        "calibration_selection_reason": "Exact verified route",
         "calibration_routing_error": None, "overall_status": "PASS", "score": 100,
     })
     row = conn.execute(
         "SELECT source_dialer,campaign_id,list_id,selected_calibration,"
-        "calibration_selection_method,calibration_routing_error "
+        "calibration_selection_method,calibration_selection_reason,calibration_routing_error "
         "FROM CallEvaluations WHERE call_uuid='route-call'"
     ).fetchone()
     conn.close()
     assert tuple(row) == (
         "vicidial_blue", "DEBT", "42", "DEBT",
-        "source_dialer_plus_campaign", None,
+        "DIALER_CAMPAIGN", "Exact verified route", None,
     )
 import pandas as pd
 
@@ -87,27 +88,65 @@ def test_migration_allows_multiple_recordings_for_one_source_call(tmp_path, monk
     assert conn.execute("SELECT COUNT(*) FROM IngestedRecordings").fetchone()[0] == 2
     conn.close()
 
-def test_review_override_creates_audit_record(tmp_path, monkeypatch):
+
+def test_disposition_backfill_is_idempotent_and_preserves_raw_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "dispositions.db")
+    db.init_db()
+    conn = db.get_connection()
+    now = db.utc_now()
+    conn.execute(
+        """INSERT INTO IngestedRecordings
+           (source,remote_path,filename,remote_size,remote_modified_at,metadata_json,
+            discovered_at,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
+        ("vicidial_green", "test://1", "one.mp3", 1, 1,
+         '{"raw_disposition":"NDNC","disposition_source_table":"vicidial_log",'
+         '"disposition_source_call_id":"verified","original_description":"Do not call"}', now, now),
+    )
+    conn.commit()
+    first = db._backfill_dispositions(conn)
+    second = db._backfill_dispositions(conn)
+    row = conn.execute(
+        "SELECT raw_disposition,canonical_disposition,metadata_json FROM IngestedRecordings"
+    ).fetchone()
+    conn.close()
+    assert first == {"inspected": 1, "changed": 1, "skipped_unverified": 0}
+    assert second == {"inspected": 0, "changed": 0, "skipped_unverified": 0}
+    assert row["raw_disposition"] == "NDNC"
+    assert row["canonical_disposition"] == "DNC"
+    assert '"original_description":"Do not call"' in row["metadata_json"]
+def test_manual_review_preserves_automated_score(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     db.init_db()
     conn = db.get_connection()
     db.save_evaluation(
-        conn, "call-1", {"agent_name": "A"}, "Transcript",
+        conn, "call-1", {"agent_name": "A", "call_group_id": "group-1"}, "Transcript",
         {"score": 80, "loan_type": "VA", "rubric_version": "test", "model_name": "test"},
     )
+    now = db.utc_now()
+    conn.execute(
+        """INSERT INTO IngestedRecordings(source,remote_path,filename,call_group_id,remote_size,
+           remote_modified_at,raw_disposition,metadata_json,discovered_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        ("test", "remote-1", "call-1.wav", "group-1", 1, 1, "XFER", "{}", now, now),
+    )
+    conn.execute(
+        """UPDATE CallEvaluations SET overall_status='REVIEW_REQUIRED',final_result='REVIEW_REQUIRED',
+           review_status='needs_review',review_required=1 WHERE call_uuid='call-1'"""
+    )
+    conn.commit()
     evaluation_id = conn.execute(
         "SELECT evaluation_id FROM CallEvaluations WHERE call_uuid='call-1'"
     ).fetchone()[0]
 
-    db.submit_review(conn, evaluation_id, "Supervisor", "overridden", "Human correction", 72)
+    db.submit_review(conn, evaluation_id, "Supervisor", "FAIL", "Human correction")
 
     row = conn.execute(
-        "SELECT qa_score, review_status FROM CallEvaluations WHERE evaluation_id=?",
+        "SELECT qa_score, automated_score, final_result, review_status FROM CallEvaluations WHERE evaluation_id=?",
         (evaluation_id,),
     ).fetchone()
     audit_count = conn.execute("SELECT COUNT(*) FROM EvaluationReviews").fetchone()[0]
     conn.close()
-    assert tuple(row) == (72, "overridden")
+    assert tuple(row) == (80, 80, "FAIL", "reviewed")
     assert audit_count == 1
 def test_database_persists_shared_final_result_rule(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "final-result.db")
@@ -150,9 +189,9 @@ def test_backfill_corrects_and_audits_historical_inconsistent_record(tmp_path, m
         "SELECT COUNT(*) FROM FinalResultBackfillAudit WHERE migration_version='numeric-score-v2'"
     ).fetchone()[0]
     conn.close()
-    assert tuple(row) == ("PASS", "PASS", "pending", None)
-    assert audits == 1
-    assert first_report == {"inspected": 1, "changed": 1}
+    assert tuple(row) == ("REVIEW_REQUIRED", "REVIEW_REQUIRED", "needs_review", "stale")
+    assert audits == 0
+    assert first_report == {"inspected": 1, "changed": 0}
     assert second_report == {"inspected": 1, "changed": 0}
 def test_approved_magnolia_auto_fail_is_persisted(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "magnolia.db")

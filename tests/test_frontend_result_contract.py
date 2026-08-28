@@ -24,3 +24,19 @@ def test_frontend_layout_keeps_content_clear_of_sidebar_and_formats_transcript_r
     assert "grid-template-columns: 315px minmax(0, 1fr)" in styles
     assert ".timestamped-transcript" in styles
     assert ".transcript-row" in styles
+
+
+def test_recording_details_renders_persisted_routing_contract():
+    source = (Path(__file__).parents[1] / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+    for field in (
+        "raw_disposition", "canonical_disposition", "disposition_resolution_status",
+        "calibration_selection_method", "calibration_selection_reason",
+    ):
+        assert f"item.{field}" in source
+
+
+def test_anonymous_api_identity_opens_dashboard_without_login_redirect():
+    source = (Path(__file__).parents[1] / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert 'setUser(x.username)' in source
+    assert 'if (!user) return <Login' in source
+    assert 'if (!user) return;' in source

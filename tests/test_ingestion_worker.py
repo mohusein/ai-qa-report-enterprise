@@ -52,4 +52,20 @@ def test_green_worker_forces_magnolia_before_transcript_classification(monkeypat
     })
     assert result["program"] == "MAGNOLIA"
     assert captured["forced_program"] == "MAGNOLIA"
-    assert captured["calibration_selection_method"] == "source_dialer_plus_campaign"
+    assert captured["calibration_selection_method"] == "DIALER_CAMPAIGN"
+
+
+def test_unmapped_route_never_reaches_grader(monkeypatch):
+    class Engine:
+        def extract_agent_name(self, *_): return {}
+    monkeypatch.setattr("ingestion.worker.select_calibration", lambda *_: {
+        "selected_calibration": None,
+        "calibration_key": None,
+        "calibration_selection_method": "UNMAPPED",
+        "calibration_selection_reason": "No verified route",
+        "calibration_routing_error": "No verified route",
+    })
+    monkeypatch.setattr("ingestion.worker.grade_program_call", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("grader called")))
+    result = evaluate_routed_call(Engine(), "transcript", {"source_dialer": "unknown"})
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["calibration_selection_method"] == "UNMAPPED"

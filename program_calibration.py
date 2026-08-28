@@ -28,6 +28,15 @@ MAGNOLIA_PROHIBITED = re.compile(
     re.I,
 )
 MAGNOLIA_CALLBACK = re.compile(r"\b833\D*800\D*1440\b|\beight three three\s*,?\s*eight hundred\s*,?\s*fourteen forty\b", re.I)
+DEBT_MONEY = re.compile(
+    r"(?:\$\s*(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)|"
+    r"\b(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?:k|thousand)\b)", re.I,
+)
+DEBT_CONTEXT = re.compile(r"\b(?:debt|credit.?card|unsecured|loan|owe|balance|amount)\b", re.I)
+DEBT_OTHER_DATA = re.compile(
+    r"\b(?:enrollment|enrolled|provider|company|payment|income|state|email|"
+    r"disqualif|invent(?:ed)?|fabricat(?:ed|ion))\b", re.I,
+)
 
 
 def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
@@ -148,6 +157,67 @@ def _apply_magnolia_overrides(supplied: dict, transcript: str, metadata: dict) -
         supplied["MAG-COMPLIANCE-LANGUAGE"].update(status="fail", evidence=prohibited.group(0), rationale="Documented prohibited Magnolia claim was spoken.")
 
 
+def _money_value(text: str) -> float | None:
+    cleaned = re.sub(r"[^0-9.]", "", text)
+    if not cleaned:
+        return None
+    value = float(cleaned)
+    if re.search(r"\b(?:k|thousand)\b", text, re.I):
+        value *= 1000
+    return value
+
+
+def _debt_amount_mentions(transcript: str) -> list[tuple[re.Match, float]]:
+    matches = []
+    for match in DEBT_MONEY.finditer(transcript or ""):
+        value = _money_value(match.group(0))
+        if value is not None:
+            matches.append((match, value))
+    contextual = [
+        item for item in matches
+        if DEBT_CONTEXT.search((transcript or "")[max(0, item[0].start() - 100):item[0].end() + 100])
+    ]
+    return contextual or matches
+
+
+def _apply_debt_overrides(supplied: dict, transcript: str) -> list[tuple[re.Match, float]]:
+    """Apply only the documented Debt range and optional-timeline rules."""
+    timeline = supplied.get("DEBT_SAVINGS_TIMELINE")
+    if timeline is not None:
+        timeline.update(
+            status="not_applicable", evidence=[],
+            rationale="The 24-to-48-month wording is optional and carries no deduction.",
+        )
+    mentions = _debt_amount_mentions(transcript)
+    amounts_are_accepted = bool(mentions) and all(10000 <= value <= 20000 for _, value in mentions)
+    accuracy = supplied.get("DEBT_DATA_ACCURACY")
+    if accuracy is not None and amounts_are_accepted:
+        issue = " ".join(str(accuracy.get(key) or "") for key in ("rationale", "reason"))
+        status = str(accuracy.get("status") or "").strip().lower().replace(" ", "_")
+        amount_issue = bool(re.search(r"\b(?:debt|amount|range|var(?:y|ied|ies)|fluctuat|approx|around|closer)\b", issue, re.I))
+        if status in {"fail", "partial", "review_required"} and amount_issue and not DEBT_OTHER_DATA.search(issue):
+            accuracy.update(
+                status="pass",
+                evidence=[{"excerpt": match.group(0)} for match, _ in mentions],
+                rationale="All discussed debt estimates are within the accepted $10,000–$20,000 range.",
+            )
+    return mentions
+
+
+def _has_unresolved_uncertainty(transcript: str, program: str, debt_mentions) -> bool:
+    matches = list(UNCERTAIN.finditer(transcript or ""))
+    if not matches:
+        return False
+    if program != "DEBT":
+        return not CLARIFIED.search(transcript or "")
+    accepted = [(match.start(), match.end()) for match, value in debt_mentions if 10000 <= value <= 20000]
+    unresolved = [
+        item for item in matches
+        if not any(abs(item.start() - start) <= 80 or abs(item.end() - end) <= 80 for start, end in accepted)
+    ]
+    return bool(unresolved and not CLARIFIED.search(transcript or ""))
+
+
 def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
     metadata = dict(metadata or {})
     deterministic_transfer = completed_transfer_evidence(transcript)
@@ -213,6 +283,9 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     if raw is None:
         raise ValueError("Grading response did not contain usable criteria")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
+    debt_mentions = []
+    if program == "DEBT":
+        debt_mentions = _apply_debt_overrides(supplied, transcript)
     if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v3":
         _apply_magnolia_overrides(supplied, transcript, metadata)
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
@@ -262,7 +335,7 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         overall = "PARTIAL_PASS"
     else:
         overall = "PASS"
-    uncertain_unresolved = bool(UNCERTAIN.search(transcript or "") and not CLARIFIED.search(transcript or ""))
+    uncertain_unresolved = _has_unresolved_uncertainty(transcript, program, debt_mentions)
     if uncertain_unresolved:
         reviews.append({"criterion_id": "GLOBAL_UNCERTAIN_ANSWER", "description": "Unresolved uncertain answer",
                         "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
