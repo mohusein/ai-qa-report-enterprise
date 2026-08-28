@@ -44,7 +44,14 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
                 "list_id": "202608071",
                 "selected_calibration": "MAGNOLIA",
                 "calibration_program": "MAGNOLIA",
-                "calibration_selection_method": "source_dialer_plus_campaign",
+                "calibration_selection_method": "DIALER_CAMPAIGN",
+                "calibration_selection_reason": "Exact verified route",
+                "raw_disposition": "XFER",
+                "canonical_disposition": "TRANSFERRED",
+                "disposition_description": "Successful Transfer",
+                "disposition_resolution_status": "RESOLVED",
+                "disposition_source_table": "vicidial_closer_log",
+                "disposition_source_call_id": "redacted",
                 "calibration_routing_error": None,
                 "recording_id": "rec-104",
                 "disposition": "XFER",
@@ -75,7 +82,11 @@ def test_evaluation_exposes_calibration_routing_audit(monkeypatch):
     result = api.evaluation(104)
     assert result["source_dialer"] == "vicidial_green"
     assert result["selected_calibration"] == "MAGNOLIA"
-    assert result["calibration_selection_method"] == "source_dialer_plus_campaign"
+    assert result["calibration_selection_method"] == "DIALER_CAMPAIGN"
+    assert result["calibration_selection_reason"] == "Exact verified route"
+    assert result["raw_disposition"] == "XFER"
+    assert result["canonical_disposition"] == "TRANSFERRED"
+    assert result["disposition_resolution_status"] == "RESOLVED"
     assert result["recording_id"] == "rec-104"
     assert result["transcript_status"] == "completed"
     assert result["grading_status"] == "PASS"

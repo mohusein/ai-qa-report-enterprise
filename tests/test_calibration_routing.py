@@ -1,20 +1,20 @@
 import calibration_routing as routing
 
 
-def test_each_active_dialer_selects_its_calibration():
+def test_each_active_dialer_requires_verified_campaign():
     expected = {
         "vicidial_red": "VA",
         "vicidial_green": "MAGNOLIA",
         "vicidial_blue": "DEBT",
     }
+    campaigns = {"vicidial_red": "VA", "vicidial_green": "MOR", "vicidial_blue": "DEBT"}
     for dialer, calibration in expected.items():
-        result = routing.select_calibration({"source_dialer": dialer})
+        result = routing.select_calibration({"source_dialer": dialer, "campaign_id": campaigns[dialer]})
         assert result["selected_calibration"] == calibration
-        assert result["calibration_selection_method"] == "source_dialer"
+        assert result["calibration_selection_method"] == "DIALER_CAMPAIGN"
 
 
 def test_exact_dialer_campaign_route_has_highest_priority(monkeypatch):
-    monkeypatch.setattr(routing, "DIALER_CALIBRATION_MAP", {"shared": "VA"})
     monkeypatch.setattr(
         routing, "CALIBRATION_ROUTES", {("shared", "campaign:debt-campaign"): "DEBT"}
     )
@@ -22,19 +22,17 @@ def test_exact_dialer_campaign_route_has_highest_priority(monkeypatch):
         "source_dialer": "shared", "campaign_id": "DEBT-CAMPAIGN",
     })
     assert result["selected_calibration"] == "DEBT"
-    assert result["calibration_selection_method"] == "source_dialer_plus_campaign"
+    assert result["calibration_selection_method"] == "DIALER_CAMPAIGN"
 
 
 def test_exact_dialer_list_route_is_supported(monkeypatch):
-    monkeypatch.setattr(routing, "DIALER_CALIBRATION_MAP", {"shared": "VA"})
     monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {("shared", "list:42"): "MAGNOLIA"})
     result = routing.select_calibration({"source_dialer": "shared", "list_id": "42"})
     assert result["selected_calibration"] == "MAGNOLIA"
-    assert result["calibration_selection_method"] == "source_dialer_plus_list"
+    assert result["calibration_selection_method"] == "DIALER_LIST"
 
 
 def test_filename_metadata_detection_is_fallback(monkeypatch):
-    monkeypatch.setattr(routing, "DIALER_CALIBRATION_MAP", {})
     monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {})
     result = routing.select_calibration({
         "source_dialer": "unmapped",
@@ -42,24 +40,22 @@ def test_filename_metadata_detection_is_fallback(monkeypatch):
         "loan_hint_reliable": True,
     })
     assert result["selected_calibration"] == "VA"
-    assert result["calibration_selection_method"].startswith("metadata_filename_fallback:")
+    assert result["calibration_selection_method"] == "FILENAME_HINT"
 
 
 def test_unmapped_dialer_requires_review(monkeypatch):
-    monkeypatch.setattr(routing, "DIALER_CALIBRATION_MAP", {})
     monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {})
     result = routing.select_calibration({"source_dialer": "unmapped"}, "ambiguous call")
     assert result["selected_calibration"] is None
-    assert result["calibration_selection_method"] == "unmapped_review_required"
+    assert result["calibration_selection_method"] == "UNMAPPED"
     assert result["calibration_routing_error"]
 
 
 def test_invalid_route_never_silently_uses_wrong_calibration(monkeypatch):
-    monkeypatch.setattr(routing, "DIALER_CALIBRATION_MAP", {"broken": "NOT_A_PROFILE"})
-    monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {})
+    monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {("broken", "campaign:va"): "NOT_A_PROFILE"})
     result = routing.select_calibration({"source_dialer": "broken", "campaign_id": "VA"})
     assert result["selected_calibration"] is None
-    assert result["calibration_selection_method"] == "routing_error"
+    assert result["calibration_selection_method"] == "UNMAPPED"
 
 
 def test_no_legacy_vendor_references_in_active_application_code():

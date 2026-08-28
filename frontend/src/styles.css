@@ -30,6 +30,8 @@ body { background: #fff; color: #151515; }
 .app-shell .sidebar-heading button { border: 0; background: none; color: #626262; }
 .app-shell .sidebar > label { display: grid; gap: 6px; margin: 0 0 13px; padding: 0; color: #686868; font-size: 12px; }
 .app-shell .sidebar select, .app-shell .sidebar input { width: 100%; height: 45px; border: 1px solid #d6d6d6; border-radius: 10px; background: #fff; padding: 0 13px; color: #222; }
+.search-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.app-shell .sidebar .search-control button { height: 40px; padding: 0 10px; border: 1px solid #d6d6d6; border-radius: 9px; background: #fff; cursor: pointer; }
 .filter-caption { margin: 2px 9px; color: #777; }
 .app-shell .sidebar-foot { margin-top: auto; padding: 20px 8px 0; border-top: 1px solid #e2e2e2; color: #151515; display: flex; }
 .sidebar-avatar { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: #e3f4ee; color: #198f72; font-weight: 700; }
@@ -45,6 +47,19 @@ body { background: #fff; color: #151515; }
 .hero-glyph { width: 53px; height: 53px; margin: 0 auto 26px; display: grid; place-items: center; border-radius: 15px; background: #38a781; color: #fff; font: 700 23px "Space Grotesk"; }
 .overview-hero h2 { margin: 0 0 18px; color: #111827; font: 700 39px "Space Grotesk"; letter-spacing: -1.4px; }
 .overview-hero > p { margin: 0; color: #667085; font-size: 18px; line-height: 1.75; }
+.overview-recording-search { width: min(760px, 100%); margin: 34px auto 0; text-align: left; }
+.overview-recording-search > label { display: block; margin-bottom: 9px; color: #344054; font-weight: 700; }
+.overview-recording-search > div { display: flex; gap: 9px; }
+.overview-recording-search input { flex: 1; min-width: 0; height: 48px; padding: 0 15px; border: 1px solid #d0d5dd; border-radius: 10px; font-size: 15px; }
+.overview-recording-search button { white-space: nowrap; }
+.overview-recording-search .primary { width: auto; min-width: 120px; }
+.overview-recording-search > small { display: block; margin-top: 8px; color: #667085; }
+.review-controls-panel > label { display: block; margin: 14px 0 7px; font-weight: 700; color: #344054; }
+.review-controls-panel .review-notes { width: 100%; min-height: 92px; padding: 12px; border: 1px solid #d0d5dd; border-radius: 9px; resize: vertical; }
+.review-actions .manual-pass, .review-actions .manual-fail { border: 0; border-radius: 9px; padding: 11px 16px; color: #fff; font-weight: 700; cursor: pointer; }
+.review-actions .manual-pass { background: #17865f; }
+.review-actions .manual-fail { background: #c43245; }
+.review-actions button:disabled { cursor: not-allowed; opacity: .55; }
 .report-search { width: min(875px, 80%); height: 76px; margin: 51px auto 0; padding: 0 18px 0 22px; display: flex; align-items: center; justify-content: space-between; border: 1px solid #dedede; border-radius: 19px; box-shadow: 0 5px 14px #0000000a; color: #767676; text-align: left; }
 .report-search button { border: 0; border-radius: 12px; padding: 11px 15px; background: #ededed; color: #444; }
 .overview-metrics { width: min(1090px, calc(100% - 80px)); margin: 0 auto 46px; grid-template-columns: repeat(4, 1fr); gap: 0; border: 1px solid #dedede; border-radius: 18px; overflow: hidden; }

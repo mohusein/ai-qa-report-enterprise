@@ -12,22 +12,33 @@ from ingestion.call_grouping import combined_group_transcript
 from ingestion.worker import evaluate_routed_call
 
 GRADING_VERSION = "timestamp-evidence-v1"
+DEBT_RANGE_GRADING_VERSION = "debt-range-timeline-v3"
 
 
 def _dict(row) -> dict:
     return row.as_dict() if hasattr(row, "as_dict") else dict(row)
 
 
-def create_regrade_job(batch_size: int = 10, sample: bool = False) -> dict:
+def create_regrade_job(
+    batch_size: int = 10,
+    sample: bool = False,
+    program: str | None = None,
+    grading_version: str | None = None,
+) -> dict:
     conn = get_connection()
     now = utc_now()
+    requested_program = str(program or "").strip().upper()
+    version = str(
+        grading_version
+        or (DEBT_RANGE_GRADING_VERSION if requested_program == "DEBT" else GRADING_VERSION)
+    ).strip()
     try:
         total = conn.execute("SELECT COUNT(*) FROM CallEvaluations").fetchone()[0]
         cursor = conn.execute(
             """INSERT INTO RegradeJobs(grading_version,status,batch_size,total_recordings,
                eligible_recordings,created_at,started_at,updated_at)
                VALUES(?,?,?,?,?,?,?,?) RETURNING job_id""",
-            (GRADING_VERSION, "running", max(1, min(int(batch_size), 100)), total, 0, now, now, now),
+            (version, "running", max(1, min(int(batch_size), 100)), total, 0, now, now, now),
         )
         job_id = cursor.fetchone()[0]
         # XFER only; exclude explicitly identified IDR program data. A prior job/version
@@ -37,12 +48,13 @@ def create_regrade_job(batch_size: int = 10, sample: bool = False) -> dict:
                       COALESCE(e.calibration_program,e.detected_loan_type,'UNKNOWN') AS calibration,
                       COALESCE(e.overall_status,'UNKNOWN') AS result, r.filename
                FROM CallEvaluations e JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
-               WHERE UPPER(COALESCE(r.metadata_json,'')) LIKE '%%XFER%%'
+               WHERE UPPER(COALESCE(r.raw_disposition,'')) = 'XFER'
                  AND UPPER(COALESCE(e.calibration_program,e.detected_loan_type,'')) <> 'IDR'
                  AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%%\"SOURCE_PROGRAM\": \"IDR\"%%'
+                 AND (?='' OR UPPER(COALESCE(e.calibration_program,e.detected_loan_type,''))=?)
                  AND COALESCE(e.grading_version,'') <> ?
                ORDER BY e.evaluation_id"""
-            , (GRADING_VERSION,)
+            , (requested_program, requested_program, version)
         ).fetchall()
         if sample:
             selected, seen = [], set()
@@ -63,7 +75,7 @@ def create_regrade_job(batch_size: int = 10, sample: bool = False) -> dict:
                 """INSERT INTO RegradeItems(job_id,evaluation_id,status,previous_grading_version,
                    new_grading_version,updated_at) VALUES(?,?,?,?,?,?)
                    ON CONFLICT(job_id,evaluation_id) DO NOTHING""",
-                (job_id, row["evaluation_id"], "queued", row["grading_version"], GRADING_VERSION, now),
+                (job_id, row["evaluation_id"], "queued", row["grading_version"], version, now),
             )
         conn.execute("UPDATE RegradeJobs SET eligible_recordings=?,updated_at=? WHERE job_id=?", (len(rows), now, job_id))
         conn.commit()
@@ -142,13 +154,13 @@ def process_regrade_batch(limit: int = 1) -> dict:
                     (row["evaluation_id"], row["call_uuid"], row["grading_version"], json.dumps(snapshot, default=str), utc_now(), job["job_id"]),
                 )
                 analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
-                analysis["grading_version"] = GRADING_VERSION
+                analysis["grading_version"] = job["grading_version"]
                 save_evaluation(conn, row["call_uuid"], metadata, transcript, analysis)
                 final = analysis.get("overall_status")
                 item_status = "review_required" if final == "REVIEW_REQUIRED" else "completed"
                 conn.execute(
                     """UPDATE CallEvaluations SET grading_version=?,regraded_at=?,regrade_status=?,regrade_error=NULL
-                       WHERE evaluation_id=?""", (GRADING_VERSION, utc_now(), item_status, row["evaluation_id"]),
+                       WHERE evaluation_id=?""", (job["grading_version"], utc_now(), item_status, row["evaluation_id"]),
                 )
                 conn.execute(
                     """UPDATE RegradeItems SET status=?,calibration_used=?,calibration_version=?,

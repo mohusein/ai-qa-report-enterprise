@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from ftplib import FTP, FTP_TLS
@@ -34,6 +35,9 @@ from config import (
 )
 from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
 from ingestion.boberdoo_client import resolve_boberdoo_client
+from dispositions import normalize_disposition
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,13 @@ class VicidialRecording:
     campaign_name: str | None = None
     agent_name: str | None = None
     client_metadata: dict | None = None
+    raw_disposition: str | None = None
+    canonical_disposition: str | None = None
+    disposition_description: str | None = None
+    disposition_resolution_status: str | None = None
+    disposition_source_table: str | None = None
+    disposition_source_call_id: str | None = None
+    qa_disposition_eligible: bool = False
 
 
 def source_route(source: str) -> dict | None:
@@ -317,24 +328,36 @@ class VicidialRecordingConnector:
         Boberdoo is deliberately not part of this selection rule. Identity is
         source system + lead_id + uniqueid, preventing cross-call IN-list matches.
         """
-        statuses = tuple(config.VICIDIAL_TRANSFER_STATUSES)
+        statuses = tuple(config.VICIDIAL_TRACKED_DISPOSITIONS)
         if not statuses:
             return []
         placeholders = ",".join(["%s"] * len(statuses))
         tables = (
-            ("vicidial_agent_log", "event_time", None),
-            ("vicidial_log", "call_date", None),
             ("vicidial_closer_log", "call_date", "closecallid"),
+            ("vicidial_log", "call_date", None),
+            ("vicidial_agent_log", "event_time", None),
         )
+        with source_conn.cursor() as cursor:
+            cursor.execute("SHOW COLUMNS FROM vicidial_list", ())
+            lead_columns = {str(row.get("Field") or "").casefold() for row in cursor.fetchall()}
+        bbd_select = "leads.bbd_id" if "bbd_id" in lead_columns else "NULL"
+        matched_select = "leads.matched_pid" if "matched_pid" in lead_columns else "NULL"
         transfers: dict[tuple[str, str], dict] = {}
         for table, date_column, close_column in tables:
             close_select = f", {close_column} AS closecallid" if close_column else ", NULL AS closecallid"
-            sql = f"""SELECT lead_id, uniqueid, user, user_group, campaign_id, status,
-                       {date_column} AS call_date{close_select}
-                       FROM {table}
-                       WHERE {date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
-                         AND UPPER(TRIM(status)) IN ({placeholders})
-                       ORDER BY {date_column} DESC"""
+            sql = f"""SELECT calls.lead_id, calls.uniqueid, calls.user, calls.user_group,
+                       calls.campaign_id, calls.status, users.full_name AS agent_name,
+                       leads.first_name AS lead_first_name, leads.last_name AS lead_last_name,
+                       leads.source_id, leads.vendor_lead_code, leads.list_id,
+                       leads.phone_number AS lead_phone,
+                       {bbd_select} AS bbd_id, {matched_select} AS matched_pid,
+                       calls.{date_column} AS call_date{close_select}
+                       FROM {table} AS calls
+                       LEFT JOIN vicidial_users AS users ON users.user=calls.user
+                       LEFT JOIN vicidial_list AS leads ON leads.lead_id=calls.lead_id
+                       WHERE calls.{date_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
+                         AND UPPER(TRIM(calls.status)) IN ({placeholders})
+                       ORDER BY calls.{date_column} DESC"""
             with source_conn.cursor() as cursor:
                 cursor.execute(sql, (max(1, config.VICIDIAL_LOOKBACK_DAYS), *statuses))
                 rows = cursor.fetchall()
@@ -355,6 +378,27 @@ class VicidialRecordingConnector:
                 recording = self._find_recording(source_conn, str(call["closecallid"]))
             if recording is None:
                 continue
+            recording_call_id = str(recording.get("vicidial_id") or uniqueid)
+            resolution = self._resolve_final_disposition(
+                source_conn, lead_id=lead_id, source_call_id=recording_call_id
+            )
+            normalized = normalize_disposition(resolution.get("status"), self.source_name)
+            eligible = (
+                normalized.resolution_status == "RESOLVED"
+                and normalized.raw_code == config.VICIDIAL_ELIGIBLE_DISPOSITION
+                and normalized.qa_eligible
+            )
+            logger.info(json.dumps({
+                "event": "vicidial_disposition_resolution",
+                "source": self.source_name,
+                "source_call_id": recording_call_id,
+                "raw_disposition": normalized.raw_code,
+                "canonical_disposition": normalized.canonical_code,
+                "resolution_status": normalized.resolution_status,
+                "source_table": resolution.get("source_table"),
+                "qa_eligible": eligible,
+                "reason": "authoritative_xfer" if eligible else "not_authoritative_xfer",
+            }))
             enrichment = self._enrich_call(source_conn, lead_id, call)
             client_metadata = resolve_boberdoo_client(
                 source_conn, call_id=uniqueid, lead_id=lead_id,
@@ -370,8 +414,9 @@ class VicidialRecordingConnector:
                 length_in_sec=int(recording.get("length_in_sec") or 0),
                 lead_id=lead_id,
                 agent_username=call.get("user") or recording.get("user"),
-                vicidial_id=uniqueid,
-                uniqueid=uniqueid,
+                caller_phone=str(call.get("lead_phone") or "").strip() or None,
+                vicidial_id=recording_call_id,
+                uniqueid=recording_call_id,
                 source_program=call.get("campaign_id"),
                 call_status=call.get("status"),
                 campaign_id=call.get("campaign_id"),
@@ -384,6 +429,13 @@ class VicidialRecordingConnector:
                 campaign_name=enrichment.get("campaign_name"),
                 agent_name=enrichment.get("agent_name"),
                 client_metadata=client_metadata,
+                raw_disposition=normalized.raw_code,
+                canonical_disposition=normalized.canonical_code,
+                disposition_description=normalized.description,
+                disposition_resolution_status=normalized.resolution_status,
+                disposition_source_table=resolution.get("source_table"),
+                disposition_source_call_id=recording_call_id,
+                qa_disposition_eligible=eligible,
             ))
         return recordings[: self.max_downloads * 5]
 
@@ -392,6 +444,7 @@ class VicidialRecordingConnector:
         with source_conn.cursor() as cursor:
             cursor.execute(
                 """SELECT recording_id, filename, location, user, start_time,
+                          vicidial_id, lead_id,
                           end_time, length_in_sec
                    FROM recording_log
                    WHERE vicidial_id=%s
@@ -399,6 +452,36 @@ class VicidialRecordingConnector:
                 (vicidial_id,),
             )
             return cursor.fetchone()
+
+    @staticmethod
+    def _resolve_final_disposition(source_conn, *, lead_id: str, source_call_id: str) -> dict:
+        """Resolve the final call-level status using verified identifiers.
+
+        Closer records are authoritative when present; outbound call logs are
+        next, and agent logs are a last-resort call-level fallback. Phone number
+        is deliberately never used.
+        """
+        lookups = (
+            ("vicidial_closer_log", "call_date", "closecallid"),
+            ("vicidial_log", "call_date", "uniqueid"),
+            ("vicidial_agent_log", "event_time", "uniqueid"),
+        )
+        for table, timestamp, call_column in lookups:
+            with source_conn.cursor() as cursor:
+                cursor.execute(
+                    f"SELECT status, `{timestamp}` AS resolved_at FROM `{table}` "
+                    f"WHERE `{call_column}`=%s AND lead_id=%s "
+                    f"ORDER BY `{timestamp}` DESC LIMIT 1",
+                    (source_call_id, lead_id),
+                )
+                row = cursor.fetchone()
+            if row and row.get("status") not in (None, ""):
+                return {
+                    "status": str(row["status"]).strip().upper(),
+                    "source_table": table,
+                    "resolved_at": row.get("resolved_at"),
+                }
+        return {"status": None, "source_table": None, "resolved_at": None}
 
     @staticmethod
     def _enrich_call(source_conn, lead_id: str, call: dict) -> dict:
@@ -473,6 +556,46 @@ class VicidialRecordingConnector:
             raise IOError(f"{self.source_color} FTP returned an empty file.")
         return total
 
+    def _download_sftp(self, remote_path: str, destination: Path) -> int:
+        route = self.route
+        if not route:
+            raise RuntimeError("Unmapped Source")
+        required = (
+            route.get("sftp_host"), route.get("sftp_username"),
+            route.get("sftp_password"), route.get("sftp_known_hosts_file"),
+        )
+        if not all(required):
+            raise RuntimeError(
+                f"{self.source_color} SFTP credentials or known-hosts file are incomplete."
+            )
+        import paramiko
+
+        client = paramiko.SSHClient()
+        client.load_host_keys(str(route["sftp_known_hosts_file"]))
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        total = 0
+        try:
+            client.connect(
+                hostname=route["sftp_host"], port=int(route["sftp_port"]),
+                username=route["sftp_username"], password=route["sftp_password"],
+                look_for_keys=False, allow_agent=False, timeout=VICIDIAL_FTP_TIMEOUT,
+            )
+            sftp = client.open_sftp()
+            try:
+                sftp.get(remote_path, str(destination))
+            finally:
+                sftp.close()
+            total = destination.stat().st_size
+        except Exception as exc:
+            raise IOError(
+                f"{self.source_color} SFTP transfer failed ({type(exc).__name__})."
+            ) from exc
+        finally:
+            client.close()
+        if total == 0:
+            raise IOError(f"{self.source_color} SFTP returned an empty file.")
+        return total
+
     def _source_http_url(self, location: str) -> str | None:
         candidate = urlparse(location or "")
         if candidate.scheme not in {"http", "https"} or not candidate.hostname:
@@ -518,9 +641,18 @@ class VicidialRecordingConnector:
         for filename in self._ftp_filenames(remote.filename):
             ftp_path = build_ftp_path(self.route, started, filename)
             try:
-                size = self._download_ftp(ftp_path, destination)
+                protocol = str(self.route.get("recording_protocol") or "ftp").lower()
+                if protocol == "sftp":
+                    size = self._download_sftp(ftp_path, destination)
+                elif protocol in {"ftp", "ftps"}:
+                    size = self._download_ftp(ftp_path, destination)
+                else:
+                    raise ValueError(f"Unsupported recording protocol: {protocol}")
                 self._validate_audio(destination)
-                return size, "FTPS" if self.route.get("ftp_tls") else "FTP", ftp_path
+                method = "SFTP" if protocol == "sftp" else (
+                    "FTPS" if self.route.get("ftp_tls") else "FTP"
+                )
+                return size, method, ftp_path
             except Exception as exc:
                 destination.unlink(missing_ok=True)
                 errors.append(type(exc).__name__)
@@ -543,7 +675,8 @@ class VicidialRecordingConnector:
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
         qa_conn = get_connection()
         source_conn = self.connect_source()
-        stats = {"observed": 0, "attempted": 0, "downloaded": 0, "skipped": 0, "failed": 0}
+        stats = {"observed": 0, "attempted": 0, "downloaded": 0, "skipped": 0,
+                 "disposition_excluded": 0, "failed": 0}
         try:
             for remote in self.discover(source_conn):
                 stats["observed"] += 1
@@ -600,6 +733,13 @@ class VicidialRecordingConnector:
                     "campaign_id": remote.campaign_id,
                     "user_group": remote.user_group,
                     "transfer_status": remote.transfer_status,
+                    "raw_disposition": remote.raw_disposition,
+                    "canonical_disposition": remote.canonical_disposition,
+                    "disposition_description": remote.disposition_description,
+                    "disposition_resolution_status": remote.disposition_resolution_status,
+                    "disposition_source_table": remote.disposition_source_table,
+                    "disposition_source_call_id": remote.disposition_source_call_id,
+                    "qa_disposition_eligible": remote.qa_disposition_eligible,
                     "source_table": remote.source_table,
                     "list_id": remote.list_id,
                     "source_id": remote.source_id,
@@ -630,6 +770,32 @@ class VicidialRecordingConnector:
                     remote_modified_at=modified,
                     metadata=metadata,
                 )
+                disposition = normalize_disposition(
+                    remote.raw_disposition or remote.transfer_status, self.source_name
+                )
+                qa_disposition_eligible = (
+                    remote.qa_disposition_eligible
+                    and disposition.resolution_status == "RESOLVED"
+                    and disposition.raw_code == config.VICIDIAL_ELIGIBLE_DISPOSITION
+                    and disposition.qa_eligible
+                )
+                if not qa_disposition_eligible:
+                    excluded_status = (
+                        "disposition_unresolved"
+                        if disposition.resolution_status != "RESOLVED"
+                        else "excluded_non_xfer"
+                    )
+                    update_ingestion_status(
+                        qa_conn, row["ingestion_id"], excluded_status,
+                        error=(
+                            "Authoritative final disposition could not be resolved."
+                            if excluded_status == "disposition_unresolved"
+                            else "Final disposition is not eligible for QA grading."
+                        ),
+                    )
+                    stats["disposition_excluded"] += 1
+                    stats["skipped"] += 1
+                    continue
                 eligible = (
                     row["status"] in {"discovered", "download_failed"}
                     and row["download_attempts"] < VICIDIAL_MAX_ATTEMPTS

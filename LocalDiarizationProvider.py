@@ -7,11 +7,6 @@ during the outbound and inbound calls
 
 from dataclasses import dataclass
 
-import librosa
-import sherpa_onnx
-import soundfile as sf
-
-
 @dataclass
 class SpeakerTurn:
     speaker: str
@@ -32,6 +27,8 @@ class LocalDiarizationProvider:
         self._diarizer = None
 
     def _load_diarizer(self):
+
+        import sherpa_onnx
 
         if self._diarizer is None:
             diarization_config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
@@ -85,6 +82,9 @@ class LocalDiarizationProvider:
         return best_speaker
 
     def diarize(self, audio_path: str) -> list[SpeakerTurn]:
+        import librosa
+        import soundfile as sf
+
         diarizer = self._load_diarizer()
 
         samples, sample_rate = sf.read(

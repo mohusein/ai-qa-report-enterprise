@@ -12,6 +12,7 @@ from ingestion.vicidial_connector import (
     source_route,
 )
 import pytest
+from dispositions import normalize_disposition
 
 
 def test_source_schema_identifiers_are_validated():
@@ -84,6 +85,10 @@ def test_vicidial_download_enters_existing_queue(tmp_path, monkeypatch):
         lead_id="123",
         agent_username="agent1",
         vicidial_id="call-1",
+        raw_disposition="XFER",
+        canonical_disposition="TRANSFERRED",
+        disposition_resolution_status="RESOLVED",
+        qa_disposition_eligible=True,
     )
     monkeypatch.setattr(connector, "discover", lambda source: [recording])
 
@@ -105,6 +110,41 @@ def test_vicidial_download_enters_existing_queue(tmp_path, monkeypatch):
     assert row["source_call_id"] == "call-1"
     assert row["record_id"] == "3183298916"
     assert row["status"] == "queued"
+
+
+@pytest.mark.parametrize(("raw", "expected_status"), [
+    ("XFERNA", "excluded_non_xfer"),
+    ("HH", "excluded_non_xfer"),
+    (None, "disposition_unresolved"),
+])
+def test_non_xfer_can_never_enter_download_or_grading_queue(
+    tmp_path, monkeypatch, raw, expected_status
+):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(connector_module, "INGEST_DIR", tmp_path / "audio")
+    connector = VicidialRecordingConnector()
+    monkeypatch.setattr(connector, "connect_source", lambda: FakeSourceConnection())
+    recording = VicidialRecording(
+        recording_id="excluded-1", filename="call.mp3", location="unused",
+        start_time=datetime(2026, 8, 25, tzinfo=timezone.utc), length_in_sec=60,
+        lead_id="10", agent_username="agent", vicidial_id="call-10",
+        raw_disposition=raw,
+        canonical_disposition=("DISPOSITION_UNRESOLVED" if raw is None else raw),
+        disposition_resolution_status=("UNRESOLVED" if raw is None else "RESOLVED"),
+        qa_disposition_eligible=False,
+    )
+    monkeypatch.setattr(connector, "discover", lambda source: [recording])
+    monkeypatch.setattr(
+        connector, "_download",
+        lambda *_: pytest.fail("excluded disposition reached the download path"),
+    )
+    stats = connector.sync_once()
+    assert stats["downloaded"] == 0
+    assert stats["disposition_excluded"] == 1
+    connection = db.get_connection()
+    row = connection.execute("SELECT status FROM IngestedRecordings").fetchone()
+    connection.close()
+    assert row["status"] == expected_status
 
 
 @pytest.mark.parametrize(("source", "expected"), [
@@ -165,7 +205,11 @@ class TransferCursor:
     def __exit__(self, *args): pass
     def execute(self, sql, params):
         self.connection.queries.append((sql, params))
-        if "FROM vicidial_agent_log" in sql:
+        if "ORDER BY `event_time` DESC LIMIT 1" in sql:
+            self.rows = [{"status": "XFER", "resolved_at": datetime(2026, 8, 19)}]
+        elif "ORDER BY `call_date` DESC LIMIT 1" in sql:
+            self.rows = []
+        elif "FROM vicidial_agent_log" in sql:
             self.rows = [
                 {"lead_id": 10, "uniqueid": "call-10", "user": "agent",
                  "user_group": "team", "campaign_id": "VA", "list_id": 4,
@@ -180,7 +224,7 @@ class TransferCursor:
             self.rows = [{"recording_id": 99, "filename": "call.mp3",
                           "location": "unused", "user": "agent",
                           "start_time": datetime(2026, 8, 19), "end_time": None,
-                          "length_in_sec": 42}]
+                          "length_in_sec": 42, "vicidial_id": "call-10", "lead_id": 10}]
         elif "FROM vicidial_list" in sql:
             self.rows = [{"source_id": "source", "vendor_lead_code": "vendor", "list_id": 4}]
         else:
@@ -194,8 +238,49 @@ class TransferConnection:
     def cursor(self): return TransferCursor(self)
 
 
+class ResolutionCursor:
+    def __init__(self, rows): self.rows_by_table = rows; self.rows = []
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def execute(self, sql, params):
+        table = next(name for name in self.rows_by_table if f"`{name}`" in sql)
+        self.rows = self.rows_by_table[table]
+        assert "phone_number" not in sql
+        assert params == ("call-10", "10")
+    def fetchone(self): return self.rows[0] if self.rows else None
+
+
+class ResolutionConnection:
+    def __init__(self, rows): self.rows = rows
+    def cursor(self): return ResolutionCursor(self.rows)
+
+
+def test_closer_final_status_overrides_earlier_outbound_xfer():
+    connection = ResolutionConnection({
+        "vicidial_closer_log": [{"status": "XFERNA", "resolved_at": datetime(2026, 8, 25)}],
+        "vicidial_log": [{"status": "XFER", "resolved_at": datetime(2026, 8, 25)}],
+        "vicidial_agent_log": [],
+    })
+    result = VicidialRecordingConnector._resolve_final_disposition(
+        connection, lead_id="10", source_call_id="call-10"
+    )
+    assert result["status"] == "XFERNA"
+    assert result["source_table"] == "vicidial_closer_log"
+
+
+def test_unmatched_call_is_disposition_unresolved():
+    connection = ResolutionConnection({
+        "vicidial_closer_log": [], "vicidial_log": [], "vicidial_agent_log": [],
+    })
+    result = VicidialRecordingConnector._resolve_final_disposition(
+        connection, lead_id="10", source_call_id="call-10"
+    )
+    assert result["status"] is None
+    assert normalize_disposition(result["status"]).canonical_code == "DISPOSITION_UNRESOLVED"
+
+
 def test_transfer_selection_is_xfer_only_and_honors_campaign_exclusions(monkeypatch):
-    monkeypatch.setattr(connector_module.config, "VICIDIAL_TRANSFER_STATUSES", ("XFER",))
+    monkeypatch.setattr(connector_module.config, "VICIDIAL_TRACKED_DISPOSITIONS", ("XFER",))
     monkeypatch.setattr(connector_module.config, "VICIDIAL_EXCLUDED_CAMPAIGNS", ("EXCLUDED",))
     monkeypatch.setattr(connector_module.config, "VICIDIAL_ENABLED_CAMPAIGNS", ())
     connection = TransferConnection()
@@ -203,7 +288,7 @@ def test_transfer_selection_is_xfer_only_and_honors_campaign_exclusions(monkeypa
     assert len(rows) == 1
     assert rows[0].transfer_status == "XFER"
     assert rows[0].list_id == "4"
-    transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(TRIM(status))" in sql]
+    transfer_queries = [(sql, params) for sql, params in connection.queries if "UPPER(TRIM(calls.status))" in sql]
     assert transfer_queries
     assert all(params[1:] == ("XFER",) for _, params in transfer_queries)
 

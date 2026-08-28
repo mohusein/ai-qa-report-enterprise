@@ -5,12 +5,15 @@ import json
 import hashlib
 import csv
 import io
+import logging
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from config import DIALER_SERVERS
 from ingestion.sftp_connector import SFTPRecordingConnector
+from ingestion.vicidial_connector import VicidialRecordingConnector
 
 from fastapi import (
     Cookie,
@@ -29,8 +32,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config import (
-    ALLOW_MANUAL_UPLOAD, API_KEY, FRONTEND_ORIGIN, INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET,
-    QA_SESSION_TTL_SECONDS,
+    ALLOW_LAST_FOUR_PHONE_SEARCH, ALLOW_MANUAL_UPLOAD, API_KEY, DASHBOARD_AUTH_ENABLED, FRONTEND_ORIGIN,
+    INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET, QA_SESSION_TTL_SECONDS,
+    VICIDIAL_SOURCE_ROUTES, QA_REVIEWERS,
 )
 from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
@@ -82,16 +86,40 @@ def require_api_key(
     raise HTTPException(status_code=401, detail="Authentication required")
 
 
+def require_dashboard_access(
+    x_api_key: str = Header(default=""),
+    qa_session: str = Cookie(default=""),
+):
+    """Allow internal read-only dashboard access when explicitly configured."""
+    if not DASHBOARD_AUTH_ENABLED:
+        username = verify_session_token(qa_session, QA_SESSION_SECRET)
+        return username or "anonymous"
+    return require_api_key(x_api_key=x_api_key, qa_session=qa_session)
+
+
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=500)
 
 
 class ReviewRequest(BaseModel):
-    reviewer: str = Field(min_length=1, max_length=100)
-    action: str
-    notes: str = Field(min_length=1, max_length=2000)
-    new_score: int | None = Field(default=None, ge=0, le=100)
+    decision: str = Field(min_length=4, max_length=4)
+    reason: str = Field(min_length=3, max_length=2000)
+
+
+def can_review(username: str) -> bool:
+    dashboard_user, _ = dashboard_credentials()
+    allowed = {dashboard_user.casefold(), *(name.casefold() for name in QA_REVIEWERS)}
+    return bool(username) and username.casefold() in allowed
+
+
+def require_reviewer(qa_session: str = Cookie(default="")) -> str:
+    username = verify_session_token(qa_session, QA_SESSION_SECRET)
+    if not username:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if not can_review(username):
+        raise HTTPException(status_code=403, detail="Reviewer permission required")
+    return username
 
 
 class RetryRequest(BaseModel):
@@ -101,6 +129,7 @@ class RetryRequest(BaseModel):
 class RegradeStartRequest(BaseModel):
     batch_size: int = Field(default=10, ge=1, le=100)
     sample: bool = True
+    program: str | None = Field(default=None, max_length=20)
 
 
 class RegradeActionRequest(BaseModel):
@@ -124,7 +153,7 @@ def login(request: LoginRequest, response: Response):
         "qa_session", token, httponly=True, secure=FRONTEND_ORIGIN.startswith("https://"),
         samesite="strict", max_age=QA_SESSION_TTL_SECONDS, path="/",
     )
-    return {"username": expected_user}
+    return {"username": expected_user, "can_review": can_review(expected_user)}
 
 
 @app.post("/api/v1/auth/logout")
@@ -134,8 +163,8 @@ def logout(response: Response):
 
 
 @app.get("/api/v1/auth/me")
-def current_user(username: str = Depends(require_api_key)):
-    return {"username": username}
+def current_user(username: str = Depends(require_dashboard_access)):
+    return {"username": username, "can_review": can_review(username)}
 
 
 @app.on_event("startup")
@@ -160,7 +189,7 @@ def whisper_health():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.get("/api/v1/metrics", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/metrics", dependencies=[Depends(require_dashboard_access)])
 def metrics():
     ingestion = fetch_rows(
         "SELECT status, COUNT(*) AS count FROM IngestedRecordings GROUP BY status"
@@ -187,7 +216,7 @@ def _metadata_value(metadata: dict, *keys: str) -> str | None:
 
 def _canonicalize_result(row: dict) -> dict:
     """Expose the result saved by the backend without recalculating it."""
-    row["final_result"] = row.get("overall_status")
+    row["final_result"] = row.get("final_result") or row.get("overall_status")
     return row
 
 
@@ -195,11 +224,17 @@ def _dashboard_rows():
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
+           e.automated_score, e.automated_result, e.final_result,
+           e.review_required, e.reviewed, e.reviewed_by, e.reviewed_at,
+           e.review_reason, e.decision_source,
            e.source_dialer, e.campaign_id AS routed_campaign_id,
            e.selected_calibration, e.calibration_selection_method,
            e.call_timestamp, e.grading_status, e.grading_json,
            e.processing_error, e.calibration_routing_error, e.review_reason,
-           e.transcript_status, r.metadata_json
+           e.transcript_status, r.metadata_json, r.lead_id, r.source
+           ,r.raw_disposition, r.canonical_disposition,
+           r.disposition_description, r.disposition_resolution_status,
+           r.disposition_source_table, r.disposition_source_call_id
            FROM CallEvaluations e
            LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
            WHERE r.ingestion_id IS NULL OR r.ingestion_id=(
@@ -222,7 +257,15 @@ def _dashboard_rows():
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
             "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
             "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
+            "lead_id": row.get("lead_id") or _metadata_value(metadata, "lead_id"),
+            "source": row.get("source") or _metadata_value(metadata, "source_dialer", "vicidial_system", "source"),
             "calibration": row.get("calibration_program") or "Unmapped",
+            "raw_disposition": row.get("raw_disposition") or _metadata_value(metadata, "raw_disposition", "transfer_status", "disposition"),
+            "canonical_disposition": row.get("canonical_disposition") or _metadata_value(metadata, "canonical_disposition"),
+            "disposition_description": row.get("disposition_description") or _metadata_value(metadata, "disposition_description"),
+            "disposition_resolution_status": row.get("disposition_resolution_status") or _metadata_value(metadata, "disposition_resolution_status") or "LEGACY_UNKNOWN",
+            "disposition_source_table": row.get("disposition_source_table") or _metadata_value(metadata, "disposition_source_table", "source_table"),
+            "disposition_source_call_id": row.get("disposition_source_call_id") or _metadata_value(metadata, "disposition_source_call_id", "source_call_id"),
         })
         _canonicalize_result(row)
         row.pop("grading_json", None)
@@ -260,7 +303,7 @@ def _dialer_calibration_summary(rows):
     return summaries
 
 
-@app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_dashboard_access)])
 def dashboard_filter_options(
     dialer: str | None = Query(default=None, max_length=100),
     campaign: str | None = Query(default=None, max_length=100),
@@ -308,6 +351,9 @@ def dashboard_filter_options(
             "HANGUP",
             "REVIEW_REQUIRED",
         ],
+        "raw_dispositions": unique("raw_disposition"),
+        "canonical_dispositions": unique("canonical_disposition"),
+        "disposition_resolution_statuses": unique("disposition_resolution_status"),
     }
 
 # user select the dialer, rbg, then it connects to the linux server
@@ -388,7 +434,7 @@ def dialer_recordings(dialer: str):
             detail=f"Unable to connect to {dialer}: {exc}",
         )
 
-@app.get("/api/v1/dashboard", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/dashboard", dependencies=[Depends(require_dashboard_access)])
 def dashboard(
     dialer: str | None = Query(default=None, max_length=100),
     campaign: str | None = Query(default=None, max_length=100),
@@ -396,29 +442,56 @@ def dashboard(
     team: str | None = Query(default=None, max_length=100),
     agent: str | None = Query(default=None, max_length=100),
     result: str | None = Query(default=None, max_length=40),
+    raw_disposition: str | None = Query(default=None, max_length=40),
+    canonical_disposition: str | None = Query(default=None, max_length=80),
+    disposition_resolution_status: str | None = Query(default=None, max_length=40),
     date_from: str | None = Query(default=None, max_length=20),
     date_to: str | None = Query(default=None, max_length=20),
     q: str | None = Query(default=None, max_length=200),
+    search: str | None = Query(default=None, max_length=40),
+    search_type: str = Query(default="auto", max_length=20),
 ):
     rows = _dashboard_rows()
+    if search:
+        authoritative_matches = _search_authoritative_vicidial(search, search_type, dialer)
+        matched_identities = {
+            (str(source).casefold(), str(lead_id))
+            for source, lead_id in authoritative_matches
+        }
+        rows = [
+            row for row in rows
+            if str(row.get("raw_disposition") or "").upper() == "XFER"
+            and (
+                str(row.get("source") or row.get("dialer") or "").casefold(),
+                str(row.get("lead_id") or ""),
+            ) in matched_identities
+        ]
     def matches(row, value, key):
         if key == "client" and value and value != "all":
             return value.casefold() in {str(name).casefold() for name in (row.get("client_names") or [row.get("client")])}
-        return not value or value == "all" or row[key].casefold() == value.casefold()
+        return not value or value == "all" or str(row.get(key) or "").casefold() == value.casefold()
     rows = [row for row in rows if all((
         matches(row, dialer, "dialer"), matches(row, campaign, "campaign"),
         matches(row, client, "client"), matches(row, team, "team"),
         matches(row, agent, "agent"), matches(row, result, "overall_status"),
+        matches(row, raw_disposition, "raw_disposition"),
+        matches(row, canonical_disposition, "canonical_disposition"),
+        matches(row, disposition_resolution_status, "disposition_resolution_status"),
         (not date_from or (row.get("call_date") or "") >= date_from),
         (not date_to or (row.get("call_date") or "") <= date_to),
         (not q or q.casefold() in " ".join(str(row.get(k) or "") for k in ("agent", "client", "campaign", "dialer")).casefold()),
     ))]
-    total = len(rows)
-    passing = sum(row.get("overall_status") == "PASS" for row in rows)
-    fail = sum(row.get("overall_status") == "FAIL" for row in rows)
-    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" for row in rows)
-    hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in rows)
-    scores = [row["qa_score"] for row in rows if row.get("qa_score") is not None]
+    qa_rows = [row for row in rows if str(row.get("raw_disposition") or "").upper() == "XFER"]
+    total = len(qa_rows)
+    passing = sum(row.get("overall_status") == "PASS" for row in qa_rows)
+    fail = sum(row.get("overall_status") == "FAIL" for row in qa_rows)
+    review = sum(row.get("overall_status") == "REVIEW_REQUIRED" for row in qa_rows)
+    hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in qa_rows)
+    scores = [row["qa_score"] for row in qa_rows if row.get("qa_score") is not None]
+    disposition_counts = {}
+    for row in rows:
+        disposition = str(row.get("canonical_disposition") or "DISPOSITION_UNRESOLVED")
+        disposition_counts[disposition] = disposition_counts.get(disposition, 0) + 1
     def counts(key):
         result = {}
         for row in rows:
@@ -435,7 +508,16 @@ def dashboard(
             "review_rate": round(review / total * 100, 1) if total else 0,
             "hangup_count": hangup, "hangup_rate": round(hangup / total * 100, 1) if total else 0,
             "average_score": round(sum(scores) / len(scores), 1) if scores else None,
+            "successfully_transferred_graded": total,
+            "transfer_no_pickup": disposition_counts.get("TRANSFER_NO_PICKUP", 0),
+            "hangup_on_transfer": disposition_counts.get("HANGUP_ON_TRANSFER", 0),
+            "disposition_unresolved": disposition_counts.get("DISPOSITION_UNRESOLVED", 0),
+            "excluded_non_xfer": sum(
+                count for code, count in disposition_counts.items()
+                if code not in {"TRANSFERRED", "DISPOSITION_UNRESOLVED"}
+            ),
         },
+        "by_disposition": [{"label": label, "count": count} for label, count in sorted(disposition_counts.items())],
         "over_time": [{"label": label, "count": count} for label, count in sorted(trend.items())],
         "by_client": counts("client"), "by_campaign": counts("campaign"),
         "by_dialer": counts("dialer"), "by_agent": counts("agent"), "by_team": counts("team"),
@@ -594,9 +676,110 @@ async def upload_recording(
     }
 
 
-@app.get("/api/v1/calls", dependencies=[Depends(require_api_key)])
+_RECORDING_SEARCH_PATTERN = re.compile(r"^[0-9+().\-\s]+$")
+_SEARCH_TYPES = {"auto", "lead_id", "phone"}
+
+
+def _normalize_recording_search(value: str, search_type: str) -> tuple[str, str]:
+    value = str(value or "").strip()
+    mode = str(search_type or "auto").strip().casefold()
+    if mode not in _SEARCH_TYPES:
+        raise HTTPException(status_code=422, detail="search_type must be auto, lead_id, or phone")
+    if not value or len(value) > 40 or not _RECORDING_SEARCH_PATTERN.fullmatch(value):
+        raise HTTPException(status_code=422, detail="Search must contain only a Lead ID or phone number")
+    digits = "".join(character for character in value if character.isdigit())
+    if mode == "lead_id":
+        if value != digits or not 1 <= len(digits) <= 20:
+            raise HTTPException(status_code=422, detail="Lead ID must be 1 to 20 digits")
+        return digits, mode
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    if mode == "phone" and len(digits) == 4 and not ALLOW_LAST_FOUR_PHONE_SEARCH:
+        raise HTTPException(status_code=403, detail="Last-four phone search is not permitted")
+    if mode == "phone" and len(digits) not in ({4} if ALLOW_LAST_FOUR_PHONE_SEARCH else set()) | set(range(7, 16)):
+        raise HTTPException(status_code=422, detail="Phone search requires at least seven digits")
+    if mode == "auto" and not 1 <= len(digits) <= 20:
+        raise HTTPException(status_code=422, detail="Search value has an invalid length")
+    return digits, mode
+
+
+def _source_routes_for_search(dialer: str | None):
+    if not dialer or dialer == "all":
+        return list(VICIDIAL_SOURCE_ROUTES.items())
+    key = str(dialer).strip().casefold().removeprefix("vicidial_")
+    route = VICIDIAL_SOURCE_ROUTES.get(key)
+    if not route:
+        raise HTTPException(status_code=422, detail="Unknown dialer source")
+    return [(key, route)]
+
+
+def _search_authoritative_vicidial(
+    value: str, search_type: str, dialer: str | None
+) -> dict[tuple[str, str], str]:
+    """Return source-scoped Lead IDs with masked authoritative phone values."""
+    digits, mode = _normalize_recording_search(value, search_type)
+    routes = _source_routes_for_search(dialer)
+
+    def query_leads(by_phone: bool) -> dict[tuple[str, str], str]:
+        matches: dict[tuple[str, str], str] = {}
+        successful_sources = 0
+        for color, route in routes:
+            connection = None
+            try:
+                connection = VicidialRecordingConnector(color, route, max_downloads=1).connect_source()
+                with connection.cursor() as cursor:
+                    if by_phone and len(digits) == 4:
+                        cursor.execute(
+                            "SELECT lead_id, phone_number FROM vicidial_list "
+                            "WHERE RIGHT(phone_number, 4)=%s ORDER BY lead_id DESC LIMIT 200",
+                            (digits,),
+                        )
+                    elif by_phone:
+                        variants = tuple(dict.fromkeys((digits, "1" + digits)))
+                        cursor.execute(
+                            "SELECT lead_id, phone_number FROM vicidial_list "
+                            "WHERE phone_number IN (%s,%s) ORDER BY lead_id DESC LIMIT 200",
+                            variants,
+                        )
+                    else:
+                        cursor.execute(
+                            "SELECT lead_id, phone_number FROM vicidial_list "
+                            "WHERE lead_id=%s LIMIT 2",
+                            (digits,),
+                        )
+                    rows = cursor.fetchall()
+                successful_sources += 1
+                source = f"vicidial_{color}"
+                for row in rows:
+                    matches[(source, str(row["lead_id"]))] = mask_phone(row.get("phone_number"))
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "VICIdial recording search source unavailable: source=%s error=%s",
+                    color, type(exc).__name__,
+                )
+            finally:
+                if connection is not None:
+                    connection.close()
+        if not successful_sources:
+            raise HTTPException(status_code=503, detail="Recording search sources are unavailable")
+        return matches
+
+    if mode in {"auto", "lead_id"} and value.strip().isdigit():
+        lead_matches = query_leads(False)
+        if lead_matches or mode == "lead_id":
+            return lead_matches
+    if len(digits) == 4 and not ALLOW_LAST_FOUR_PHONE_SEARCH:
+        raise HTTPException(status_code=403, detail="Last-four phone search is not permitted")
+    if len(digits) < 7 and len(digits) != 4:
+        raise HTTPException(status_code=422, detail="Phone search requires at least seven digits")
+    return query_leads(True)
+
+
+@app.get("/api/v1/calls", dependencies=[Depends(require_dashboard_access)])
 def calls(
     q: str | None = Query(default=None, max_length=200),
+    search: str | None = Query(default=None, max_length=40),
+    search_type: str = Query(default="auto", max_length=20),
     program: str | None = Query(default=None, max_length=50),
     dialer: str | None = Query(default=None, max_length=100),
     campaign: str | None = Query(default=None, max_length=100),
@@ -606,6 +789,9 @@ def calls(
     payout_code: str | None = Query(default=None, max_length=100),
     grade: str | None = Query(default=None, max_length=30),
     review_status: str | None = Query(default=None, max_length=40),
+    raw_disposition: str | None = Query(default=None, max_length=40),
+    canonical_disposition: str | None = Query(default=None, max_length=80),
+    disposition_resolution_status: str | None = Query(default=None, max_length=40),
     call_date: str | None = Query(default=None, max_length=20),
     date_from: str | None = Query(default=None, max_length=20),
     date_to: str | None = Query(default=None, max_length=20),
@@ -613,6 +799,18 @@ def calls(
     offset: int = Query(default=0, ge=0),
 ):
     where, params = [], []
+    authoritative_matches: dict[tuple[str, str], str] = {}
+    if search:
+        authoritative_matches = _search_authoritative_vicidial(search, search_type, dialer)
+        where.append("UPPER(COALESCE(r.raw_disposition,''))='XFER'")
+        if authoritative_matches:
+            identity_clauses = []
+            for source_name, lead_id in authoritative_matches:
+                identity_clauses.append("(r.source=? AND r.lead_id=?)")
+                params.extend((source_name, lead_id))
+            where.append("(" + " OR ".join(identity_clauses) + ")")
+        else:
+            where.append("1=0")
     if q:
         needle = f"%{q.casefold()}%"
         where.append("""LOWER(COALESCE(e.call_uuid,'') || ' ' || COALESCE(e.agent_name,'') || ' ' ||
@@ -639,6 +837,14 @@ def calls(
     if review_status:
         where.append("e.review_status=?")
         params.append(review_status)
+    for value, column in (
+        (raw_disposition, "r.raw_disposition"),
+        (canonical_disposition, "r.canonical_disposition"),
+        (disposition_resolution_status, "r.disposition_resolution_status"),
+    ):
+        if value and value != "all":
+            where.append(f"UPPER(COALESCE({column},''))=UPPER(?)")
+            params.append(value)
     if call_date:
         where.append("e.call_date=?")
         params.append(call_date)
@@ -659,14 +865,21 @@ def calls(
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
            e.category, e.calibration_program, e.overall_status, e.pass_rate_credit,
            e.qa_score, e.review_status, e.call_timestamp, e.source_dialer,
+           e.automated_score, e.automated_result, e.final_result,
+           e.review_required, e.reviewed, e.reviewed_by, e.reviewed_at,
+           e.review_reason, e.decision_source,
            e.campaign_id AS routed_campaign_id, e.list_id,
            e.selected_calibration, e.calibration_selection_method,
+           e.calibration_key, e.calibration_selection_reason,
            e.calibration_routing_error, e.recording_id, e.disposition,
            e.transcript_status, e.transcript_length, e.grading_status,
            e.review_reason, e.processing_error, e.is_gradable,
            e.non_gradable_reason_code, e.non_gradable_reason_detail,
            e.audio_format, e.audio_duration_seconds, e.audio_validation_status,
-           e.transcript_word_count, e.grading_json, r.metadata_json""" + base + clause +
+           e.transcript_word_count, e.grading_json, r.metadata_json,
+           r.raw_disposition, r.canonical_disposition, r.disposition_description,
+           r.disposition_resolution_status, r.disposition_source_table,
+           r.disposition_source_call_id""" + base + clause +
            " ORDER BY e.call_timestamp DESC LIMIT ? OFFSET ?",
         tuple(params + [limit, offset]),
     )
@@ -680,8 +893,17 @@ def calls(
                     "transfer_status", "uniqueid", "source_table", "client",
                     "client_names", "partners", "primary_client_name",
                     "boberdoo_response_status", "program_code", "payout_code"):
+            row[key] = row.get(key) or metadata.get(key)
+        for key in (
+            "raw_disposition", "canonical_disposition", "disposition_description",
+            "disposition_resolution_status", "disposition_source_table",
+            "disposition_source_call_id",
+        ):
             row[key] = metadata.get(key)
         row["source_dialer"] = row.get("source_dialer") or metadata.get("source_dialer") or metadata.get("vicidial_system")
+        identity = (str(row.get("source_dialer") or ""), str(row.get("lead_id") or ""))
+        if search:
+            row["lead_phone"] = authoritative_matches.get(identity, "***")
         row["campaign_id"] = row.get("routed_campaign_id") or metadata.get("campaign_id")
         row.pop("routed_campaign_id", None)
         row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
@@ -704,7 +926,7 @@ def _export_rows():
     return rows
 
 
-@app.get("/api/v1/exports/calls.csv", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/exports/calls.csv", dependencies=[Depends(require_dashboard_access)])
 def export_calls_csv():
     rows = _export_rows(); output = io.StringIO()
     fields = list(rows[0]) if rows else ["evaluation_id", "lead_id", "agent_name", "call_date", "program", "qa_score"]
@@ -713,7 +935,7 @@ def export_calls_csv():
         headers={"Content-Disposition": "attachment; filename=qa-evaluations.csv"})
 
 
-@app.get("/api/v1/exports/calls.xlsx", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/exports/calls.xlsx", dependencies=[Depends(require_dashboard_access)])
 def export_calls_excel():
     try:
         import pandas as pd
@@ -726,7 +948,7 @@ def export_calls_excel():
         headers={"Content-Disposition": "attachment; filename=qa-evaluations.xlsx"})
 
 
-@app.get("/api/v1/evaluations/{evaluation_id}", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/evaluations/{evaluation_id}", dependencies=[Depends(require_dashboard_access)])
 def evaluation(evaluation_id: int):
     rows = fetch_rows(
         """SELECT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
@@ -735,15 +957,24 @@ def evaluation(evaluation_id: int):
            e.qa_feedback, e.qa_summary, e.grading_json, e.review_status,
            e.reviewed_by, e.reviewed_at, e.rubric_version, e.model_name,
            e.calibration_program, e.overall_status, e.pass_rate_credit,
+           e.automated_score, e.automated_result, e.final_result,
+           e.review_required, e.reviewed, e.decision_source,
            e.source_dialer, e.campaign_id, e.list_id, e.selected_calibration,
-           e.calibration_selection_method, e.calibration_routing_error,
+           e.calibration_selection_method, e.calibration_key,
+           e.calibration_selection_reason, e.calibration_routing_error,
            e.recording_id, e.disposition, e.transcript_status,
            e.transcript_length, e.grading_status, e.review_reason,
            e.processing_error, e.is_gradable, e.non_gradable_reason_code,
            e.non_gradable_reason_detail, e.audio_format, e.audio_duration_seconds,
            e.audio_validation_status, e.transcript_word_count
-           ,e.grading_version, e.regraded_at, e.regrade_status, e.regrade_error
+           ,e.grading_version, e.regraded_at, e.regrade_status, e.regrade_error,
+           r.raw_disposition, r.canonical_disposition, r.disposition_description,
+           r.disposition_resolution_status, r.disposition_source_table,
+           r.disposition_source_call_id
            FROM CallEvaluations e
+           LEFT JOIN IngestedRecordings r ON r.ingestion_id=(
+             SELECT MIN(r2.ingestion_id) FROM IngestedRecordings r2
+             WHERE r2.call_group_id=e.call_group_id)
            WHERE e.evaluation_id=?""",
         (evaluation_id,),
     )
@@ -899,7 +1130,7 @@ def regrade_status(job_id: int | None = None):
 
 @app.post("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
 def start_regrade(request: RegradeStartRequest):
-    return create_regrade_job(request.batch_size, request.sample)
+    return create_regrade_job(request.batch_size, request.sample, request.program)
 
 
 @app.post("/api/v1/admin/regrade/{job_id}/action", dependencies=[Depends(require_api_key)])
@@ -966,19 +1197,21 @@ def recording_audio(ingestion_id: int):
     return FileResponse(path, filename=rows[0].get("filename") or path.name)
 
 
-@app.post("/api/v1/evaluations/{evaluation_id}/review", dependencies=[Depends(require_api_key)])
-def review(evaluation_id: int, request: ReviewRequest):
+@app.post("/api/v1/evaluations/{evaluation_id}/review")
+def review(
+    evaluation_id: int,
+    request: ReviewRequest,
+    reviewer: str = Depends(require_reviewer),
+):
     conn = get_connection()
     try:
-        submit_review(
-            conn, evaluation_id, request.reviewer, request.action,
-            request.notes, request.new_score,
-        )
+        return submit_review(conn, evaluation_id, reviewer, request.decision, request.reason)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:
         conn.close()
-    return {"status": "recorded", "evaluation_id": evaluation_id}
 
 
 # Keep this mount last so the API routes above take precedence. This lets the

@@ -23,6 +23,9 @@ type Filters = {
   team: string;
   agent: string;
   result: string;
+  raw_disposition: string;
+  canonical_disposition: string;
+  disposition_resolution_status: string;
   date_from: string;
   date_to: string;
   q: string;
@@ -47,6 +50,9 @@ const emptyFilters: Filters = {
   team: "all",
   agent: "all",
   result: "all",
+  raw_disposition: "all",
+  canonical_disposition: "all",
+  disposition_resolution_status: "all",
   date_from: "",
   date_to: "",
   q: "",
@@ -56,25 +62,24 @@ const emptyDashboard: Dashboard = {
   summary: {
     total: 0, pass_rate: 0, fail_rate: 0, review_rate: 0,
     hangup_count: 0, hangup_rate: 0, average_score: null,
+    successfully_transferred_graded: 0, transfer_no_pickup: 0,
+    hangup_on_transfer: 0, disposition_unresolved: 0, excluded_non_xfer: 0,
   },
   over_time: [], by_client: [], by_campaign: [], by_dialer: [], by_agent: [],
-  by_team: [], by_calibration: [], calibrations: [],
+  by_team: [], by_calibration: [], by_disposition: [], calibrations: [],
 };
-function Login({ done }: { done: (u: string) => void }) {
+function Login({ done }: { done: (u: string, canReview: boolean) => void }) {
   const [u, setU] = useState("admin"),
     [p, setP] = useState(""),
     [error, setError] = useState("");
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
-      done(
-        (
-          await api<{ username: string }>("/api/v1/auth/login", {
+      const authenticated = await api<{ username: string; can_review: boolean }>("/api/v1/auth/login", {
             method: "POST",
             body: JSON.stringify({ username: u, password: p }),
-          })
-        ).username,
-      );
+          });
+      done(authenticated.username, authenticated.can_review);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     }
@@ -247,6 +252,21 @@ function Filters({
       {select("agent", "Agent", options.agents)}
       {select("team", "Team", options.teams)}
       {select("result", "Grade / status", options.results)}
+      {select("raw_disposition", "Raw disposition", options.raw_dispositions)}
+      {select("canonical_disposition", "Canonical disposition", options.canonical_dispositions)}
+      {select("disposition_resolution_status", "Disposition resolution", options.disposition_resolution_statuses)}
+      <label>
+        Search by Lead ID or Phone Number
+        <span className="search-control">
+          <input
+            type="search"
+            value={filters.q}
+            placeholder="Search by Lead ID or Phone Number"
+            onChange={(event) => set("q", event.target.value)}
+          />
+          {filters.q && <button type="button" onClick={() => set("q", "")} aria-label="Clear search">Clear</button>}
+        </span>
+      </label>
       <label>Date from<input type="date" value={filters.date_from} onChange={(e) => set("date_from", e.target.value)} /></label>
       <label>Date to<input type="date" value={filters.date_to} onChange={(e) => set("date_to", e.target.value)} /></label>
       <small className="filter-caption">Showing all evaluations</small>
@@ -278,6 +298,7 @@ function Calls({
           <thead>
             <tr>
               <th>Client</th>
+              <th>Phone</th>
               <th>Dialer / campaign</th>
               <th>Agent / team</th>
               <th>Date</th>
@@ -298,6 +319,7 @@ function Calls({
                   <b>{call.client || "Unmapped Client"}</b>
                   <small>{call.lead_id || call.call_uuid}</small>
                 </td>
+                <td>{call.lead_phone || "***"}</td>
                 <td>
                   {call.vicidial_system && <i>{call.vicidial_system}</i>}
                   <small>{call.campaign_id || "Unknown campaign"}</small>
@@ -330,7 +352,7 @@ function Calls({
           </tbody>
         </table>
         {!items.length && (
-          <div className="empty">No recordings match these filters.</div>
+          <div className="empty">No matching recordings found.</div>
         )}
       </div>
     </section>
@@ -594,18 +616,21 @@ function RegradePage() {
 
 function Drawer({
   id,
-  user,
+  canReview,
+  onReviewed,
   close,
 }: {
   id: number;
-  user: string;
+  canReview: boolean;
+  onReviewed: () => void;
   close: () => void;
 }) {
   const [item, setItem] = useState<Evaluation | null>(null),
     [segments, setSegments] = useState<TranscriptSegment[]>([]),
     [notes, setNotes] = useState(""),
-    [score, setScore] = useState(""),
-    [message, setMessage] = useState("");
+    [message, setMessage] = useState(""),
+    [reviewError, setReviewError] = useState(false),
+    [savingReview, setSavingReview] = useState(false);
 
     // Audio player used by timestamp/evidence playback
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -660,30 +685,40 @@ function Drawer({
   useEffect(() => {
     Promise.all([
       api<Evaluation>(`/api/v1/evaluations/${id}`),
-      api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`),
+      api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`).catch(() => ({ items: [] })),
     ]).then(([evaluation, transcript]) => {
       setItem(evaluation);
       setSegments(transcript.items);
     });
   }, [id]);
-  async function review(action: string) {
-  if (!notes.trim()) {
-    setMessage("Please enter review notes before selecting Pass or Fail.");
-    return;
+  async function review(decision: "PASS" | "FAIL") {
+    const reason = notes.trim();
+    if (reason.length < 3) {
+      setReviewError(true);
+      setMessage("Enter a short review reason before saving.");
+      return;
+    }
+    setSavingReview(true);
+    setMessage("");
+    setReviewError(false);
+    try {
+      await api(`/api/v1/evaluations/${id}/review`, {
+        method: "POST",
+        body: JSON.stringify({ decision, reason }),
+      });
+      const refreshed = await api<Evaluation>(`/api/v1/evaluations/${id}`);
+      setItem(refreshed);
+      setNotes("");
+      setMessage(`Review saved. Final result: ${decision}.`);
+      onReviewed();
+    } catch (error) {
+      setReviewError(true);
+      setMessage(error instanceof Error ? error.message : "Review could not be saved.");
+    } finally {
+      setSavingReview(false);
+    }
   }
 
-  await api(`/api/v1/evaluations/${id}/review`, {
-    method: "POST",
-    body: JSON.stringify({
-      reviewer: user,
-      action,
-      notes: notes.trim(),
-      new_score: score ? Number(score) : undefined,
-    }),
-  });
-
-  setMessage(`Review saved as ${action.toUpperCase()}`);
-}
   let criteria: any[] = [];
   try {
     criteria = JSON.parse(item?.grading_json || "{}").criteria || [];
@@ -720,17 +755,23 @@ function Drawer({
               />
               <Metric
                 label="Calibration"
-                value={item.calibration_program || "Unmapped"}
+                value={item.selected_calibration || item.calibration_key || item.calibration_program || "Unknown"}
                 detail={item.rubric_version || "Version unavailable"}
               />
             </div>
             <section className="panel metadata-panel">
               <p className="eyebrow">CALIBRATION ROUTING</p>
+              <div><span>Lead ID</span><b>{item.lead_id || "Unavailable"}</b></div>
+              <div><span>Phone number</span><b>{item.lead_phone || "***"}</b></div>
               <div><span>Source dialer</span><b>{item.source_dialer || item.vicidial_system || "Unknown"}</b></div>
               <div><span>Campaign / list</span><b>{item.campaign_id || "—"} / {item.list_id || "—"}</b></div>
               <div><span>Selected calibration</span><b>{item.selected_calibration || item.calibration_program || "Unknown"}</b></div>
               <div><span>Selection method</span><b>{(item.calibration_selection_method || "Unmapped").replaceAll("_", " ")}</b></div>
+              <div><span>Selection reason</span><b>{item.calibration_selection_reason || item.calibration_routing_error || "Unavailable"}</b></div>
               <div><span>Disposition</span><b>{item.disposition || item.transfer_status || "Unavailable"}</b></div>
+              <div><span>Raw disposition</span><b>{item.raw_disposition || "Unavailable"}</b></div>
+              <div><span>Canonical disposition</span><b>{item.disposition_description || item.canonical_disposition || "Unavailable"}</b></div>
+              <div><span>Disposition resolution</span><b>{item.disposition_resolution_status || "Unavailable"}</b></div>
               <div><span>Transcript</span><b>{item.transcript_status || "Unavailable"}{item.transcript_length != null ? ` · ${item.transcript_length} chars` : ""}</b></div>
               <div><span>Grading status</span><b>{item.grading_status || item.overall_status || "Processing"}</b></div>
               {item.non_gradable_reason_code && <div><span>Non-gradable reason</span><b>{item.non_gradable_reason_code.replaceAll("_", " ")}: {item.non_gradable_reason_detail || "No additional detail"}</b></div>}
@@ -852,27 +893,30 @@ function Drawer({
                   </div>
                 ))}
             </section>
-            <section className="panel">
-              <p className="eyebrow">REVIEW CONTROLS</p>
-              <input
-                placeholder="Override score (optional)"
-                value={score}
-                onChange={(e) => setScore(e.target.value)}
-              />
-              <textarea
-                className="review-notes"
-                placeholder="Review notes"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-              <div className="review-actions">
-                <button className="primary" onClick={() => review("pass")}>
-                  Pass
-                </button>
-                <button onClick={() => review("fail")}>Fail</button>
-              </div>
-              {message && <p className="success-text">{message}</p>}
-            </section>
+            {((item.final_result || item.overall_status) === "REVIEW_REQUIRED" && canReview) && (
+              <section className="panel review-controls-panel">
+                <p className="eyebrow">REVIEW CONTROLS</p>
+                <p>Make an authorized final decision. The automated score and result remain unchanged for audit.</p>
+                <label htmlFor="manual-review-reason">Review reason</label>
+                <textarea
+                  id="manual-review-reason"
+                  className="review-notes"
+                  placeholder="Required: briefly explain the manual decision"
+                  value={notes}
+                  disabled={savingReview}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+                <div className="review-actions">
+                  <button className="manual-pass" disabled={savingReview || notes.trim().length < 3} onClick={() => review("PASS")}>
+                    {savingReview ? "Saving…" : "Mark as Pass"}
+                  </button>
+                  <button className="manual-fail" disabled={savingReview || notes.trim().length < 3} onClick={() => review("FAIL")}>
+                    {savingReview ? "Saving…" : "Mark as Fail"}
+                  </button>
+                </div>
+              </section>
+            )}
+            {message && <p className={reviewError ? "form-error" : "success-text"}>{message}</p>}
           </>
         )}
       </aside>
@@ -880,35 +924,40 @@ function Drawer({
   );
 }
 function App() {
-  const [user, setUser] = useState<string | null>(null);
-  const [checking, setChecking] = useState(true);
-  const [rangeDays, setRangeDays] = useState(90);
-  const [filters, setFilters] = useState(emptyFilters);
-
-  const [options, setOptions] = useState<FilterOptions>({
-    dialers: [],
-    campaigns: [],
-    clients: [],
-    teams: [],
-    agents: [],
-    results: [],
-    agents_by_team: {},
-  });
-
-  const [dashboard, setDashboard] =
-    useState<Dashboard>(emptyDashboard);
-
-  const [calls, setCalls] = useState<Call[]>([]);
-  const [page, setPage] = useState<Page>("overview");
-  const [selected, setSelected] = useState<number | null>(null);
-  const [error, setError] = useState("");
-
+  const [user, setUser] = useState<string | null>(null),
+    [canReview, setCanReview] = useState(false),
+    [checking, setChecking] = useState(true),
+    [filters, setFilters] = useState(emptyFilters),
+    [options, setOptions] = useState<FilterOptions>({
+      dialers: [],
+      campaigns: [],
+      clients: [],
+      teams: [],
+      agents: [],
+      results: [],
+      raw_dispositions: [],
+      canonical_dispositions: [],
+      disposition_resolution_statuses: [],
+      agents_by_team: {},
+    }),
+    [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
+    [calls, setCalls] = useState<Call[]>([]),
+    [page, setPage] = useState<Page>("overview"),
+    [selected, setSelected] = useState<number | null>(null),
+    [searchDraft, setSearchDraft] = useState(""),
+    [loading, setLoading] = useState(false),
+    [rangeDays, setRangeDays] = useState(90),
+    [refreshKey, setRefreshKey] = useState(0),
+    [error, setError] = useState("");
   useEffect(() => {
-    api<{ username: string }>("/api/v1/auth/me")
-      .then((x) => setUser(x.username))
+    api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
+      .then((x) => { setUser(x.username); setCanReview(x.can_review); })
       .catch(() => {})
       .finally(() => setChecking(false));
   }, []);
+  useEffect(() => {
+    setSearchDraft(filters.q);
+  }, [filters.q]);
   useEffect(() => {
     if (!user) return;
     const query = new URLSearchParams(
@@ -923,14 +972,22 @@ function App() {
     query.set("date_to", dateTo.toISOString().slice(0, 10));
 
     const optionQuery = new URLSearchParams();
-
-    if (filters.dialer !== "all")
-      optionQuery.set("dialer", filters.dialer);
+    const callQuery = new URLSearchParams(query);
+    if (filters.q) {
+      query.delete("q");
+      query.set("search", filters.q);
+      query.set("search_type", "auto");
+      callQuery.delete("q");
+      callQuery.set("search", filters.q);
+      callQuery.set("search_type", "auto");
+    }
+    if (filters.dialer !== "all") optionQuery.set("dialer", filters.dialer);
     if (filters.campaign !== "all")
       optionQuery.set("campaign", filters.campaign);
+    setLoading(true);
     Promise.all([
       api<Dashboard>(`/api/v1/dashboard?${query}`),
-      api<{ items: Call[] }>(`/api/v1/calls?limit=100&${query}`),
+      api<{ items: Call[] }>(`/api/v1/calls?limit=100&${callQuery}`),
       api<FilterOptions>(`/api/v1/dashboard/filter-options?${optionQuery}`),
     ])
       .then(([data, callData, filterData]) => {
@@ -941,10 +998,11 @@ function App() {
       })
       .catch((err) =>
         setError(err instanceof Error ? err.message : "Dashboard unavailable"),
-      );
-  }, [user, filters, rangeDays]);
+      )
+      .finally(() => setLoading(false));
+  }, [user, filters, rangeDays, refreshKey]);
   if (checking) return <div className="app-loading">Loading...</div>;
-  if (!user) return <Login done={setUser} />;
+  if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;
   const reviewCount = Math.round((summary.total * summary.review_rate) / 100);
   return (
@@ -964,10 +1022,30 @@ function App() {
           <span className="hero-glyph">Q</span>
           <h2>How is the call center performing?</h2>
           <p>Your dialer recordings are collected and evaluated automatically. Review recent results,<br /> investigate exceptions, and keep every score auditable.</p>
-          <div className="report-search">
-            <span>Ask about evaluations, agents, or campaigns...</span>
-            <button onClick={() => setPage("evaluations")}>View reports</button>
-          </div>
+          <form className="overview-recording-search" onSubmit={(event) => {
+            event.preventDefault();
+            setFilters({ ...filters, q: searchDraft.trim() });
+          }}>
+            <label htmlFor="overview-recording-search">Search by Lead ID or Phone Number</label>
+            <div>
+              <input
+                id="overview-recording-search"
+                type="search"
+                value={searchDraft}
+                placeholder="Search by Lead ID or Phone Number"
+                onChange={(event) => setSearchDraft(event.target.value)}
+                aria-invalid={Boolean(error)}
+              />
+              <button className="primary" type="submit" disabled={loading || !searchDraft.trim()}>
+                {loading ? "Searching…" : "Search"}
+              </button>
+              {(filters.q || searchDraft) && <button type="button" onClick={() => {
+                setSearchDraft("");
+                setFilters({ ...filters, q: "" });
+              }}>Clear search</button>}
+            </div>
+            {filters.q && <small>{loading ? "Loading matching recordings…" : `${calls.length} matching recording${calls.length === 1 ? "" : "s"}`}</small>}
+          </form>
         </section>
         <section className="metrics overview-metrics">
           <Metric
@@ -1039,6 +1117,7 @@ function App() {
           <Bars title="Agent performance" items={dashboard.by_agent} />
           <Bars title="Team performance" items={dashboard.by_team} />
           <Bars title="Calibration usage" items={dashboard.by_calibration} />
+          <Bars title="Disposition outcomes" items={dashboard.by_disposition} />
         </section>
         <Calls items={calls} onOpen={setSelected} />
         </>}
@@ -1057,7 +1136,7 @@ function App() {
         {page === "regrade" && <RegradePage />}
       </main>
       {selected && (
-        <Drawer id={selected} user={user} close={() => setSelected(null)} />
+        <Drawer id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
       )}
     </div>
   );

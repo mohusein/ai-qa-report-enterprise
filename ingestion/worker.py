@@ -27,12 +27,58 @@ from ingestion.call_grouping import (
     finish_group, recover_stale_grading, store_segment_transcript,
 )
 from program_calibration import grade_program_call, grading_failure_result
+from calibration_routing import select_calibration
 from ingestion.graded_backup import backup_pending_recordings
 from audio_validation import prepare_audio_for_transcription, normalize_audio_for_retry
 
 
 class EmptyTranscriptionError(RuntimeError):
     pass
+
+
+def resolve_agent_identity(transcript: str, metadata: dict, extracted: dict | None = None) -> dict:
+    """Separate transcript-supported identity from trusted VICIdial fallback data."""
+    extracted = extracted or {}
+    spoken = str(extracted.get("agent_name") or "").strip()
+    evidence = str(extracted.get("evidence") or "").strip()
+    customer = str(metadata.get("customer_name") or "").strip()
+    metadata_name = str(metadata.get("metadata_agent_name") or "").strip()
+    username = str(metadata.get("agent_username") or "").strip()
+    transcript_folded = transcript.casefold()
+    evidence_supported = bool(
+        spoken and spoken.casefold() in transcript_folded
+        and evidence and evidence.casefold() in transcript_folded
+        and (not customer or spoken.casefold() != customer.casefold())
+    )
+    if evidence_supported:
+        source = (
+            "spoken_metadata_match"
+            if metadata_name and spoken.casefold() == metadata_name.casefold()
+            else "spoken_self_introduction"
+        )
+        return {
+            "agent_name": spoken, "spoken_agent_name": spoken,
+            "agent_name_source": source,
+            "agent_name_confidence": int(extracted.get("confidence") or 0),
+            "agent_name_evidence": evidence,
+        }
+    if metadata_name:
+        return {
+            "agent_name": metadata_name, "spoken_agent_name": None,
+            "agent_name_source": "vicidial_full_name_fallback",
+            "agent_name_confidence": 60, "agent_name_evidence": "",
+        }
+    if username:
+        return {
+            "agent_name": username.capitalize(), "spoken_agent_name": None,
+            "agent_name_source": "username_fallback",
+            "agent_name_confidence": 25, "agent_name_evidence": "",
+        }
+    return {
+        "agent_name": "Unknown Agent", "spoken_agent_name": None,
+        "agent_name_source": "unknown", "agent_name_confidence": 0,
+        "agent_name_evidence": "",
+    }
 
 
 def transcribe_validated_audio(engine: QAEngine, source_path: Path) -> tuple[str, dict]:
@@ -100,11 +146,19 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> d
     """Route every call through the active VA, Debt, or Magnolia profiles."""
     if not metadata.get("agent_name"):
         identity = engine.extract_agent_name(transcript, metadata)
-        if identity.get("agent_name"):
-            metadata["agent_name"] = identity["agent_name"]
-            metadata["agent_name_confidence"] = identity.get("confidence")
-            metadata["agent_name_evidence"] = identity.get("evidence")
-    return grade_program_call(transcript, metadata)
+        metadata.update(resolve_agent_identity(transcript, metadata, identity))
+    route = select_calibration(metadata, transcript)
+    metadata.update(route)
+    if not route.get("selected_calibration"):
+        return {
+            **route, "program": None, "score": None,
+            "overall_status": "REVIEW_REQUIRED", "grading_status": "REVIEW_REQUIRED",
+            "review_required": True,
+            "review_reason": route.get("calibration_selection_reason"),
+            "is_gradable": False, "criteria": [],
+            "summary": "Calibration routing could not be resolved from authoritative call metadata.",
+        }
+    return grade_program_call(transcript, metadata, route.get("selected_calibration"))
 
 
 # Uses concurrency to process multiple recordings instead of one at a time.

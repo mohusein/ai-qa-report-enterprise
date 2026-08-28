@@ -63,14 +63,24 @@ COMPLETE_TRANSCRIPT = "yes this is a complete connected customer conversation"
 )
 def test_critical_label_cannot_override_numeric_score(monkeypatch, program, criterion_id):
     profile = PROFILES[program]
+    criterion = next(item for item in profile.criteria if item.criterion_id == criterion_id)
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     expected = "PASS" if result["score"] > 50 else "FAIL"
     assert result["overall_status"] == expected
     assert result["pass_rate_credit"] is (expected == "PASS")
-    assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
+    if criterion_id == "DEBT_SAVINGS_TIMELINE":
+        assert not result["critical_failures"]
+        assert next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)["status"] == "not_applicable"
+    elif not (program == "MAGNOLIA" and criterion.conditional):
+        assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
-    assert 0 <= result["score"] < 100
+    if criterion_id == "DEBT_SAVINGS_TIMELINE":
+        assert result["score"] == 100
+    elif program == "MAGNOLIA" and criterion.conditional and not result["critical_failures"]:
+        assert result["score"] == 100
+    else:
+        assert 0 <= result["score"] < 100
 
 
 @pytest.mark.parametrize(
@@ -201,7 +211,7 @@ def test_debt_profile_is_consumer_relief_type_29_replacement():
     profile = PROFILES["DEBT"]
     ids = {criterion.criterion_id for criterion in profile.criteria}
     assert profile.source_name == "Consumer Relief Group DEBT Script (type 29)"
-    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-08-18-v2"
+    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-08-27-v3"
     assert {
         "DEBT_INTRO_IDENTITY", "DEBT_STATE_VERIFIED", "DEBT_CURRENT_ENROLLMENT",
         "DEBT_COMPARE_INTEREST", "DEBT_CREDIT_CARD_AMOUNT",

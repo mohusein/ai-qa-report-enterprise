@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import sqlite3
@@ -15,6 +16,8 @@ DB_PATH = config.DB_PATH  # compatibility for tests and local overrides
 
 #modifed the group to accept multiple segmented files
 _INGESTION_GROUP_COLUMNS = {
+
+    "lead_id": "TEXT",
 
     "source_linkedid": "TEXT",
     "source_interaction_id": "TEXT",
@@ -48,6 +51,12 @@ _INGESTION_GROUP_COLUMNS = {
     "backup_checksum_sha256": "TEXT",
     "backup_error": "TEXT",
     "backed_up_at": "TEXT",
+    "raw_disposition": "TEXT",
+    "canonical_disposition": "TEXT",
+    "disposition_description": "TEXT",
+    "disposition_resolution_status": "TEXT",
+    "disposition_source_table": "TEXT",
+    "disposition_source_call_id": "TEXT",
 }
 
 
@@ -193,8 +202,12 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     review_status TEXT NOT NULL DEFAULT 'pending', reviewed_by TEXT,
     reviewed_at TEXT, rubric_version TEXT, model_name TEXT,
     calibration_program TEXT, overall_status TEXT, pass_rate_credit INTEGER,
+    automated_score REAL, automated_result TEXT, final_result TEXT,
+    review_required INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
+    decision_source TEXT NOT NULL DEFAULT 'automatic',
     source_dialer TEXT, campaign_id TEXT, list_id TEXT,
     selected_calibration TEXT, calibration_selection_method TEXT,
+    calibration_key TEXT, calibration_selection_reason TEXT,
     calibration_routing_error TEXT, recording_id TEXT, disposition TEXT,
     transcript_status TEXT, transcript_length INTEGER, grading_status TEXT,
     review_reason TEXT, processing_error TEXT, is_gradable INTEGER,
@@ -227,13 +240,15 @@ CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
     evaluation_id INTEGER NOT NULL, reviewer TEXT NOT NULL, action TEXT NOT NULL,
     previous_score INTEGER, new_score INTEGER, notes TEXT NOT NULL,
+    previous_result TEXT, new_result TEXT, decision_source TEXT NOT NULL DEFAULT 'manual',
+    request_fingerprint TEXT,
     created_at TEXT NOT NULL,
     FOREIGN KEY (evaluation_id) REFERENCES CallEvaluations(evaluation_id)
 );
 CREATE TABLE IF NOT EXISTS IngestedRecordings (
     ingestion_id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT NOT NULL, remote_path TEXT NOT NULL, filename TEXT NOT NULL,
-    source_call_id TEXT, record_id TEXT, agent_username TEXT,
+    source_call_id TEXT, record_id TEXT, agent_username TEXT, lead_id TEXT,
     source_linkedid TEXT, source_interaction_id TEXT, source_session_id TEXT,
     source_uniqueid TEXT, source_conversation_id TEXT, call_group_id TEXT, call_ended_at TEXT,
     parent_call_id TEXT, segment_number INTEGER, total_segments INTEGER,
@@ -255,6 +270,9 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     backup_remote_path TEXT, backup_checksum_sha256 TEXT,
     backup_error TEXT, backed_up_at TEXT,
     last_error TEXT, metadata_json TEXT NOT NULL DEFAULT '{}',
+    raw_disposition TEXT, canonical_disposition TEXT,
+    disposition_description TEXT, disposition_resolution_status TEXT,
+    disposition_source_table TEXT, disposition_source_call_id TEXT,
     discovered_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(source, remote_path)
 );
@@ -319,11 +337,19 @@ def init_db():
                 "calibration_program": "TEXT",
                 "overall_status": "TEXT",
                 "pass_rate_credit": "INTEGER",
+                "automated_score": "REAL",
+                "automated_result": "TEXT",
+                "final_result": "TEXT",
+                "review_required": "INTEGER NOT NULL DEFAULT 0",
+                "reviewed": "INTEGER NOT NULL DEFAULT 0",
+                "decision_source": "TEXT NOT NULL DEFAULT 'automatic'",
                 "source_dialer": "TEXT",
                 "campaign_id": "TEXT",
                 "list_id": "TEXT",
                 "selected_calibration": "TEXT",
                 "calibration_selection_method": "TEXT",
+                "calibration_key": "TEXT",
+                "calibration_selection_reason": "TEXT",
                 "calibration_routing_error": "TEXT",
                 "recording_id": "TEXT",
                 "disposition": "TEXT",
@@ -351,6 +377,31 @@ def init_db():
                 conn.execute(
                     f"ALTER TABLE IngestedRecordings ADD COLUMN IF NOT EXISTS {name} {definition}"
                 )
+            for name, definition in {
+                "previous_result": "TEXT", "new_result": "TEXT",
+                "decision_source": "TEXT NOT NULL DEFAULT 'manual'",
+                "request_fingerprint": "TEXT",
+            }.items():
+                conn.execute(
+                    f"ALTER TABLE EvaluationReviews ADD COLUMN IF NOT EXISTS {name} {definition}"
+                )
+            conn.execute(
+                """CREATE OR REPLACE FUNCTION qa_fill_ingestion_lead_id()
+                   RETURNS trigger AS $$
+                   BEGIN
+                     IF NEW.lead_id IS NULL AND NEW.metadata_json IS NOT NULL THEN
+                       NEW.lead_id := NULLIF(NEW.metadata_json::jsonb ->> 'lead_id', '');
+                     END IF;
+                     RETURN NEW;
+                   END;
+                   $$ LANGUAGE plpgsql"""
+            )
+            conn.execute("DROP TRIGGER IF EXISTS trg_fill_ingestion_lead_id ON IngestedRecordings")
+            conn.execute(
+                """CREATE TRIGGER trg_fill_ingestion_lead_id
+                   BEFORE INSERT OR UPDATE OF metadata_json, lead_id ON IngestedRecordings
+                   FOR EACH ROW EXECUTE FUNCTION qa_fill_ingestion_lead_id()"""
+            )
         # Older releases made source_call_id unique. A shared conversation ID
         # must be allowed on every recording leg.
         conn.execute("DROP INDEX IF EXISTS idx_ingestion_source_call")
@@ -374,18 +425,95 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_ingestion_fallback_match "
             "ON IngestedRecordings(source, normalized_caller_phone, "
             "normalized_agent_id, call_started_at)",
+            "CREATE INDEX IF NOT EXISTS idx_ingestion_disposition "
+            "ON IngestedRecordings(source, canonical_disposition, disposition_resolution_status)",
+            "CREATE INDEX IF NOT EXISTS idx_ingestion_disposition_call "
+            "ON IngestedRecordings(source, disposition_source_call_id)",
+            "CREATE INDEX IF NOT EXISTS idx_ingestion_source_lead "
+            "ON IngestedRecordings(source, lead_id)",
         ):
             conn.execute(sql)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_evaluation_conversion "
             "ON CallEvaluations(conversion_status)"
         )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_review_request_fingerprint "
+            "ON EvaluationReviews(request_fingerprint) WHERE request_fingerprint IS NOT NULL"
+        )
+        conn.execute(
+            """UPDATE CallEvaluations SET
+               automated_score=COALESCE(automated_score,qa_score),
+               automated_result=COALESCE(automated_result,overall_status),
+               final_result=COALESCE(final_result,overall_status),
+               review_required=CASE WHEN overall_status='REVIEW_REQUIRED'
+                 OR review_status='needs_review' THEN 1 ELSE review_required END"""
+        )
         _backfill_rubric_scores(conn)
+        disposition_report = _backfill_dispositions(conn)
+        print(json.dumps({"event": "disposition_backfill", **disposition_report}), flush=True)
+        lead_report = _backfill_lead_ids(conn)
+        print(json.dumps({"event": "lead_id_backfill", **lead_report}), flush=True)
         final_result_report = _backfill_final_results(conn)
         print(json.dumps({"event": "final_result_backfill", **final_result_report}), flush=True)
         conn.commit()
     finally:
         conn.close()
+
+
+def _backfill_dispositions(conn) -> dict[str, int]:
+    """Populate normalized fields without modifying original disposition metadata."""
+    from dispositions import normalize_disposition
+
+    rows = conn.execute(
+        "SELECT ingestion_id, source, metadata_json, raw_disposition, canonical_disposition "
+        "FROM IngestedRecordings WHERE canonical_disposition IS NULL"
+    ).fetchall()
+    changed = 0
+    skipped_unverified = 0
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metadata = {}
+        raw = row["raw_disposition"] or metadata.get("raw_disposition")
+        if not (raw and metadata.get("disposition_source_table") and metadata.get("disposition_source_call_id")):
+            skipped_unverified += 1
+            continue
+        normalized = normalize_disposition(raw, row["source"])
+        conn.execute(
+            """UPDATE IngestedRecordings SET raw_disposition=?, canonical_disposition=?,
+               disposition_description=?, disposition_resolution_status=?
+               WHERE ingestion_id=? AND canonical_disposition IS NULL""",
+            (
+                normalized.raw_code, normalized.canonical_code, normalized.description,
+                normalized.resolution_status, row["ingestion_id"],
+            ),
+        )
+        changed += 1
+    return {"inspected": len(rows), "changed": changed, "skipped_unverified": skipped_unverified}
+
+
+def _backfill_lead_ids(conn) -> dict[str, int]:
+    """Idempotently copy source-scoped Lead IDs out of existing metadata."""
+    rows = conn.execute(
+        "SELECT ingestion_id, metadata_json FROM IngestedRecordings WHERE lead_id IS NULL"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        lead_id = str(metadata.get("lead_id") or "").strip()
+        if not lead_id:
+            continue
+        conn.execute(
+            "UPDATE IngestedRecordings SET lead_id=? WHERE ingestion_id=? AND lead_id IS NULL",
+            (lead_id, row["ingestion_id"]),
+        )
+        changed += 1
+    return {"inspected": len(rows), "changed": changed}
 
 
 def _backfill_final_results(conn) -> dict[str, int]:
@@ -399,21 +527,24 @@ def _backfill_final_results(conn) -> dict[str, int]:
     )""")
     rows = conn.execute(
         "SELECT evaluation_id,qa_score,overall_status,grading_status,grading_json,"
+        "review_status,decision_source,"
         "processing_error,calibration_routing_error,review_reason,transcript_status "
         "FROM CallEvaluations"
     ).fetchall()
     changed = 0
     for row in rows:
+        if row["decision_source"] == "manual":
+            continue
         try:
             grading = json.loads(row["grading_json"] or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             grading = {}
         score = numeric_score(row["qa_score"])
         previous = row["overall_status"]
-        final = determine_final_result(
-            score,
-            is_hangup=previous == "HANGUP",
-            is_gradable=previous != "NON_GRADABLE",
+        final = "REVIEW_REQUIRED" if (
+            previous == "REVIEW_REQUIRED" or row["review_status"] == "needs_review"
+        ) else determine_final_result(
+            score, is_hangup=previous == "HANGUP", is_gradable=previous != "NON_GRADABLE",
         )
         if previous != final or row["grading_status"] != final:
             changed += 1
@@ -429,10 +560,13 @@ def _backfill_final_results(conn) -> dict[str, int]:
             conn.execute(
                 """UPDATE CallEvaluations SET qa_score=?, overall_status=?,grading_status=?,
                    pass_rate_credit=?,
-                   review_status=CASE WHEN review_status='needs_review' THEN 'pending' ELSE review_status END,
-                   review_reason=NULL, processing_error=NULL, calibration_routing_error=NULL
+                   review_status=CASE WHEN review_status='needs_review' AND ?!='REVIEW_REQUIRED'
+                     THEN 'pending' ELSE review_status END,
+                   review_reason=CASE WHEN ?='REVIEW_REQUIRED' THEN review_reason ELSE NULL END,
+                   processing_error=CASE WHEN ?='REVIEW_REQUIRED' THEN processing_error ELSE NULL END,
+                   calibration_routing_error=CASE WHEN ?='REVIEW_REQUIRED' THEN calibration_routing_error ELSE NULL END
                    WHERE evaluation_id=?""",
-                (score, final, final, credit, row["evaluation_id"]),
+                (score, final, final, credit, final, final, final, final, row["evaluation_id"]),
             )
         else:
             conn.execute(
@@ -454,11 +588,19 @@ def _migrate_sqlite(conn):
         "calibration_program": "TEXT",
         "overall_status": "TEXT",
         "pass_rate_credit": "INTEGER",
+        "automated_score": "REAL",
+        "automated_result": "TEXT",
+        "final_result": "TEXT",
+        "review_required": "INTEGER NOT NULL DEFAULT 0",
+        "reviewed": "INTEGER NOT NULL DEFAULT 0",
+        "decision_source": "TEXT NOT NULL DEFAULT 'automatic'",
         "source_dialer": "TEXT",
         "campaign_id": "TEXT",
         "list_id": "TEXT",
         "selected_calibration": "TEXT",
         "calibration_selection_method": "TEXT",
+        "calibration_key": "TEXT",
+        "calibration_selection_reason": "TEXT",
         "calibration_routing_error": "TEXT",
         "recording_id": "TEXT",
         "disposition": "TEXT",
@@ -490,6 +632,13 @@ def _migrate_sqlite(conn):
     for name, definition in definitions.items():
         if name not in ingestion_columns:
             conn.execute(f"ALTER TABLE IngestedRecordings ADD COLUMN {name} {definition}")
+    review_columns = {row[1] for row in conn.execute("PRAGMA table_info(EvaluationReviews)")}
+    for name, definition in {
+        "previous_result": "TEXT", "new_result": "TEXT",
+        "decision_source": "TEXT NOT NULL DEFAULT 'manual'", "request_fingerprint": "TEXT",
+    }.items():
+        if name not in review_columns:
+            conn.execute(f"ALTER TABLE EvaluationReviews ADD COLUMN {name} {definition}")
 # changed to track and up date the database state of a remote recording file during the ingestion process
 def observe_remote_recording(
     conn: Any,
@@ -550,6 +699,7 @@ def observe_remote_recording(
                 source_call_id,
                 record_id,
                 agent_username,
+                lead_id,
                 source_linkedid,
                 source_interaction_id,
                 source_session_id,
@@ -566,16 +716,22 @@ def observe_remote_recording(
                 remote_size,
                 remote_modified_at,
                 metadata_json,
+                raw_disposition,
+                canonical_disposition,
+                disposition_description,
+                disposition_resolution_status,
+                disposition_source_table,
+                disposition_source_call_id,
                 discovered_at,
                 updated_at
             )
             VALUES (
-                ?, ?, ?,
+                ?, ?, ?, ?,
                 ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?,
-                ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             """,
             (
@@ -585,6 +741,7 @@ def observe_remote_recording(
                 metadata.get("source_call_id"),
                 metadata.get("record_id"),
                 metadata.get("agent_username"),
+                metadata.get("lead_id"),
                 metadata.get("linkedid"),
                 metadata.get("interaction_id"),
                 metadata.get("session_id"),
@@ -601,6 +758,12 @@ def observe_remote_recording(
                 remote_size,
                 remote_modified_at,
                 json.dumps(metadata),
+                metadata.get("raw_disposition"),
+                metadata.get("canonical_disposition"),
+                metadata.get("disposition_description"),
+                metadata.get("disposition_resolution_status"),
+                metadata.get("disposition_source_table"),
+                metadata.get("disposition_source_call_id"),
                 now,
                 now,
             ),
@@ -624,10 +787,17 @@ def observe_remote_recording(
                 source_call_id = ?,
                 record_id = ?,
                 agent_username = ?,
+                lead_id = ?,
                 parent_call_id = ?,
                 segment_number = ?,
                 total_segments = ?,
                 recording_scope = ?,
+                raw_disposition = ?,
+                canonical_disposition = ?,
+                disposition_description = ?,
+                disposition_resolution_status = ?,
+                disposition_source_table = ?,
+                disposition_source_call_id = ?,
                 metadata_json = ?,
                 updated_at = ?,
                 status = CASE
@@ -647,10 +817,17 @@ def observe_remote_recording(
                 metadata.get("source_call_id"),
                 metadata.get("record_id"),
                 metadata.get("agent_username"),
+                metadata.get("lead_id"),
                 metadata.get("parent_call_id"),
                 segment_number,
                 total_segments,
                 metadata.get("recording_scope"),
+                metadata.get("raw_disposition"),
+                metadata.get("canonical_disposition"),
+                metadata.get("disposition_description"),
+                metadata.get("disposition_resolution_status"),
+                metadata.get("disposition_source_table"),
+                metadata.get("disposition_source_call_id"),
                 json.dumps(metadata),
                 now,
                 unchanged,
@@ -732,6 +909,7 @@ ALLOWED_STATUSES = {
     "completed", "failed",
     # Accepted while older rows/connectors are migrated.
     "downloaded", "download_failed", "processing", "process_failed",
+    "excluded_non_xfer", "disposition_unresolved",
 }
 
 
@@ -844,12 +1022,13 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             qa_feedback, qa_summary, grading_json, conversion_status, empathy_score,
             review_status, rubric_version, model_name, calibration_program,
             overall_status, pass_rate_credit, source_dialer, campaign_id, list_id,
-            selected_calibration, calibration_selection_method, calibration_routing_error,
+            selected_calibration, calibration_selection_method, calibration_key,
+            calibration_selection_reason, calibration_routing_error,
             recording_id, disposition, transcript_status, transcript_length,
             grading_status, review_reason, processing_error, is_gradable,
             non_gradable_reason_code, non_gradable_reason_detail, audio_format,
             audio_duration_seconds, audio_validation_status, transcript_word_count)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(call_uuid) DO UPDATE SET
             call_group_id=excluded.call_group_id,
             agent_name=excluded.agent_name, agent_id=excluded.agent_id,
@@ -862,24 +1041,36 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             qa_feedback=excluded.qa_feedback, qa_summary=excluded.qa_summary,
             grading_json=excluded.grading_json,
             conversion_status=excluded.conversion_status,
-            empathy_score=excluded.empathy_score, review_status=excluded.review_status,
-            reviewed_by=NULL, reviewed_at=NULL, rubric_version=excluded.rubric_version,
+            empathy_score=excluded.empathy_score,
+            review_status=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.review_status ELSE excluded.review_status END,
+            reviewed_by=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.reviewed_by ELSE NULL END,
+            reviewed_at=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.reviewed_at ELSE NULL END,
+            rubric_version=excluded.rubric_version,
             model_name=excluded.model_name,
             calibration_program=excluded.calibration_program,
-            overall_status=excluded.overall_status,
-            pass_rate_credit=excluded.pass_rate_credit,
+            overall_status=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.overall_status ELSE excluded.overall_status END,
+            pass_rate_credit=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.pass_rate_credit ELSE excluded.pass_rate_credit END,
             source_dialer=excluded.source_dialer,
             campaign_id=excluded.campaign_id,
             list_id=excluded.list_id,
             selected_calibration=excluded.selected_calibration,
             calibration_selection_method=excluded.calibration_selection_method,
+            calibration_key=excluded.calibration_key,
+            calibration_selection_reason=excluded.calibration_selection_reason,
             calibration_routing_error=excluded.calibration_routing_error,
             recording_id=excluded.recording_id,
             disposition=excluded.disposition,
             transcript_status=excluded.transcript_status,
             transcript_length=excluded.transcript_length,
-            grading_status=excluded.grading_status,
-            review_reason=excluded.review_reason,
+            grading_status=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.grading_status ELSE excluded.grading_status END,
+            review_reason=CASE WHEN CallEvaluations.decision_source='manual'
+              THEN CallEvaluations.review_reason ELSE excluded.review_reason END,
             processing_error=excluded.processing_error,
             is_gradable=excluded.is_gradable,
             non_gradable_reason_code=excluded.non_gradable_reason_code,
@@ -903,6 +1094,8 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          analysis.get("list_id") or metadata.get("list_id"),
          analysis.get("selected_calibration") or analysis.get("program"),
          analysis.get("calibration_selection_method"),
+         analysis.get("calibration_key") or analysis.get("selected_calibration") or analysis.get("program"),
+         analysis.get("calibration_selection_reason"),
          analysis.get("calibration_routing_error"),
          metadata.get("recording_id") or next(iter(metadata.get("recording_ids") or []), None),
          metadata.get("transfer_status") or metadata.get("disposition"),
@@ -922,94 +1115,81 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             "UPDATE CallEvaluations SET grading_version=? WHERE call_uuid=?",
             (analysis.get("grading_version"), call_uuid),
         )
-    conn.commit()
-
-REVIEW_NOTES_DIR = Path("review_notes")
-
-
-def save_review_notes(
-    evaluation_id: int,
-    reviewer: str,
-    action: str,
-    notes: str,
-    created_at: str,
-) -> None:
-    REVIEW_NOTES_DIR.mkdir(parents=True, exist_ok=True)
-
-    file_path = REVIEW_NOTES_DIR / f"evaluation_{evaluation_id}.txt"
-
-    with file_path.open("a", encoding="utf-8") as file:
-        file.write(
-            f"Date: {created_at}\n"
-            f"Reviewer: {reviewer}\n"
-            f"Action: {action.upper()}\n"
-            f"Notes: {notes}\n"
-            f"{'-' * 60}\n"
-        )
-
-
-def submit_review(conn, evaluation_id, reviewer, action, notes, new_score=None):
-    reviewer, notes = reviewer.strip(), notes.strip()
-    if not reviewer or not notes:
-        raise ValueError("Reviewer and review notes are required.")
-    if action not in {"Pass","Fail"}:
-        raise ValueError("Review action must be pass or fail.")
-    row = conn.execute(
-        "SELECT qa_score FROM CallEvaluations WHERE evaluation_id=?", (evaluation_id,)
-    ).fetchone()
-    if row is None:
-        raise ValueError("Evaluation not found.")
-    previous_score = row["qa_score"]
-
-    if action == "pass":
-        final_score = int(new_score) if new_score is not None else 100
-    else:
-        final_score = int(new_score) if new_score is not None else 0
-
-    if not 0 <= final_score <= 100:
-        raise ValueError("Review score must be between 0 and 100.")
-
-    now = utc_now()
-    result = "PASS" if action == "pass" else "FAIL"
-
     conn.execute(
-        """UPDATE CallEvaluations
-           SET qa_score=?,
-               overall_status=?,
-               review_status=?,
-               reviewed_by=?,
-               reviewed_at=?
-           WHERE evaluation_id=?""",
-        (
-            final_score,
-            result,
-            action,
-            reviewer,
-            now,
-            evaluation_id,
-        ),
-    )
-    conn.execute(
-        """INSERT INTO EvaluationReviews
-           (evaluation_id, reviewer, action, previous_score, new_score, notes, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (evaluation_id, reviewer, action, previous_score, final_score, notes, now),
+        """UPDATE CallEvaluations SET
+           automated_score=?, automated_result=?,
+           final_result=CASE WHEN decision_source='manual' THEN final_result ELSE ? END,
+           review_required=CASE WHEN decision_source='manual' THEN review_required ELSE ? END,
+           reviewed=CASE WHEN decision_source='manual' THEN reviewed ELSE 0 END,
+           decision_source=COALESCE(decision_source,'automatic')
+           WHERE call_uuid=?""",
+        (score, final_status, final_status, int(final_status == "REVIEW_REQUIRED"), call_uuid),
     )
     conn.commit()
 
-    #saves the notes connected to the 'pass' or 'fail' event
+
+def submit_review(conn, evaluation_id, reviewer, decision, reason):
+    """Atomically save a manual final decision while preserving automated grading."""
+    reviewer, reason = str(reviewer or "").strip(), str(reason or "").strip()
+    decision = str(decision or "").strip().upper()
+    if not reviewer:
+        raise ValueError("Authenticated reviewer is required.")
+    if decision not in {"PASS", "FAIL"}:
+        raise ValueError("Decision must be PASS or FAIL.")
+    if len(reason) < 3:
+        raise ValueError("A review reason of at least three characters is required.")
     try:
-        save_review_notes(
-            evaluation_id=evaluation_id,
-            reviewer=reviewer,
-            action=action,
-            notes=notes,
-            created_at=now,
+        row = conn.execute(
+            """SELECT e.qa_score,e.automated_score,e.automated_result,e.final_result,
+                      e.overall_status,e.review_status,e.review_required,e.reviewed,
+                      e.reviewed_by,e.review_reason,e.decision_source,
+                      EXISTS(SELECT 1 FROM IngestedRecordings r WHERE r.call_group_id=e.call_group_id
+                        AND UPPER(COALESCE(r.raw_disposition,''))='XFER') AS is_xfer
+               FROM CallEvaluations e WHERE e.evaluation_id=?""",
+            (evaluation_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError("Evaluation not found.")
+        if not bool(row["is_xfer"]):
+            raise ValueError("Only eligible XFER evaluations can receive a manual QA decision.")
+        already_same = (
+            row["decision_source"] == "manual" and row["final_result"] == decision
+            and row["reviewed_by"] == reviewer and row["review_reason"] == reason
         )
-    except Exception as exc:
-        print(
-            f"Unable to save review notes for evaluation {evaluation_id}: {exc}"
+        if already_same:
+            return {"status": "already_recorded", "evaluation_id": evaluation_id, "final_result": decision}
+        requires_review = (
+            bool(row["review_required"]) or row["review_status"] == "needs_review"
+            or row["overall_status"] == "REVIEW_REQUIRED" or row["decision_source"] == "manual"
         )
+        if not requires_review:
+            raise ValueError("This evaluation does not require manual review.")
+        previous_result = row["final_result"] or row["overall_status"]
+        now = utc_now()
+        fingerprint = hashlib.sha256(
+            f"{evaluation_id}|{reviewer}|{decision}|{reason}".encode("utf-8")
+        ).hexdigest()
+        conn.execute(
+            """UPDATE CallEvaluations SET overall_status=?,final_result=?,grading_status=?,
+               pass_rate_credit=?,review_status='reviewed',review_required=0,reviewed=1,
+               reviewed_by=?,reviewed_at=?,review_reason=?,decision_source='manual'
+               WHERE evaluation_id=?""",
+            (decision, decision, decision, int(decision == "PASS"), reviewer, now, reason, evaluation_id),
+        )
+        conn.execute(
+            """INSERT INTO EvaluationReviews
+               (evaluation_id,reviewer,action,previous_score,new_score,notes,created_at,
+                previous_result,new_result,decision_source,request_fingerprint)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (evaluation_id, reviewer, decision, row["qa_score"], row["qa_score"], reason, now,
+             previous_result, decision, "manual", fingerprint),
+        )
+        conn.commit()
+        return {"status": "recorded", "evaluation_id": evaluation_id, "final_result": decision}
+    except Exception:
+        conn.rollback()
+        raise
+
 
 def fetch_rows(sql: str, params=()):
     conn = get_connection()

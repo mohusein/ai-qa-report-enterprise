@@ -3,15 +3,19 @@ services:
     container_name: qa-web
     build: .
     image: qa-report:latest
-    network_mode: host
-    env_file: .env.docker
+    env_file: .env.destination
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+      DASHBOARD_AUTH_ENABLED: "${DASHBOARD_AUTH_ENABLED:-false}"
     volumes:
       - ./ingested_audio:/app/ingested_audio
       - ./ingested_audio:/home/jason/qa-report/ingested_audio
       - ./.ssh:/home/jason/qa-report/.ssh:ro
+    ports:
+      - "127.0.0.1:8502:8502"
+    networks:
+      - qa-report
     restart: unless-stopped
     init: true
     healthcheck:
@@ -24,8 +28,7 @@ services:
   worker:
     container_name: qa-worker
     image: qa-report:latest
-    network_mode: host
-    env_file: .env.docker
+    env_file: .env.destination
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
@@ -33,6 +36,8 @@ services:
       - ./ingested_audio:/app/ingested_audio
       - ./ingested_audio:/home/jason/qa-report/ingested_audio
       - ./.ssh:/home/jason/qa-report/.ssh:ro
+    networks:
+      - qa-report
     command: ["python", "ingestion_worker.py", "--continuous"]
     restart: unless-stopped
     init: true
@@ -43,16 +48,22 @@ services:
   vicidial-sync:
     container_name: qa-vicidial-sync
     image: qa-report:latest
-    network_mode: host
-    env_file: .env.docker
+    env_file: .env.destination
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
+    networks:
+      - qa-report
     command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "5"]
     restart: unless-stopped
     init: true
     depends_on:
       web:
         condition: service_healthy
+
+networks:
+  qa-report:
+    external: true
+    name: qa-report_default

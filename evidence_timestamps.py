@@ -38,7 +38,7 @@ def normalize_segments(raw_segments: Iterable[dict], duration: object = None) ->
             continue
         speaker = str(raw.get("speaker") or "").strip()
         if not speaker or speaker.upper() in {"UNKNOWN", "NONE", "NULL"}:
-            speaker = None
+            speaker = "Unknown Speaker"
         normalized.append({"start": start, "end": end, "text": str(raw["text"]).strip(), "speaker": speaker,
                            "ingestion_id": raw.get("ingestion_id"), "recording_id": raw.get("recording_id"),
                            "recording_start_seconds": raw.get("recording_start_seconds", start)})
