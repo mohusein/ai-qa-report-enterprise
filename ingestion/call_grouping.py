@@ -194,6 +194,8 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
     language = getattr(transcription_result, "language", None)
     confidence = getattr(transcription_result, "confidence", None)
     fallback_used = bool(getattr(transcription_result, "fallback_used", False))
+    request_id = getattr(transcription_result, "request_id", None)
+    zero_data_retention = getattr(transcription_result, "zero_data_retention", None)
     raw_segments = (
         transcription_result.segments_as_dicts()
         if transcription_result is not None else []
@@ -206,10 +208,12 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
            transcription_status='completed', transcribed_at=?,
            transcription_provider=?, transcription_model=?,
            transcription_segments_json=?, transcription_language=?,
-           transcription_fallback_used=?, transcription_confidence=?, updated_at=?
+           transcription_fallback_used=?, transcription_confidence=?,
+           transcription_request_id=?, transcription_zero_data_retention=?, updated_at=?
            WHERE ingestion_id=?""",
         (transcript, utc_now(), provider, model, json.dumps(segments), language,
-         int(fallback_used), confidence, utc_now(), ingestion_id),
+         int(fallback_used), confidence, request_id,
+         None if zero_data_retention is None else int(zero_data_retention), utc_now(), ingestion_id),
     )
     conn.commit()
 

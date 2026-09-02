@@ -22,7 +22,7 @@ from db import (
     utc_now,
     update_ingestion_status,
 )
-from transcription import WhisperServiceUnavailable
+from transcription import WhisperServiceUnavailable, TranscriptionRetryableError
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
@@ -240,17 +240,17 @@ def process_downloaded_batch(
             try:
                 transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
                 metadata.update(validation)
-            except WhisperServiceUnavailable:
+            except (WhisperServiceUnavailable, TranscriptionRetryableError):
                 raise
             except Exception as exc:
                 metadata.update({
                     "audio_validation_status": "error",
-                    "transcription_status": "error",
+                    "transcription_status": "permanent_failed",
                     "transcript_word_count": 0,
                     "processing_error": f"{type(exc).__name__}: transcription processing failed",
                 })
                 worker_conn.execute(
-                    "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
+                    "UPDATE IngestedRecordings SET metadata_json=?, transcription_status='permanent_failed' WHERE ingestion_id=?",
                     (json.dumps(metadata), ingestion_id),
                 )
                 worker_conn.commit()
@@ -321,15 +321,15 @@ def process_downloaded_batch(
                 "ingestion_id": ingestion_id,
             }
 
-        except WhisperServiceUnavailable as exc:
+        except (WhisperServiceUnavailable, TranscriptionRetryableError) as exc:
             print(
-                f"Whisper unavailable; recording requeued ingestion_id={ingestion_id}",
+                f"Transcription provider unavailable; recording requeued ingestion_id={ingestion_id}",
                 flush=True,
             )
             requeue_ingestion(
                 worker_conn,
                 ingestion_id,
-                "Whisper worker unavailable; retry scheduled",
+                "Transcription provider temporarily unavailable; retry scheduled",
                 WHISPER_RETRY_SECONDS,
             )
             return {

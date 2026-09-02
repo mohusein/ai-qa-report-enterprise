@@ -42,6 +42,8 @@ _INGESTION_GROUP_COLUMNS = {
     "transcription_language": "TEXT",
     "transcription_fallback_used": "INTEGER NOT NULL DEFAULT 0",
     "transcription_confidence": "REAL",
+    "transcription_request_id": "TEXT",
+    "transcription_zero_data_retention": "INTEGER",
     "next_attempt_at": "TEXT",
     "backup_status": "TEXT NOT NULL DEFAULT 'pending'",
     "backup_attempts": "INTEGER NOT NULL DEFAULT 0",
@@ -256,6 +258,7 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     transcription_segments_json TEXT, transcription_language TEXT,
     transcription_fallback_used INTEGER NOT NULL DEFAULT 0,
     transcription_confidence REAL, next_attempt_at TEXT,
+    transcription_request_id TEXT, transcription_zero_data_retention INTEGER,
     loan_type_hint TEXT, call_started_at TEXT, lead_phone TEXT,
     remote_size INTEGER NOT NULL, remote_modified_at INTEGER NOT NULL,
     stable_observations INTEGER NOT NULL DEFAULT 1,
@@ -931,7 +934,7 @@ def update_ingestion_status(conn, ingestion_id, status, *, checksum=None,
 def recover_stale_processing(conn, stale_minutes: int):
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
     cursor = conn.execute(
-        """UPDATE IngestedRecordings SET status='queued',
+        """UPDATE IngestedRecordings SET status='queued', transcription_status='retryable_failed',
            last_error='Worker lease expired; returned to queue',
            processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
            next_attempt_at=?, updated_at=?
@@ -968,7 +971,7 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
         ).fetchall()
     for row in rows:
         conn.execute(
-            """UPDATE IngestedRecordings SET status='transcribing',
+            """UPDATE IngestedRecordings SET status='transcribing', transcription_status='processing',
                processing_attempts=processing_attempts+1, attempts=attempts+1,
                last_error=NULL, next_attempt_at=NULL, updated_at=? WHERE ingestion_id=?""",
             (utc_now(), row["ingestion_id"]),
@@ -981,7 +984,7 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
     """Return transient transcription failures to the queue without exhausting attempts."""
     retry_at = (datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)).isoformat()
     conn.execute(
-        """UPDATE IngestedRecordings SET status='queued', last_error=?,
+        """UPDATE IngestedRecordings SET status='queued', transcription_status='retryable_failed', last_error=?,
            processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
            next_attempt_at=?, updated_at=? WHERE ingestion_id=?""",
         (error[:1000], retry_at, utc_now(), ingestion_id),

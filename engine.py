@@ -73,6 +73,11 @@ def combine_transcription_results(results: list[TranscriptionResult]) -> Transcr
             / len([result for result in results if result.confidence is not None])
             if any(result.confidence is not None for result in results) else None
         ),
+        request_id=next((result.request_id for result in results if result.request_id), None),
+        zero_data_retention=next((
+            result.zero_data_retention for result in results
+            if result.zero_data_retention is not None
+        ), None),
     )
 
 
