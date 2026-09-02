@@ -33,9 +33,11 @@ from config import (
     VICIDIAL_SOURCE_NAME,
     VICIDIAL_SOURCE_TIMEZONE,
 )
-from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
+from db import get_connection, init_db, observe_remote_recording, update_ingestion_status, utc_now
 from ingestion.boberdoo_client import resolve_boberdoo_client
 from dispositions import normalize_disposition
+from file_parser import parse_filename
+from calibration_routing import select_calibration, log_resolution
 
 logger = logging.getLogger(__name__)
 
@@ -754,27 +756,77 @@ class VicidialRecordingConnector:
                     "source_identity": f"{self.source_name}:{remote.lead_id}:{remote.uniqueid}",
                     "recording_identity": f"{self.source_name}:{remote.recording_id}",
                     "routing_reason": routing_reason,
+                    "metadata_sync_complete": True,
                 }
+                parsed_filename = parse_filename(remote.filename)
+                metadata["filename_loan_hint"] = parsed_filename.get("loan_hint")
+                metadata["loan_hint_reliable"] = bool(parsed_filename.get("loan_hint"))
                 if remote.client_metadata:
                     metadata.update(remote.client_metadata)
                 if use_ftp and self.route:
                     metadata.update(resolve_source_metadata(metadata, self.route))
+                script_route = select_calibration(metadata)
+                metadata.update(script_route)
+                log_resolution(metadata, script_route)
                 duplicate = qa_conn.execute(
                     "SELECT ingestion_id, status FROM IngestedRecordings WHERE source=? AND record_id=? LIMIT 1",
                     (self.source_name, remote.recording_id),
                 ).fetchone()
                 if duplicate:
-                    stats["skipped"] += 1
-                    continue
-                row = observe_remote_recording(
-                    qa_conn,
-                    source=self.source_name,
-                    remote_path=remote_path,
-                    filename=remote.filename,
-                    remote_size=max(remote.length_in_sec, 0),
-                    remote_modified_at=modified,
-                    metadata=metadata,
-                )
+                    existing = qa_conn.execute(
+                        "SELECT metadata_json FROM IngestedRecordings WHERE ingestion_id=?",
+                        (duplicate["ingestion_id"],),
+                    ).fetchone()
+                    try:
+                        existing_metadata = json.loads(existing["metadata_json"] or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        existing_metadata = {}
+                    existing_metadata.update({
+                        key: value for key, value in metadata.items() if value not in (None, "")
+                    })
+                    qa_conn.execute(
+                        """UPDATE IngestedRecordings SET metadata_json=?,agent_username=COALESCE(?,agent_username),
+                           lead_id=COALESCE(?,lead_id),loan_type_hint=COALESCE(?,loan_type_hint),
+                           raw_disposition=COALESCE(?,raw_disposition),
+                           canonical_disposition=COALESCE(?,canonical_disposition),
+                           disposition_resolution_status=COALESCE(?,disposition_resolution_status),updated_at=?
+                           WHERE ingestion_id=?""",
+                        (json.dumps(existing_metadata), remote.agent_username, remote.lead_id,
+                         metadata.get("filename_loan_hint"), remote.raw_disposition,
+                         remote.canonical_disposition, remote.disposition_resolution_status,
+                         utc_now(), duplicate["ingestion_id"]),
+                    )
+                    qa_conn.execute(
+                        """UPDATE CallGroups SET group_status='accumulating',last_error=NULL,
+                           ready_after=?,updated_at=? WHERE call_group_id=(
+                             SELECT call_group_id FROM IngestedRecordings WHERE ingestion_id=?)
+                           AND group_status='pending_script_resolution'
+                           AND ?='resolved'""",
+                        (utc_now(), utc_now(), duplicate["ingestion_id"],
+                         script_route.get("script_resolution_status")),
+                    )
+                    qa_conn.commit()
+                    # A previous bounded run may have observed this stable ID
+                    # but reached its download limit. Resume those durable
+                    # ``discovered`` rows instead of misclassifying them as
+                    # completed duplicates forever.
+                    if duplicate["status"] not in {"discovered", "download_failed"}:
+                        stats["skipped"] += 1
+                        continue
+                    row = qa_conn.execute(
+                        "SELECT * FROM IngestedRecordings WHERE ingestion_id=?",
+                        (duplicate["ingestion_id"],),
+                    ).fetchone()
+                else:
+                    row = observe_remote_recording(
+                        qa_conn,
+                        source=self.source_name,
+                        remote_path=remote_path,
+                        filename=remote.filename,
+                        remote_size=max(remote.length_in_sec, 0),
+                        remote_modified_at=modified,
+                        metadata=metadata,
+                    )
                 disposition = normalize_disposition(
                     remote.raw_disposition or remote.transfer_status, self.source_name
                 )

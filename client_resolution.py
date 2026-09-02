@@ -58,6 +58,11 @@ _TRANSCRIPT_PATTERNS: list[tuple[re.Pattern, str]] = [
 ]
 
 UNMAPPED = "Unmapped Client"
+CALIBRATION_CLIENTS = {
+    "DEBT": "Consumer Relief Group",
+    "VA": "US Home Advisors",
+    "MAGNOLIA": "Magnolia Bank",
+}
 
 
 def resolve_client(metadata: dict, transcript: str = "") -> tuple[str, str]:
@@ -76,6 +81,10 @@ def resolve_client(metadata: dict, transcript: str = "") -> tuple[str, str]:
         ``method`` is one of: ``explicit``, ``src``, ``type``, ``campaign``,
         ``source_program``, ``transcript``, or ``unmapped``.
     """
+    selected = str(metadata.get("selected_calibration") or metadata.get("calibration_key") or "").strip().upper()
+    if selected in CALIBRATION_CLIENTS:
+        return CALIBRATION_CLIENTS[selected], "selected_calibration"
+
     # 1. Explicit client key already set (e.g. by a previous enrichment step)
     for key in ("client", "client_name"):
         value = str(metadata.get(key) or "").strip()

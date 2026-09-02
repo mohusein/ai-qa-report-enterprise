@@ -69,3 +69,12 @@ def test_unmapped_route_never_reaches_grader(monkeypatch):
     result = evaluate_routed_call(Engine(), "transcript", {"source_dialer": "unknown"})
     assert result["overall_status"] == "REVIEW_REQUIRED"
     assert result["calibration_selection_method"] == "UNMAPPED"
+
+
+def test_pending_route_never_reaches_grader(monkeypatch):
+    class Engine:
+        def extract_agent_name(self, *_): return {}
+    monkeypatch.setattr("ingestion.worker.grade_program_call", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("grader called")))
+    result = evaluate_routed_call(Engine(), "transcript", {"source_dialer": "green"})
+    assert result["selected_calibration"] is None
+    assert result["script_resolution_status"] == "pending_script_resolution"

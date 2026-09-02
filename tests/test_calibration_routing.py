@@ -14,6 +14,49 @@ def test_each_active_dialer_requires_verified_campaign():
         assert result["calibration_selection_method"] == "DIALER_CAMPAIGN"
 
 
+def test_five_green_source_aliases_and_identifier_normalization_resolve_magnolia():
+    calls = [
+        {"source_dialer": "green", "campaign_id": " MOR ", "list_id": 26081706},
+        {"source_dialer": "GREEN", "campaign_id": "mor", "list_id": "26081707"},
+        {"source_dialer": "vicidial_green", "campaign_id": "MOR", "list_id": "202605151"},
+        {"source_dialer": "configured_vicidial_green", "campaign_id": "MOR", "list_id": "2026051456"},
+        {"source": "green", "campaign_id": "MOR", "list_id": "202608073"},
+    ]
+    for metadata in calls:
+        result = routing.select_calibration(metadata)
+        assert result["source_dialer"] == "vicidial_green"
+        assert result["selected_calibration"] == "MAGNOLIA"
+        assert result["resolved_client"] == "Magnolia Bank"
+        assert result["script_resolution_status"] == "resolved"
+
+
+def test_overlapping_list_routes_remain_dialer_scoped(monkeypatch):
+    monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {
+        ("vicidial_green", "list:42"): "MAGNOLIA",
+        ("vicidial_blue", "list:42"): "DEBT",
+    })
+    assert routing.select_calibration({"source": "green", "list_id": 42})["selected_calibration"] == "MAGNOLIA"
+    assert routing.select_calibration({"source": "blue", "list_id": "42"})["selected_calibration"] == "DEBT"
+
+
+def test_missing_authoritative_metadata_stays_pending_not_unknown(monkeypatch):
+    monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {})
+    result = routing.select_calibration({"source_dialer": "green"})
+    assert result["selected_calibration"] is None
+    assert result["calibration_selection_method"] == "PENDING_METADATA"
+    assert result["script_resolution_status"] == "pending_script_resolution"
+
+
+def test_verified_but_unmapped_metadata_is_unknown(monkeypatch):
+    monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {})
+    result = routing.select_calibration({
+        "source_dialer": "green", "campaign_id": "NOT_CONFIGURED",
+        "metadata_sync_complete": True,
+    })
+    assert result["calibration_selection_method"] == "UNMAPPED"
+    assert result["script_resolution_status"] == "unknown_script"
+
+
 def test_exact_dialer_campaign_route_has_highest_priority(monkeypatch):
     monkeypatch.setattr(
         routing, "CALIBRATION_ROUTES", {("shared", "campaign:debt-campaign"): "DEBT"}
@@ -43,11 +86,11 @@ def test_filename_metadata_detection_is_fallback(monkeypatch):
     assert result["calibration_selection_method"] == "FILENAME_HINT"
 
 
-def test_unmapped_dialer_requires_review(monkeypatch):
+def test_missing_dialer_metadata_remains_pending(monkeypatch):
     monkeypatch.setattr(routing, "CALIBRATION_ROUTES", {})
     result = routing.select_calibration({"source_dialer": "unmapped"}, "ambiguous call")
     assert result["selected_calibration"] is None
-    assert result["calibration_selection_method"] == "UNMAPPED"
+    assert result["calibration_selection_method"] == "PENDING_METADATA"
     assert result["calibration_routing_error"]
 
 

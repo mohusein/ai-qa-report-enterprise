@@ -7,6 +7,7 @@
 api_key.txt
 deepgram_key.txt
 .env
+.env.destination
 .env*
 *.env
 *.pem

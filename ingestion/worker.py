@@ -28,7 +28,7 @@ from ingestion.call_grouping import (
     finish_group, recover_stale_grading, store_segment_transcript,
 )
 from program_calibration import grade_program_call, grading_failure_result
-from calibration_routing import select_calibration
+from calibration_routing import select_calibration, log_resolution
 from ingestion.graded_backup import backup_pending_recordings
 from audio_validation import prepare_audio_for_transcription, normalize_audio_for_retry
 
@@ -140,6 +140,7 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> d
     metadata.update(resolve_agent_identity(transcript, metadata, identity))
     route = select_calibration(metadata, transcript)
     metadata.update(route)
+    log_resolution(metadata, route)
     if not route.get("selected_calibration"):
         return {
             **route, "program": None, "score": None,
@@ -443,6 +444,28 @@ def process_downloaded_batch(
                 else:
                     analysis = evaluate_routed_call(engine, transcript, metadata)
 
+                if analysis.get("script_resolution_status") == "pending_script_resolution":
+                    for member in members:
+                        try:
+                            member_metadata = json.loads(member["metadata_json"] or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            member_metadata = {}
+                        member_metadata.update({
+                            "script_resolution_status": "pending_script_resolution",
+                            "script_resolution_reason": analysis.get("calibration_selection_reason"),
+                        })
+                        conn.execute(
+                            "UPDATE IngestedRecordings SET metadata_json=?,updated_at=? WHERE ingestion_id=?",
+                            (json.dumps(member_metadata), utc_now(), member["ingestion_id"]),
+                        )
+                    conn.execute(
+                        "UPDATE CallGroups SET group_status='pending_script_resolution',last_error=?,updated_at=? WHERE call_group_id=?",
+                        (analysis.get("calibration_selection_reason"), utc_now(), group_id),
+                    )
+                    conn.commit()
+                    stats["requeued"] += 1
+                    continue
+
                 if analysis.get("agent_name"):
                     metadata["agent_name"] = (
                         analysis["agent_name"]
@@ -450,6 +473,8 @@ def process_downloaded_batch(
 
                 # Resolve client from metadata + transcript before persisting.
                 if not metadata.get("client"):
+                    if analysis.get("selected_calibration"):
+                        metadata["selected_calibration"] = analysis["selected_calibration"]
                     client_name, client_method = resolve_client(metadata, transcript)
                     metadata["client"] = client_name
                     metadata["client_resolution_method"] = client_method
