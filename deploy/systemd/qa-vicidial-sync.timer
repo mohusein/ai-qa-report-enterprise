@@ -1,0 +1,10 @@
+[Unit]
+Description=Run QA Report VICIdial synchronization daily
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 America/Phoenix
+Persistent=true
+Unit=qa-vicidial-sync.service
+
+[Install]
+WantedBy=timers.target

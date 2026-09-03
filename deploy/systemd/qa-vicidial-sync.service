@@ -1,0 +1,16 @@
+[Unit]
+Description=QA Report daily VICIdial database synchronization
+Documentation=file:///home/itadmin/qa-report/README.md
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/itadmin/qa-report
+ExecStart=/usr/bin/docker compose --project-name qa-report --env-file /home/itadmin/qa-report/.env.destination --file /home/itadmin/qa-report/compose.qa-report-internal.yaml run --rm --no-deps vicidial-sync python vicidial_db_sync.py --once --limit 100
+TimeoutStartSec=1h
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
