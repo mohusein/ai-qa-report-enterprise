@@ -10,6 +10,8 @@ import type {
   SystemStatus,
   RegradeJob,
   TranscriptSegment,
+  AssistantResponse,
+  AssistantSource,
 } from "./types";
 
 type Page = "overview" | "evaluations" | "review" | "agents" | "teams" | "campaigns" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade";
@@ -920,6 +922,62 @@ function Drawer({
     </div>
   );
 }
+type ChatMessage = { role: "user" | "assistant"; content: string; sources?: AssistantSource[] };
+const QUICK_PROMPTS = [
+  "Summarize current QA performance",
+  "Show top failing scorecard questions",
+  "Which agents need the most review?",
+  "Explain the current pass rate",
+  "Compare dialers",
+];
+
+function QaAssistant({ filters, page, evaluationId, onOpenEvaluation }: {
+  filters: Filters; page: Page; evaluationId: number | null;
+  onOpenEvaluation: (id: number) => void;
+}) {
+  const [open, setOpen] = useState(false), [input, setInput] = useState(""),
+    [loading, setLoading] = useState(false), [error, setError] = useState(""),
+    [conversationId, setConversationId] = useState<string | null>(null),
+    [messages, setMessages] = useState<ChatMessage[]>([]);
+  const endRef = useRef<HTMLDivElement>(null);
+  useEffect(() => endRef.current?.scrollIntoView({ behavior: "smooth" }), [messages, loading]);
+  async function send(question = input) {
+    const clean = question.trim();
+    if (!clean || loading) return;
+    const prior = messages.slice(-8).map(({ role, content }) => ({ role, content }));
+    setMessages((items) => [...items, { role: "user", content: clean }]);
+    setInput(""); setError(""); setLoading(true);
+    try {
+      const result = await api<AssistantResponse>("/api/v1/assistant/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          question: clean, conversation_id: conversationId, history: prior,
+          context: { ...filters, page, evaluation_id: evaluationId },
+        }),
+      });
+      setConversationId(result.conversation_id);
+      setMessages((items) => [...items, { role: "assistant", content: result.answer, sources: result.sources }]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The assistant is unavailable.");
+    } finally { setLoading(false); }
+  }
+  function clear() { setMessages([]); setConversationId(null); setError(""); }
+  const mode = evaluationId ? "Evaluation Assistant" : page === "overview" || page === "analytics" ? "Dashboard Assistant" : "QA Assistant";
+  return <div className={`qa-assistant ${open ? "open" : ""}`}>
+    {open ? <section className="assistant-panel" role="dialog" aria-label="QA Assistant">
+      <header><span className="assistant-mark">✦</span><div><b>QA Assistant</b><small>{mode} · Read-only</small></div><button onClick={() => setOpen(false)} aria-label="Minimize assistant">—</button><button onClick={() => setOpen(false)} aria-label="Close assistant">×</button></header>
+      <div className="assistant-messages">
+        {!messages.length && <div className="assistant-welcome"><span>✦</span><h3>How can I help?</h3><p>I’ll use the current dashboard filters and only approved read-only data.</p><div>{QUICK_PROMPTS.map((prompt) => <button key={prompt} onClick={() => send(prompt)}>{prompt}</button>)}</div></div>}
+        {messages.map((message, index) => <article className={`assistant-message ${message.role}`} key={`${message.role}-${index}`}><p>{message.content}</p>{message.sources?.length ? <footer>{message.sources.map((source, sourceIndex) => source.evaluation_id ? <button key={sourceIndex} onClick={() => onOpenEvaluation(source.evaluation_id!)}>Open evaluation {source.evaluation_id}</button> : <span key={sourceIndex}>{source.calls_analyzed ?? 0} records · {source.dialer && source.dialer !== "all" ? source.dialer : "current filters"}</span>)}</footer> : null}</article>)}
+        {loading && <div className="assistant-loading"><i/><i/><i/><span>Analyzing approved QA data…</span></div>}
+        {error && <div className="assistant-error">{error}</div>}<div ref={endRef}/>
+      </div>
+      <form onSubmit={(event) => { event.preventDefault(); send(); }}><textarea aria-label="Ask QA Assistant" value={input} onChange={(e) => setInput(e.target.value)} placeholder={evaluationId ? "Ask about this evaluation…" : "Ask about QA performance…"} rows={2}/><button type="submit" disabled={loading || !input.trim()} aria-label="Send message">➤</button></form>
+      <button className="assistant-clear" onClick={clear} disabled={!messages.length}>Clear conversation</button>
+    </section> : <button className="assistant-bubble" onClick={() => setOpen(true)} aria-label="Open QA Assistant"><span>✦</span><i>QA</i></button>}
+  </div>;
+}
+
 function App() {
   const [user, setUser] = useState<string | null>(null),
     [canReview, setCanReview] = useState(false),
@@ -1089,6 +1147,7 @@ function App() {
       {selected && (
         <Drawer id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
       )}
+      <QaAssistant filters={filters} page={page} evaluationId={selected} onOpenEvaluation={setSelected} />
     </div>
   );
 }

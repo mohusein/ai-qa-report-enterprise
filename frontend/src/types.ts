@@ -225,3 +225,18 @@ export type FilterOptions = {
   disposition_resolution_statuses: string[];
   agents_by_team: Record<string, string[]>;
 };
+export type AssistantSource = {
+  type: string;
+  evaluation_id?: number;
+  dialer?: string;
+  campaign?: string;
+  date_from?: string | null;
+  date_to?: string | null;
+  calls_analyzed?: number;
+};
+export type AssistantResponse = {
+  conversation_id: string;
+  answer: string;
+  tool: string;
+  sources: AssistantSource[];
+};

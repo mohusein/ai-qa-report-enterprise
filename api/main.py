@@ -36,7 +36,11 @@ from config import (
     ALLOW_LAST_FOUR_PHONE_SEARCH, ALLOW_MANUAL_UPLOAD, API_KEY, AUDIO_TOKEN_TTL_SECONDS,
     DASHBOARD_AUTH_ENABLED, FRONTEND_ORIGIN,
     INGEST_DIR, INTERNAL_ANONYMOUS_REVIEW_ENABLED, MAX_UPLOAD_MB, QA_SESSION_SECRET, QA_SESSION_TTL_SECONDS,
-    VICIDIAL_SOURCE_ROUTES, QA_REVIEWERS,
+    VICIDIAL_SOURCE_ROUTES, QA_REVIEWERS, OPENAI_API_KEY, OPENAI_BASE_URL,
+)
+from assistant_config import (
+    QA_ASSISTANT_ENABLED, QA_ASSISTANT_MODEL_ENABLED, QA_ASSISTANT_MODEL,
+    QA_ASSISTANT_MAX_HISTORY, QA_ASSISTANT_MAX_TRANSCRIPT_CHARS,
 )
 from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
@@ -170,6 +174,35 @@ class RegradeActionRequest(BaseModel):
 
 class ConnectorSyncRequest(BaseModel):
     limit: int = Field(default=5, ge=1, le=25)
+
+
+class AssistantContext(BaseModel):
+    dialer: str = Field(default="all", max_length=100)
+    campaign: str = Field(default="all", max_length=100)
+    client: str = Field(default="all", max_length=100)
+    agent: str = Field(default="all", max_length=100)
+    team: str = Field(default="all", max_length=100)
+    result: str = Field(default="all", max_length=40)
+    raw_disposition: str = Field(default="all", max_length=40)
+    canonical_disposition: str = Field(default="all", max_length=80)
+    disposition_resolution_status: str = Field(default="all", max_length=40)
+    date_from: str = Field(default="", max_length=20)
+    date_to: str = Field(default="", max_length=20)
+    q: str = Field(default="", max_length=200)
+    page: str = Field(default="overview", max_length=40)
+    evaluation_id: int | None = Field(default=None, ge=1)
+
+
+class AssistantMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class AssistantChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    context: AssistantContext = Field(default_factory=AssistantContext)
+    conversation_id: str | None = Field(default=None, max_length=100)
+    history: list[AssistantMessage] = Field(default_factory=list, max_length=20)
 
 
 @app.post("/api/v1/auth/login")
@@ -633,6 +666,130 @@ def dashboard(
         "by_calibration": counts("calibration"),
         "calibrations": _dialer_calibration_summary(rows),
     }
+
+
+def _assistant_rows(context: AssistantContext) -> list[dict]:
+    """Apply allow-listed dashboard filters to the normalized read model."""
+    rows = _dashboard_rows()
+    def matches(row: dict, value: str, key: str) -> bool:
+        if not value or value == "all": return True
+        if key == "client":
+            return value.casefold() in {str(x).casefold() for x in (row.get("client_names") or [row.get("client")])}
+        return str(row.get(key) or "").casefold() == value.casefold()
+    return [row for row in rows if all((
+        matches(row, context.dialer, "dialer"), matches(row, context.campaign, "campaign"),
+        matches(row, context.client, "client"), matches(row, context.team, "team"),
+        matches(row, context.agent, "agent"), matches(row, context.result, "overall_status"),
+        matches(row, context.raw_disposition, "raw_disposition"),
+        matches(row, context.canonical_disposition, "canonical_disposition"),
+        matches(row, context.disposition_resolution_status, "disposition_resolution_status"),
+        not context.date_from or (row.get("call_date") or "") >= context.date_from,
+        not context.date_to or (row.get("call_date") or "") <= context.date_to,
+        not context.q or context.q.casefold() in " ".join(str(row.get(k) or "") for k in ("lead_id", "agent", "client", "campaign", "dialer")).casefold(),
+    ))]
+
+
+def _assistant_overview(rows: list[dict]) -> dict:
+    eligible = [row for row in rows if str(row.get("raw_disposition") or "").upper() == "XFER"]
+    total = len(eligible)
+    scores = [float(row["qa_score"]) for row in eligible if row.get("qa_score") is not None]
+    return {
+        "calls_analyzed": total,
+        "average_score": round(sum(scores) / len(scores), 1) if scores else None,
+        "pass_rate": round(sum(row.get("overall_status") == "PASS" for row in eligible) * 100 / total, 1) if total else 0,
+        "review_rate": round(sum(row.get("overall_status") == "REVIEW_REQUIRED" for row in eligible) * 100 / total, 1) if total else 0,
+    }
+
+
+def _assistant_group(rows: list[dict], key: str) -> list[dict]:
+    groups: dict[str, list[dict]] = {}
+    for row in rows: groups.setdefault(str(row.get(key) or "Unknown"), []).append(row)
+    return [{"name": name, **_assistant_overview(items)} for name, items in sorted(groups.items(), key=lambda pair: (-len(pair[1]), pair[0]))]
+
+
+def _redact_transcript(text: str) -> str:
+    text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", text)
+    text = re.sub(r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)", "[REDACTED_PHONE]", text)
+    text = re.sub(r"(?<!\d)\d{3}-?\d{2}-?\d{4}(?!\d)", "[REDACTED_SSN]", text)
+    text = re.sub(r"(?<!\d)\d{12,19}(?!\d)", "[REDACTED_NUMBER]", text)
+    return text[:QA_ASSISTANT_MAX_TRANSCRIPT_CHARS]
+
+
+def _assistant_call_details(evaluation_id: int, include_transcript: bool) -> dict:
+    rows = fetch_rows("""SELECT evaluation_id, call_date, agent_name, source_dialer, campaign_id,
+        calibration_program, qa_score, overall_status, review_reason, grading_json, transcription_text
+        FROM CallEvaluations WHERE evaluation_id=?""", (evaluation_id,))
+    if not rows: raise HTTPException(status_code=404, detail="Evaluation not found")
+    row = rows[0]
+    try: grading = json.loads(row.pop("grading_json") or "{}")
+    except (TypeError, json.JSONDecodeError): grading = {}
+    transcript = row.pop("transcription_text", "") or ""
+    row["criteria"] = [{"criterion_id": x.get("criterion_id") or x.get("key"), "question": x.get("description") or x.get("name"), "status": x.get("status"), "reason": x.get("reason")} for x in grading.get("criteria", []) if isinstance(x, dict)]
+    if include_transcript:
+        row["redacted_transcript_excerpt"] = _redact_transcript(transcript)
+        row["transcript_truncated"] = len(transcript) > QA_ASSISTANT_MAX_TRANSCRIPT_CHARS
+    return row
+
+
+def _assistant_tool_result(question: str, context: AssistantContext, viewer: str) -> tuple[str, dict, list[dict]]:
+    rows, lowered = _assistant_rows(context), question.casefold()
+    sources = [{"type": "dashboard_filter", "dialer": context.dialer, "campaign": context.campaign,
+                "date_from": context.date_from or None, "date_to": context.date_to or None,
+                "calls_analyzed": len(rows)}]
+    if context.evaluation_id and any(x in lowered for x in ("call", "evaluation", "explain", "summarize")):
+        include_transcript = viewer != "anonymous" and "call" in lowered and "summar" in lowered
+        data = _assistant_call_details(context.evaluation_id, include_transcript)
+        return ("get_transcript" if include_transcript else "get_evaluation_details", data,
+                [{"type": "evaluation", "evaluation_id": context.evaluation_id}])
+    if any(x in lowered for x in ("scorecard", "question", "failing")):
+        return "get_top_scorecard_failures", {"items": _scorecard_summary(rows)[:10], "calls_analyzed": len(rows)}, sources
+    if "agent" in lowered: return "get_agent_performance", {"items": _assistant_group(rows, "agent")[:10]}, sources
+    if "campaign" in lowered: return "get_campaign_performance", {"items": _assistant_group(rows, "campaign")[:10]}, sources
+    if "disposition" in lowered or "xfer" in lowered: return "get_disposition_summary", {"items": _assistant_group(rows, "canonical_disposition")}, sources
+    if "calibration" in lowered: return "get_calibration_summary", {"items": _dialer_calibration_summary(rows)}, sources
+    if any(x in lowered for x in ("compare", "dialer", "red", "green", "blue")):
+        return "compare_dialers", {"items": _assistant_group(rows, "dialer")}, sources
+    if "review" in lowered:
+        review = [row for row in rows if row.get("overall_status") == "REVIEW_REQUIRED"]
+        return "get_review_required_calls", {"count": len(review), "agents": _assistant_group(review, "agent")[:10]}, sources
+    return "get_overview_metrics", _assistant_overview(rows), sources
+
+
+def _assistant_fallback(tool: str, data: dict) -> str:
+    if tool == "get_overview_metrics":
+        return f"I analyzed {data['calls_analyzed']} eligible calls. Average QA score: {data['average_score'] if data['average_score'] is not None else 'unavailable'}%; pass rate: {data['pass_rate']}%; review rate: {data['review_rate']}%."
+    if tool == "get_top_scorecard_failures":
+        items = data.get("items", [])[:5]
+        return "Top problem areas: " + "; ".join(f"{x['question']} ({x['percent']}%, {x['count']} calls)" for x in items) if items else "No scored criteria are available for the current filters."
+    if tool in {"get_evaluation_details", "get_transcript"}:
+        failed = [x for x in data.get("criteria", []) if str(x.get("status", "")).casefold() != "pass"]
+        return f"Evaluation {data['evaluation_id']} is {data.get('overall_status') or 'unscored'} with a QA score of {data.get('qa_score') if data.get('qa_score') is not None else 'unavailable'}. {len(failed)} scorecard item(s) need attention."
+    items = data.get("items") or data.get("agents") or []
+    return "; ".join(f"{x.get('name', 'Unknown')}: {x.get('calls_analyzed', 0)} calls, {x.get('pass_rate', 0)}% pass, {x.get('review_rate', 0)}% review" for x in items[:5]) or "No matching data is available for the current filters."
+
+
+@app.post("/api/v1/assistant/chat")
+def assistant_chat(request: AssistantChatRequest, viewer: str = Depends(require_dashboard_access)):
+    if not QA_ASSISTANT_ENABLED: raise HTTPException(status_code=503, detail="QA Assistant is disabled")
+    tool, data, sources = _assistant_tool_result(request.question, request.context, viewer)
+    answer = _assistant_fallback(tool, data)
+    if QA_ASSISTANT_MODEL_ENABLED and OPENAI_API_KEY:
+        try:
+            from openai import OpenAI
+            response = OpenAI(
+                api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL,
+                timeout=15.0, max_retries=0,
+            ).responses.create(
+                model=QA_ASSISTANT_MODEL,
+                instructions="You are a concise QA analyst. Use only supplied facts. Separate facts from interpretation, state when data is unavailable, and never claim to change data.",
+                input=json.dumps({"question": request.question, "context": request.context.model_dump(), "tool": tool, "facts": data, "recent_history": [x.model_dump() for x in request.history[-QA_ASSISTANT_MAX_HISTORY:]]}, default=str),
+                max_output_tokens=500,
+            )
+            if response.output_text.strip(): answer = response.output_text.strip()
+        except Exception as exc:
+            logging.getLogger(__name__).warning("qa_assistant_model_failed tool=%s error_type=%s", tool, type(exc).__name__)
+    logging.getLogger(__name__).info("qa_assistant_answered viewer=%s tool=%s source_count=%d", "anonymous" if viewer == "anonymous" else "authenticated", tool, len(sources))
+    return {"conversation_id": request.conversation_id or str(uuid.uuid4()), "answer": answer, "tool": tool, "sources": sources}
 
 
 @app.get("/api/v1/ingestions", dependencies=[Depends(require_api_key)])
