@@ -3,6 +3,9 @@ export type Call = {
   call_uuid: string;
   call_group_id?: string;
   agent_name?: string;
+  agent_correlation_status?: string;
+  agent_correlation_method?: string;
+  agent_correlation_reason?: string;
   lead_phone?: string;
   lead_id?: string;
   call_date?: string;
@@ -70,6 +73,7 @@ export type Recording = {
   transcription_model?: string;
   transcription_status?: string;
   transcript_length?: number;
+  playback_token?: string;
 };
 export type Criterion = {
   criterion_id?: string;
@@ -155,6 +159,14 @@ export type ConnectorHealth = {
   }>;
   pending_jobs: number;
   failed_jobs: number;
+  manual_sync_allowed: boolean;
+  recent_xfers: Array<{
+    ingestion_id: number; evaluation_id?: number | null; source?: string | null;
+    recording_id?: string | null; lead_id?: string | null; call_started_at?: string | null;
+    agent?: string | null; agent_correlation_status?: string | null;
+    campaign?: string | null; client?: string | null; team?: string | null;
+    disposition: "XFER";
+  }>;
 };
 export type MetricPoint = { label: string; count: number };
 export type Dashboard = {
@@ -167,6 +179,8 @@ export type Dashboard = {
     hangup_count: number;
     hangup_rate: number;
     average_score: number | null;
+    average_audio_duration: number | null;
+    recordings_found: number;
     successfully_transferred_graded: number;
     transfer_no_pickup: number;
     hangup_on_transfer: number;
@@ -174,6 +188,14 @@ export type Dashboard = {
     excluded_non_xfer: number;
   };
   over_time: MetricPoint[];
+  trends: Array<{
+    label: string; count: number; average_score: number | null;
+    pass_rate: number; review_rate: number;
+  }>;
+  scorecard: Array<{
+    criterion_id: string; question: string; count: number; percent: number;
+    passed: number; partial: number; failed: number; review: number;
+  }>;
   by_client: MetricPoint[];
   by_campaign: MetricPoint[];
   by_dialer: MetricPoint[];

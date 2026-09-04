@@ -128,3 +128,42 @@ def test_overview_search_never_counts_non_xfer(monkeypatch):
     }])
     monkeypatch.setattr(api, "_search_authoritative_vicidial", lambda *args: {("vicidial_red", "88"): "***"})
     assert overview_search(search="88")["summary"]["total"] == 0
+
+
+def test_dashboard_analytics_use_filtered_real_evaluation_results(monkeypatch):
+    rows = [{
+        "evaluation_id": 1, "source": "vicidial_green", "dialer": "vicidial_green",
+        "campaign": "MOR", "client": "Magnolia", "client_names": [], "team": "Sales",
+        "agent": "Agent One", "raw_disposition": "XFER", "canonical_disposition": "TRANSFERRED",
+        "disposition_resolution_status": "RESOLVED", "overall_status": "PASS", "qa_score": 80,
+        "duration_seconds": 120, "recording_count": 2, "call_date": "2026-09-01",
+        "call_timestamp": "2026-09-01T10:00:00", "calibration": "MAGNOLIA",
+        "grading_json": json.dumps({"criteria": [
+            {"criterion_id": "INTRO", "description": "Professional introduction", "status": "pass"},
+            {"criterion_id": "DISCOVERY", "description": "Needs discovery", "status": "partial"},
+        ]}),
+    }, {
+        "evaluation_id": 2, "source": "vicidial_green", "dialer": "vicidial_green",
+        "campaign": "MOR", "client": "Magnolia", "client_names": [], "team": "Sales",
+        "agent": "Agent Two", "raw_disposition": "XFER", "canonical_disposition": "TRANSFERRED",
+        "disposition_resolution_status": "RESOLVED", "overall_status": "REVIEW_REQUIRED", "qa_score": 40,
+        "duration_seconds": 60, "recording_count": 1, "call_date": "2026-09-01",
+        "call_timestamp": "2026-09-01T11:00:00", "calibration": "MAGNOLIA",
+        "grading_json": json.dumps({"criteria": [
+            {"criterion_id": "INTRO", "description": "Professional introduction", "status": "fail"},
+            {"criterion_id": "DISCOVERY", "description": "Needs discovery", "status": "pass"},
+        ]}),
+    }]
+    monkeypatch.setattr(api, "_dashboard_rows", lambda: rows)
+    result = overview_search(dialer="vicidial_green", campaign="MOR")
+    assert result["summary"]["recordings_found"] == 3
+    assert result["summary"]["average_audio_duration"] == 90
+    assert result["summary"]["average_score"] == 60
+    assert result["summary"]["review_rate"] == 50
+    assert result["trends"] == [{
+        "label": "2026-09-01", "count": 2, "average_score": 60.0,
+        "pass_rate": 50.0, "review_rate": 50.0,
+    }]
+    assert [item["criterion_id"] for item in result["scorecard"]] == ["INTRO", "DISCOVERY"]
+    assert result["scorecard"][0]["percent"] == 50
+    assert result["scorecard"][1]["percent"] == 75

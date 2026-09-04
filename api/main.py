@@ -33,15 +33,16 @@ from transcript_segments import canonicalize_segments
 from pydantic import BaseModel, Field
 
 from config import (
-    ALLOW_LAST_FOUR_PHONE_SEARCH, ALLOW_MANUAL_UPLOAD, API_KEY, DASHBOARD_AUTH_ENABLED, FRONTEND_ORIGIN,
-    INGEST_DIR, MAX_UPLOAD_MB, QA_SESSION_SECRET, QA_SESSION_TTL_SECONDS,
+    ALLOW_LAST_FOUR_PHONE_SEARCH, ALLOW_MANUAL_UPLOAD, API_KEY, AUDIO_TOKEN_TTL_SECONDS,
+    DASHBOARD_AUTH_ENABLED, FRONTEND_ORIGIN,
+    INGEST_DIR, INTERNAL_ANONYMOUS_REVIEW_ENABLED, MAX_UPLOAD_MB, QA_SESSION_SECRET, QA_SESSION_TTL_SECONDS,
     VICIDIAL_SOURCE_ROUTES, QA_REVIEWERS,
 )
 from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
 from file_parser import parse_filename
 from security import (
-    create_session_token, dashboard_credentials, mask_phone,
-    verify_password, verify_session_token,
+    create_audio_token, create_session_token, dashboard_credentials, mask_phone,
+    verify_audio_token, verify_password, verify_session_token,
 )
 from transcription import (
     RemoteWhisperTranscriptionProvider, WhisperServiceError,
@@ -98,6 +99,23 @@ def require_dashboard_access(
     return require_api_key(x_api_key=x_api_key, qa_session=qa_session)
 
 
+def require_audio_access(
+    ingestion_id: int,
+    token: str = Query(default="", max_length=256),
+    x_api_key: str = Header(default=""),
+    qa_session: str = Cookie(default=""),
+):
+    """Authorize a trusted service/session or a short-lived recording token."""
+    if API_KEY and x_api_key and secrets.compare_digest(x_api_key, API_KEY):
+        return "service"
+    username = verify_session_token(qa_session, QA_SESSION_SECRET)
+    if username:
+        return username
+    if verify_audio_token(token, ingestion_id, QA_SESSION_SECRET):
+        return "signed_audio"
+    raise HTTPException(status_code=401, detail="Recording authorization required")
+
+
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=500)
@@ -106,6 +124,7 @@ class LoginRequest(BaseModel):
 class ReviewRequest(BaseModel):
     decision: str = Field(min_length=4, max_length=4)
     reason: str = Field(min_length=3, max_length=2000)
+    reviewer_name: str | None = Field(default=None, min_length=2, max_length=100)
 
 
 def can_review(username: str) -> bool:
@@ -121,6 +140,18 @@ def require_reviewer(qa_session: str = Cookie(default="")) -> str:
     if not can_review(username):
         raise HTTPException(status_code=403, detail="Reviewer permission required")
     return username
+
+
+def review_access(qa_session: str = Cookie(default="")) -> dict:
+    """Authorize either a verified reviewer session or explicit internal review mode."""
+    username = verify_session_token(qa_session, QA_SESSION_SECRET)
+    if username:
+        if not can_review(username):
+            raise HTTPException(status_code=403, detail="Reviewer permission required")
+        return {"mode": "authenticated", "reviewer": username, "identity_verified": True}
+    if not DASHBOARD_AUTH_ENABLED and INTERNAL_ANONYMOUS_REVIEW_ENABLED:
+        return {"mode": "internal_anonymous", "reviewer": None, "identity_verified": False}
+    raise HTTPException(status_code=401, detail="Authentication required")
 
 
 class RetryRequest(BaseModel):
@@ -165,7 +196,16 @@ def logout(response: Response):
 
 @app.get("/api/v1/auth/me")
 def current_user(username: str = Depends(require_dashboard_access)):
-    return {"username": username, "can_review": can_review(username)}
+    anonymous_review = (
+        username == "anonymous" and not DASHBOARD_AUTH_ENABLED
+        and INTERNAL_ANONYMOUS_REVIEW_ENABLED
+    )
+    return {
+        "username": username,
+        "can_review": can_review(username) or anonymous_review,
+        "review_mode": "internal_anonymous" if anonymous_review else "authenticated",
+        "reviewer_name_required": anonymous_review,
+    }
 
 
 @app.on_event("startup")
@@ -223,7 +263,8 @@ def _canonicalize_result(row: dict) -> dict:
 
 def _dashboard_rows():
     rows = fetch_rows(
-        """SELECT e.evaluation_id, e.agent_name, e.call_date, e.duration_seconds,
+        """SELECT e.evaluation_id, e.call_group_id, e.agent_name, e.lead_phone,
+           e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,
            e.automated_score, e.automated_result, e.final_result,
            e.review_required, e.reviewed, e.reviewed_by, e.reviewed_at,
@@ -232,7 +273,9 @@ def _dashboard_rows():
            e.selected_calibration, e.calibration_selection_method,
            e.call_timestamp, e.grading_status, e.grading_json,
            e.processing_error, e.calibration_routing_error, e.review_reason,
-           e.transcript_status, r.metadata_json, r.lead_id, r.source
+           e.transcript_status, r.metadata_json, r.lead_id, r.source,
+           (SELECT COUNT(*) FROM IngestedRecordings r3
+            WHERE r3.call_group_id=e.call_group_id) AS recording_count
            ,r.raw_disposition, r.canonical_disposition,
            r.disposition_description, r.disposition_resolution_status,
            r.disposition_source_table, r.disposition_source_call_id
@@ -269,7 +312,6 @@ def _dashboard_rows():
             "disposition_source_call_id": row.get("disposition_source_call_id") or _metadata_value(metadata, "disposition_source_call_id", "source_call_id"),
         })
         _canonicalize_result(row)
-        row.pop("grading_json", None)
         normalized.append(row)
     return normalized
 
@@ -294,7 +336,7 @@ def _dialer_calibration_summary(rows):
             "program": program,
             "evaluated": len(matching),
             "passed": sum(row.get("overall_status") == "PASS" for row in matching),
-            "partial": 0,
+            "partial": sum(row.get("overall_status") == "PARTIAL_PASS" for row in matching),
             "failed": sum(row.get("overall_status") == "FAIL" for row in matching),
             "needs_review": sum(
                 row.get("overall_status") == "REVIEW_REQUIRED"
@@ -302,6 +344,67 @@ def _dialer_calibration_summary(rows):
             ),
         })
     return summaries
+
+
+def _scorecard_summary(rows):
+    """Aggregate criterion results without returning customer evidence or transcripts."""
+    questions = {}
+    for row in rows:
+        try:
+            grading = json.loads(row.get("grading_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        for criterion in grading.get("criteria", []):
+            if not isinstance(criterion, dict):
+                continue
+            status = str(criterion.get("status") or "").strip().casefold()
+            if status not in {"pass", "partial", "fail", "review_required"}:
+                continue
+            criterion_id = str(criterion.get("criterion_id") or criterion.get("key") or "").strip()
+            if not criterion_id:
+                continue
+            label = str(
+                criterion.get("description") or criterion.get("name") or criterion_id
+            ).strip()
+            item = questions.setdefault(criterion_id, {
+                "criterion_id": criterion_id, "question": label,
+                "count": 0, "passed": 0, "partial": 0, "failed": 0,
+                "review": 0,
+            })
+            item["count"] += 1
+            if status == "pass":
+                item["passed"] += 1
+            elif status == "partial":
+                item["partial"] += 1
+            elif status == "fail":
+                item["failed"] += 1
+            else:
+                item["review"] += 1
+    result = []
+    for item in questions.values():
+        item["percent"] = round(
+            ((item["passed"] + item["partial"] * 0.5) / item["count"]) * 100, 1
+        ) if item["count"] else 0
+        result.append(item)
+    return sorted(result, key=lambda item: (item["percent"], item["question"]))
+
+
+def _trend_summary(rows):
+    days = {}
+    for row in rows:
+        day = (row.get("call_date") or row.get("call_timestamp") or "unknown")[:10]
+        item = days.setdefault(day, {"label": day, "count": 0, "scores": [], "pass": 0, "review": 0})
+        item["count"] += 1
+        if row.get("qa_score") is not None:
+            item["scores"].append(float(row["qa_score"]))
+        item["pass"] += row.get("overall_status") == "PASS"
+        item["review"] += row.get("overall_status") == "REVIEW_REQUIRED"
+    return [{
+        "label": item["label"], "count": item["count"],
+        "average_score": round(sum(item["scores"]) / len(item["scores"]), 1) if item["scores"] else None,
+        "pass_rate": round(item["pass"] / item["count"] * 100, 1) if item["count"] else 0,
+        "review_rate": round(item["review"] / item["count"] * 100, 1) if item["count"] else 0,
+    } for _, item in sorted(days.items())]
 
 
 @app.get("/api/v1/dashboard/filter-options", dependencies=[Depends(require_dashboard_access)])
@@ -489,6 +592,7 @@ def dashboard(
     review = sum(row.get("overall_status") == "REVIEW_REQUIRED" for row in qa_rows)
     hangup = sum(row.get("overall_status") == "HANGUP" or row.get("qa_outcome") == "HANGUP" for row in qa_rows)
     scores = [row["qa_score"] for row in qa_rows if row.get("qa_score") is not None]
+    durations = [float(row["duration_seconds"]) for row in qa_rows if row.get("duration_seconds") is not None]
     disposition_counts = {}
     for row in rows:
         disposition = str(row.get("canonical_disposition") or "DISPOSITION_UNRESOLVED")
@@ -509,6 +613,8 @@ def dashboard(
             "review_rate": round(review / total * 100, 1) if total else 0,
             "hangup_count": hangup, "hangup_rate": round(hangup / total * 100, 1) if total else 0,
             "average_score": round(sum(scores) / len(scores), 1) if scores else None,
+            "average_audio_duration": round(sum(durations) / len(durations), 1) if durations else None,
+            "recordings_found": sum(int(row.get("recording_count") or 0) for row in rows),
             "successfully_transferred_graded": total,
             "transfer_no_pickup": disposition_counts.get("TRANSFER_NO_PICKUP", 0),
             "hangup_on_transfer": disposition_counts.get("HANGUP_ON_TRANSFER", 0),
@@ -520,6 +626,8 @@ def dashboard(
         },
         "by_disposition": [{"label": label, "count": count} for label, count in sorted(disposition_counts.items())],
         "over_time": [{"label": label, "count": count} for label, count in sorted(trend.items())],
+        "trends": _trend_summary(qa_rows),
+        "scorecard": _scorecard_summary(qa_rows),
         "by_client": counts("client"), "by_campaign": counts("campaign"),
         "by_dialer": counts("dialer"), "by_agent": counts("agent"), "by_team": counts("team"),
         "by_calibration": counts("calibration"),
@@ -877,7 +985,9 @@ def calls(
            e.review_reason, e.processing_error, e.is_gradable,
            e.non_gradable_reason_code, e.non_gradable_reason_detail,
            e.audio_format, e.audio_duration_seconds, e.audio_validation_status,
-           e.transcript_word_count, e.grading_json, r.metadata_json,
+           e.transcript_word_count, e.grading_json,
+           e.agent_correlation_status, e.agent_correlation_method,
+           e.agent_correlation_reason, e.agent_correlated_at, r.metadata_json,
            r.raw_disposition, r.canonical_disposition, r.disposition_description,
            r.disposition_resolution_status, r.disposition_source_table,
            r.disposition_source_call_id""" + base + clause +
@@ -967,8 +1077,10 @@ def evaluation(evaluation_id: int):
            e.transcript_length, e.grading_status, e.review_reason,
            e.processing_error, e.is_gradable, e.non_gradable_reason_code,
            e.non_gradable_reason_detail, e.audio_format, e.audio_duration_seconds,
-           e.audio_validation_status, e.transcript_word_count
-           ,e.grading_version, e.regraded_at, e.regrade_status, e.regrade_error,
+           e.audio_validation_status, e.transcript_word_count,
+           e.agent_correlation_status, e.agent_correlation_method,
+           e.agent_correlation_reason, e.agent_correlated_at,
+           e.grading_version, e.regraded_at, e.regrade_status, e.regrade_error,
            r.raw_disposition, r.canonical_disposition, r.disposition_description,
            r.disposition_resolution_status, r.disposition_source_table,
            r.disposition_source_call_id
@@ -1006,6 +1118,11 @@ def evaluation(evaluation_id: int):
                WHERE m.call_group_id=? ORDER BY m.segment_order, r.ingestion_id""",
             (result["call_group_id"],),
         )
+        for recording in result["recordings"]:
+            recording["playback_token"] = create_audio_token(
+                recording["ingestion_id"], QA_SESSION_SECRET,
+                AUDIO_TOKEN_TTL_SECONDS,
+            )
         metadata_rows = fetch_rows(
             """SELECT metadata_json FROM IngestedRecordings
                WHERE call_group_id=? ORDER BY ingestion_id LIMIT 1""",
@@ -1057,8 +1174,7 @@ def evaluation_segments(evaluation_id: int):
     return {"items": items, "duration": offset}
 
 
-@app.get("/api/v1/system/status", dependencies=[Depends(require_api_key)])
-def system_status():
+def _system_status_data(*, include_failure_details: bool = False):
     counts = fetch_rows("SELECT status, COUNT(*) AS count FROM IngestedRecordings GROUP BY status")
     failures = fetch_rows("""SELECT ingestion_id, filename, status, attempts, last_error, updated_at
         FROM IngestedRecordings WHERE status IN ('failed','download_failed','process_failed')
@@ -1070,10 +1186,16 @@ def system_status():
              AND updated_at < ?""",
         (stale_cutoff,),
     )[0]["count"]
-    return {"database": "ok", "queue": counts, "failures": failures,
+    return {"database": "ok", "queue": counts,
+        "failures": failures if include_failure_details else [],
         "failed": sum(int(x["count"]) for x in counts if "failed" in x["status"]),
         "active": sum(int(x["count"]) for x in counts if x["status"] in {"discovered","downloading","queued","processing","transcribing","grading"}),
         "stale": int(stale)}
+
+
+@app.get("/api/v1/system/status")
+def system_status(viewer: str = Depends(require_dashboard_access)):
+    return _system_status_data(include_failure_details=viewer != "anonymous")
 
 
 @app.get("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
@@ -1094,13 +1216,65 @@ def regrade_action(job_id: int, request: RegradeActionRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/v1/connectors/health", dependencies=[Depends(require_api_key)])
-def connector_health():
-    status = system_status()
+def _recent_xfer_rows(limit: int = 25) -> list[dict]:
+    rows = fetch_rows(
+        """SELECT r.ingestion_id,r.source,r.record_id,r.lead_id,r.call_started_at,
+                  r.agent_username,r.metadata_json,e.evaluation_id,e.agent_name
+           FROM IngestedRecordings r
+           LEFT JOIN CallEvaluations e ON e.call_group_id=r.call_group_id
+           WHERE UPPER(COALESCE(r.raw_disposition,''))='XFER'
+           ORDER BY r.call_started_at DESC,r.ingestion_id DESC LIMIT ?""",
+        (max(1, min(int(limit), 100)),),
+    )
+    recent = []
+    seen = set()
+    for row in rows:
+        identity = (row.get("source"), row.get("record_id"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        try:
+            metadata = json.loads(row.get("metadata_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metadata = {}
+        correlation_status = metadata.get("agent_correlation_status") or "PENDING"
+        recent.append({
+            "ingestion_id": row.get("ingestion_id"),
+            "evaluation_id": row.get("evaluation_id"),
+            "source": row.get("source"),
+            "recording_id": row.get("record_id"),
+            "lead_id": row.get("lead_id"),
+            "call_started_at": row.get("call_started_at"),
+            "agent": row.get("agent_name") or metadata.get("metadata_agent_name")
+                     or row.get("agent_username"),
+            "agent_correlation_status": correlation_status,
+            "campaign": metadata.get("campaign_id") or metadata.get("campaign"),
+            "client": metadata.get("client_name") or metadata.get("client"),
+            "team": metadata.get("user_group") or metadata.get("team"),
+            "disposition": "XFER",
+        })
+    return recent
+
+
+@app.get("/api/v1/connectors/health")
+def connector_health(viewer: str = Depends(require_dashboard_access)):
+    status = _system_status_data(include_failure_details=False)
+    saved_health = read_health()
+    connectors = {}
+    for source, route in VICIDIAL_SOURCE_ROUTES.items():
+        if route.get("enabled", True):
+            source_key = source if source.startswith("vicidial_") else f"vicidial_{source}"
+            connectors[source_key] = saved_health.get(source_key) or saved_health.get(source) or {
+                "database_status": "unknown",
+                "recording_server_status": "unknown",
+                "error": "No completed synchronization cycle has been recorded",
+            }
     return {
-        "connectors": read_health(),
+        "connectors": connectors,
         "pending_jobs": status["active"],
         "failed_jobs": status["failed"],
+        "recent_xfers": _recent_xfer_rows(),
+        "manual_sync_allowed": viewer != "anonymous",
     }
 
 
@@ -1132,7 +1306,7 @@ def evaluation_transcript(evaluation_id: int):
 
 @app.get(
     "/api/v1/recordings/{ingestion_id}/audio",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_audio_access)],
 )
 def recording_audio(ingestion_id: int):
     rows = fetch_rows(
@@ -1141,9 +1315,14 @@ def recording_audio(ingestion_id: int):
     )
     if not rows or not rows[0].get("local_path"):
         raise HTTPException(status_code=404, detail="Recording not found")
-    path = Path(rows[0]["local_path"]).resolve()
+    stored_path = Path(rows[0]["local_path"])
     allowed_root = Path(INGEST_DIR).resolve()
+    path = stored_path.resolve()
     if path != allowed_root and allowed_root not in path.parents:
+        # Migrated rows may retain the old server prefix. Only remap the safe
+        # basename into the configured audio root; parent directories are never trusted.
+        path = (allowed_root / stored_path.name).resolve()
+    if path.parent != allowed_root and allowed_root not in path.parents:
         raise HTTPException(status_code=403, detail="Recording path is outside the audio store")
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Recording file is unavailable")
@@ -1153,12 +1332,27 @@ def recording_audio(ingestion_id: int):
 @app.post("/api/v1/evaluations/{evaluation_id}/review")
 def review(
     evaluation_id: int,
-    request: ReviewRequest,
-    reviewer: str = Depends(require_reviewer),
+    review_request: ReviewRequest,
+    http_request: Request,
+    access: dict = Depends(review_access),
 ):
+    reviewer = access["reviewer"] or str(review_request.reviewer_name or "").strip()
+    if not reviewer:
+        raise HTTPException(status_code=422, detail="Reviewer name or initials are required")
+    audit_context = {
+        "auth_mode": access["mode"],
+        "identity_verified": access["identity_verified"],
+        "identity_source": "authenticated_session" if access["identity_verified"] else "entered_unverified",
+        "client_host": http_request.client.host if http_request.client else None,
+        "user_agent": http_request.headers.get("user-agent", "")[:500],
+    }
     conn = get_connection()
     try:
-        return submit_review(conn, evaluation_id, reviewer, request.decision, request.reason)
+        result = submit_review(
+            conn, evaluation_id, reviewer, review_request.decision,
+            review_request.reason, audit_context=audit_context,
+        )
+        return {**result, "reviewer_identity_verified": access["identity_verified"]}
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

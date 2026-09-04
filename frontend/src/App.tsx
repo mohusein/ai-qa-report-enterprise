@@ -12,7 +12,9 @@ import type {
   TranscriptSegment,
 } from "./types";
 
-type Page = "overview" | "evaluations" | "review" | "intake" | "regrade";
+type Page = "overview" | "evaluations" | "review" | "agents" | "teams" | "campaigns" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade";
+type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
+type TrendRange = "daily" | "weekly" | "monthly";
 
 type Filters = {
   dialer: string;
@@ -60,11 +62,13 @@ const emptyDashboard: Dashboard = {
   summary: {
     total: 0, pass_rate: 0, fail_rate: 0, review_rate: 0,
     hangup_count: 0, hangup_rate: 0, average_score: null,
+    average_audio_duration: null, recordings_found: 0,
     successfully_transferred_graded: 0, transfer_no_pickup: 0,
     hangup_on_transfer: 0, disposition_unresolved: 0, excluded_non_xfer: 0,
   },
   over_time: [], by_client: [], by_campaign: [], by_dialer: [], by_agent: [],
   by_team: [], by_calibration: [], by_disposition: [], calibrations: [],
+  trends: [], scorecard: [],
 };
 function Login({ done }: { done: (u: string, canReview: boolean) => void }) {
   const [u, setU] = useState("admin"),
@@ -141,9 +145,13 @@ function Metric({
   detail: string;
   tone?: string;
 }) {
+  const icons: Record<string, string> = {
+    "Evaluated calls": "✓", "Pass rate": "↗", "Needs review": "!",
+    "Recordings found": "◉", "Average audio duration": "◷",
+  };
   return (
     <article className={`metric-card ${tone}`}>
-      <p>{label}</p>
+      <div className="metric-title"><span className="metric-icon" aria-hidden="true">{icons[label] || "◆"}</span><p>{label}</p></div>
       <strong>{value}</strong>
       <span>{detail}</span>
     </article>
@@ -192,88 +200,121 @@ function Trend({ items }: { items: MetricPoint[] }) {
     </section>
   );
 }
-function Filters({
-  filters,
-  setFilters,
-  options,
+const NAV_ITEMS = [
+  ["overview", "⌂", "Dashboard"], ["evaluations", "◉", "Calls / Recordings"],
+  ["review", "✓", "Evaluations"], ["agents", "A", "Agents"],
+  ["teams", "T", "Teams"], ["campaigns", "C", "Campaigns"],
+  ["reports", "R", "Reports"], ["analytics", "↗", "Analytics"],
+  ["calibrations", "◇", "Calibrations"], ["settings", "⚙", "Settings"],
+] as const;
+
+function Sidebar({
   page,
   setPage,
+  collapsed,
+  setCollapsed,
 }: {
-  filters: Filters;
-  setFilters: (f: Filters) => void;
-  options: FilterOptions;
   page: Page;
   setPage: (page: Page) => void;
+  collapsed: boolean;
+  setCollapsed: (value: boolean) => void;
 }) {
-  const set = (key: keyof Filters, value: string) =>
-    setFilters({ ...filters, [key]: value });
-  const select = (key: keyof Filters, label: string, values: string[]) => (
-    <label>
-      {label}
-      <select value={filters[key]} onChange={(e) => set(key, e.target.value)}>
-        <option value="all">All</option>
-        {values.map((value) => (
-          <option key={value} value={value}>
-            {DIALER_LABELS[value] || value
-                .replaceAll("_", " ")
-                .replace(/\b\w/g, (c) => c.toUpperCase())}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar nav-sidebar ${collapsed ? "collapsed" : ""}`}>
       <div className="brand-lockup">
         <span className="brand-glyph">Q</span>
         <div>
           <b>AI QA Command</b>
           <small>Center</small>
         </div>
-        <button className="workspace-add" aria-label="Add workspace">+</button>
       </div>
       <nav className="workspace-nav" aria-label="Workspace">
-        <p className="eyebrow">WORKSPACE</p>
-        <button className={page === "overview" ? "active" : ""} onClick={() => setPage("overview")}>Overview</button>
-        <button className={page === "evaluations" ? "active" : ""} onClick={() => setPage("evaluations")}>Call evaluations</button>
-        <button className={page === "review" ? "active" : ""} onClick={() => setPage("review")}>Human review</button>
-        <button className={page === "intake" ? "active" : ""} onClick={() => setPage("intake")}>Dialer intake</button>
-        <button className={page === "regrade" ? "active" : ""} onClick={() => setPage("regrade")}>Timestamp regrading</button>
+        {!collapsed && <p className="eyebrow">WORKSPACE</p>}
+        {NAV_ITEMS.map(([key, icon, label]) => (
+          <button key={key} title={label} className={page === key ? "active" : ""} onClick={() => setPage(key as Page)}>
+            <span className="nav-icon" aria-hidden="true">{icon}</span><span className="nav-label">{label}</span>
+          </button>
+        ))}
       </nav>
-      <div className="sidebar-heading">
-        <p className="eyebrow">FILTERS</p>
-        <button onClick={() => setFilters(emptyFilters)}>Clear</button>
-      </div>
-      {select("client", "Client", options.clients)}
-      {select("dialer", "Dialer", [...VALID_DIALERS])}
-      {select("campaign", "Campaign", options.campaigns)}
-      {select("agent", "Agent", options.agents)}
-      {select("team", "Team", options.teams)}
-      {select("result", "Grade / status", options.results)}
-      {select("raw_disposition", "Raw disposition", options.raw_dispositions)}
-      {select("canonical_disposition", "Canonical disposition", options.canonical_dispositions)}
-      {select("disposition_resolution_status", "Disposition resolution", options.disposition_resolution_statuses)}
-      <label>
-        Search by Lead ID or Phone Number
-        <span className="search-control">
-          <input
-            type="search"
-            value={filters.q}
-            placeholder="Search by Lead ID or Phone Number"
-            onChange={(event) => set("q", event.target.value)}
-          />
-          {filters.q && <button type="button" onClick={() => set("q", "")} aria-label="Clear search">Clear</button>}
-        </span>
-      </label>
-      <label>Date from<input type="date" value={filters.date_from} onChange={(e) => set("date_from", e.target.value)} /></label>
-      <label>Date to<input type="date" value={filters.date_to} onChange={(e) => set("date_to", e.target.value)} /></label>
-      <small className="filter-caption">Showing all evaluations</small>
       <div className="sidebar-foot">
-        <span className="sidebar-avatar">QA</span>
-        <span><b>QA Administrator</b><small>Enterprise workspace</small></span>
+        <button className="collapse-control" onClick={() => setCollapsed(!collapsed)} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          <span aria-hidden="true">{collapsed ? "›" : "‹"}</span><span className="nav-label">Collapse</span>
+        </button>
       </div>
     </aside>
   );
+}
+
+function formatDuration(seconds: number | null) {
+  if (seconds == null) return "—";
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${Math.round(seconds % 60)}s`;
+}
+
+function TrendChart({ dashboard, range, setRange }: { dashboard: Dashboard; range: TrendRange; setRange: (range: TrendRange) => void }) {
+  const buckets = new Map<string, { label: string; scores: number[]; count: number; pass: number; review: number }>();
+  const sourcePoints = dashboard.trends || dashboard.over_time.map((point) => ({
+    ...point, average_score: dashboard.summary.average_score,
+    pass_rate: dashboard.summary.pass_rate, review_rate: dashboard.summary.review_rate,
+  }));
+  sourcePoints.forEach((point) => {
+    const date = new Date(`${point.label}T00:00:00`);
+    let key = point.label;
+    if (range === "weekly") {
+      const monday = new Date(date); monday.setDate(date.getDate() - ((date.getDay() + 6) % 7)); key = monday.toISOString().slice(0, 10);
+    } else if (range === "monthly") key = point.label.slice(0, 7);
+    const bucket = buckets.get(key) || { label: key, scores: [], count: 0, pass: 0, review: 0 };
+    if (point.average_score != null) bucket.scores.push(...Array(point.count).fill(point.average_score));
+    bucket.count += point.count; bucket.pass += point.pass_rate * point.count / 100; bucket.review += point.review_rate * point.count / 100;
+    buckets.set(key, bucket);
+  });
+  const points = [...buckets.values()].map((item) => ({ ...item, score: item.scores.length ? item.scores.reduce((a, b) => a + b, 0) / item.scores.length : 0 })).slice(-16);
+  const line = (metric: "score" | "pass" | "review") => points.flatMap((point, index) => {
+    if (metric === "score" && !point.scores.length) return [];
+    const value = metric === "score" ? point.score : metric === "pass" ? point.pass / point.count * 100 : point.review / point.count * 100;
+    return [`${points.length === 1 ? 50 : (index / (points.length - 1)) * 100},${100 - value}`];
+  }).join(" ");
+  const scoreLine = line("score"), passLine = line("pass"), reviewLine = line("review");
+  return <section className="analytics-card trend-card">
+    <div className="card-heading"><div><span className="section-kicker">QUALITY OVER TIME</span><h3>QA Score &amp; Review Trends</h3></div><div className="segmented">{(["daily", "weekly", "monthly"] as TrendRange[]).map((item) => <button className={range === item ? "active" : ""} onClick={() => setRange(item)} key={item}>{item}</button>)}</div></div>
+    <div className="trend-summary"><div><span>Average Evaluation Score</span><strong>{dashboard.summary.average_score == null ? "—" : `${dashboard.summary.average_score}%`}</strong></div><div><span>Pass Rate</span><strong>{dashboard.summary.pass_rate}%</strong></div><div><span>Review Rate</span><strong>{dashboard.summary.review_rate}%</strong></div></div>
+    <div className="line-chart" aria-label="Filtered QA score, pass rate, and review rate trends"><div className="chart-grid" />{points.length ? <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"><polyline points={scoreLine} fill="none" stroke="#655cf6" strokeWidth="2.2" vectorEffect="non-scaling-stroke"/><polyline points={passLine} fill="none" stroke="#16a879" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/><polyline points={reviewLine} fill="none" stroke="#f29a38" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/></svg> : <div className="empty-chart">No scored evaluations match these filters.</div>}<div className="trend-legend"><span className="score">QA score</span><span className="pass">Pass rate</span><span className="review">Review rate</span></div><div className="chart-labels">{points.map((point) => <span key={point.label}>{point.label.slice(5)}</span>)}</div></div>
+  </section>;
+}
+
+function Scorecard({ items }: { items: Dashboard["scorecard"] }) {
+  return <section className="analytics-card scorecard-card"><div className="card-heading"><div><span className="section-kicker">CALIBRATION RESULTS</span><h3>Scorecard Evaluation</h3></div><span className="count-pill">{items.length} questions</span></div><div className="scorecard-header"><span>Question</span><span>Percent of Total Calls</span><span>Count</span></div><div className="scorecard-list">{items.slice(0, 12).map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
+}
+
+function DispositionCard({ items }: { items: MetricPoint[] }) {
+  const total = items.reduce((sum, item) => sum + item.count, 0);
+  const colors = ["#665cf6", "#21a67a", "#f2a84b", "#e45d6d", "#4aa3df", "#9a78d2"];
+  let cursor = 0;
+  const gradient = items.slice(0, 6).map((item, index) => { const start = cursor; cursor += total ? item.count / total * 100 : 0; return `${colors[index]} ${start}% ${cursor}%`; }).join(", ");
+  return <section className="analytics-card disposition-card"><div className="card-heading"><div><span className="section-kicker">CALL OUTCOMES</span><h3>Dispositions</h3></div><span className="count-pill">{total.toLocaleString()} calls</span></div><div className="donut-layout"><div className="donut" style={{ background: total ? `conic-gradient(${gradient})` : "#eef0f4" }}><span><strong>{total}</strong><small>Total</small></span></div><div className="legend">{items.slice(0, 6).map((item, index) => <div key={item.label}><i style={{ background: colors[index] }} /><span>{item.label.replaceAll("_", " ")}</span><b>{total ? Math.round(item.count / total * 100) : 0}%</b><small>{item.count}</small></div>)}</div></div></section>;
+}
+
+function TopFilters({ filters, setFilters, options }: { filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
+  const set = (key: keyof Filters, value: string) => setFilters({ ...filters, [key]: value });
+  const selects: Array<[keyof Filters, string, string[]]> = [
+    ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns],
+    ["agent", "Agent", options.agents], ["team", "Team", options.teams],
+    ["result", "Grade / Status", options.results], ["client", "Client", options.clients],
+    ["raw_disposition", "Raw disposition", options.raw_dispositions],
+    ["canonical_disposition", "Canonical disposition", options.canonical_dispositions],
+    ["disposition_resolution_status", "Disposition resolution", options.disposition_resolution_statuses],
+  ];
+  const active = Object.entries(filters).filter(([, value]) => value && value !== "all") as Array<[keyof Filters, string]>;
+  const pretty = (value: string) => DIALER_LABELS[value] || value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return <section className="filter-panel">
+    <div className="filter-grid">
+      {selects.map(([key, label, values]) => <label key={key}><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="all">All</option>{values.map((value) => <option key={value} value={value}>{pretty(value)}</option>)}</select></label>)}
+      <label className="filter-search"><span>Lead ID / phone</span><input type="search" value={filters.q} placeholder="Search records" onChange={(e) => set("q", e.target.value)} /></label>
+      <label><span>Date from</span><input type="date" value={filters.date_from} onChange={(e) => set("date_from", e.target.value)} /></label>
+      <label><span>Date to</span><input type="date" value={filters.date_to} onChange={(e) => set("date_to", e.target.value)} /></label>
+    </div>
+    <div className="applied-filters"><b>Applied Filters</b>{active.length ? active.map(([key, value]) => <button key={key} onClick={() => set(key, key === "q" || key.startsWith("date_") ? "" : "all")}>{pretty(value)} <span>×</span></button>) : <span>No filters applied</span>} {active.length > 1 && <button className="clear-filters" onClick={() => setFilters(emptyFilters)}>Clear all</button>}</div>
+  </section>;
 }
 function Calls({
   items,
@@ -323,7 +364,7 @@ function Calls({
                   <small>{call.campaign_id || "Unknown campaign"}</small>
                 </td>
                 <td>
-                  {call.agent_name || "Unknown"}
+                  {call.agent_name || (call.agent_correlation_status === "PENDING" ? "Agent pending correlation" : "Unknown")}
                   <small>{call.user_group || "Unassigned"}</small>
                 </td>
                 <td>
@@ -365,7 +406,7 @@ function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number)
   return <div className="evaluation-list">
     {items.map((call) => <button className="evaluation-row" key={call.evaluation_id} onClick={() => onOpen(call.evaluation_id)}>
       <span className="call-mark">{(call.calibration_program || call.client || "QA").slice(0, 2).toUpperCase()}</span>
-      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || "Unknown agent"}</b><small>{call.non_gradable_reason_detail || call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
+      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || (call.agent_correlation_status === "PENDING" ? "Agent pending correlation" : "Unknown agent")}</b><small>{call.non_gradable_reason_detail || call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
       <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
     </button>)}
     {!items.length && <div className="empty">No calls match the current filters.</div>}
@@ -384,14 +425,18 @@ function IntakePage() {
     try {
       const timestamp = Date.now();
 
-      const [system, health] = await Promise.all([
+      const [systemResult, healthResult] = await Promise.allSettled([
         api<SystemStatus>(`/api/v1/system/status?t=${timestamp}`),
         api<ConnectorHealth>(`/api/v1/connectors/health?t=${timestamp}`),
       ]);
-
-      setStatus(system);
-      setConnectors(health);
-      setLoadError("");
+      if (systemResult.status === "fulfilled") setStatus(systemResult.value);
+      if (healthResult.status === "fulfilled") setConnectors(healthResult.value);
+      if (systemResult.status === "rejected" && healthResult.status === "rejected") {
+        throw healthResult.reason;
+      }
+      setLoadError(systemResult.status === "rejected" || healthResult.status === "rejected"
+        ? "Some intake status information is temporarily unavailable."
+        : "");
     } catch (e) {
       setLoadError(
         e instanceof Error ? e.message : "Status unavailable"
@@ -459,9 +504,9 @@ function IntakePage() {
         <h3>Connector health</h3>
 
         <div>
-          <button onClick={syncNow} disabled={syncing}>
+          {connectors?.manual_sync_allowed && <button onClick={syncNow} disabled={syncing}>
             {syncing ? "Syncing..." : "Sync now"}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -524,6 +569,36 @@ function IntakePage() {
           detail=""
         />
       </div>
+
+      <div className="connector-status-grid">
+        {Object.entries(connectors?.connectors || {}).map(([source, item]) => (
+          <div className="metric-card" key={source}>
+            <span>{source.replace(/^vicidial_/, "").toUpperCase()}</span>
+            <strong>{item.database_status === "ok" ? "Connected" : "Unavailable"}</strong>
+            <small>{item.last_successful_sync
+              ? `Last sync ${new Date(item.last_successful_sync).toLocaleString()}`
+              : item.error || "Waiting for synchronization status"}</small>
+          </div>
+        ))}
+      </div>
+
+      <section className="panel intake-recent">
+        <h3>Recent transferred calls</h3>
+        <div className="table-wrap"><table><thead><tr>
+          <th>Time</th><th>Dialer</th><th>Lead</th><th>Agent</th>
+          <th>Campaign</th><th>Client</th><th>Team</th><th>Status</th>
+        </tr></thead><tbody>
+          {(connectors?.recent_xfers || []).map((row) => <tr key={`${row.source}-${row.recording_id}-${row.ingestion_id}`}>
+            <td>{row.call_started_at ? new Date(row.call_started_at).toLocaleString() : "Unavailable"}</td>
+            <td>{row.source?.replace(/^vicidial_/, "").toUpperCase() || "Unknown"}</td>
+            <td>{row.lead_id || "Unavailable"}</td>
+            <td>{row.agent || (row.agent_correlation_status === "PENDING" ? "Pending correlation" : "Unknown")}</td>
+            <td>{row.campaign || "Unavailable"}</td><td>{row.client || "Unmapped"}</td>
+            <td>{row.team || "Unassigned"}</td><td><Badge value={row.disposition} /></td>
+          </tr>)}
+        </tbody></table></div>
+        {!connectors?.recent_xfers?.length && <div className="empty">No recent eligible XFER recordings found.</div>}
+      </section>
     </section>
   );
 }
@@ -602,6 +677,7 @@ function Drawer({
 }) {
   const [item, setItem] = useState<Evaluation | null>(null),
     [segments, setSegments] = useState<TranscriptSegment[]>([]),
+    [reviewerName, setReviewerName] = useState(""),
     [notes, setNotes] = useState(""),
     [message, setMessage] = useState(""),
     [reviewError, setReviewError] = useState(false),
@@ -628,23 +704,31 @@ function Drawer({
     });
   }, [id]);
   async function review(decision: "PASS" | "FAIL") {
+    const enteredReviewer = reviewerName.trim();
     const reason = notes.trim();
+    if (enteredReviewer.length < 2) {
+      setReviewError(true);
+      setMessage("Enter your name or initials before saving.");
+      return;
+    }
     if (reason.length < 3) {
       setReviewError(true);
       setMessage("Enter a short review reason before saving.");
       return;
     }
+    if (!window.confirm(`Confirm manual ${decision} decision?`)) return;
     setSavingReview(true);
     setMessage("");
     setReviewError(false);
     try {
       await api(`/api/v1/evaluations/${id}/review`, {
         method: "POST",
-        body: JSON.stringify({ decision, reason }),
+        body: JSON.stringify({ decision, reason, reviewer_name: enteredReviewer }),
       });
       const refreshed = await api<Evaluation>(`/api/v1/evaluations/${id}`);
       setItem(refreshed);
       setNotes("");
+      setReviewerName("");
       setMessage(`Review saved. Final result: ${decision}.`);
       onReviewed();
     } catch (error) {
@@ -723,7 +807,7 @@ function Drawer({
                 key={recording.ingestion_id}
                 ref={(node) => { audioPlayers.current[recording.ingestion_id] = node; }}
                 controls
-                src={audioUrl(recording.ingestion_id)}
+                src={audioUrl(recording.ingestion_id, recording.playback_token)}
               />
             ))}
             <section className="panel">
@@ -793,10 +877,23 @@ function Drawer({
                   </div>
                 ))}
             </section>
-            {((item.final_result || item.overall_status) === "REVIEW_REQUIRED" && canReview) && (
+            {(canReview && !item.reviewed && item.decision_source !== "manual" && (
+              item.review_required === true ||
+              ["true", "1", "yes"].includes(String(item.review_required).toLowerCase()) ||
+              item.review_status === "needs_review" ||
+              (item.final_result || item.overall_status) === "REVIEW_REQUIRED"
+            )) && (
               <section className="panel review-controls-panel">
                 <p className="eyebrow">REVIEW CONTROLS</p>
                 <p>Make an authorized final decision. The automated score and result remain unchanged for audit.</p>
+                <label htmlFor="manual-reviewer-name">Reviewer name or initials</label>
+                <input
+                  id="manual-reviewer-name"
+                  value={reviewerName}
+                  disabled={savingReview}
+                  placeholder="Entered identity (not verified)"
+                  onChange={(e) => setReviewerName(e.target.value)}
+                />
                 <label htmlFor="manual-review-reason">Review reason</label>
                 <textarea
                   id="manual-review-reason"
@@ -807,10 +904,10 @@ function Drawer({
                   onChange={(e) => setNotes(e.target.value)}
                 />
                 <div className="review-actions">
-                  <button className="manual-pass" disabled={savingReview || notes.trim().length < 3} onClick={() => review("PASS")}>
+                  <button className="manual-pass" disabled={savingReview || reviewerName.trim().length < 2 || notes.trim().length < 3} onClick={() => review("PASS")}>
                     {savingReview ? "Saving…" : "Mark as Pass"}
                   </button>
-                  <button className="manual-fail" disabled={savingReview || notes.trim().length < 3} onClick={() => review("FAIL")}>
+                  <button className="manual-fail" disabled={savingReview || reviewerName.trim().length < 2 || notes.trim().length < 3} onClick={() => review("FAIL")}>
                     {savingReview ? "Saving…" : "Mark as Fail"}
                   </button>
                 </div>
@@ -847,7 +944,11 @@ function App() {
     [searchDraft, setSearchDraft] = useState(""),
     [loading, setLoading] = useState(false),
     [refreshKey, setRefreshKey] = useState(0),
+    [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("qa-sidebar-collapsed") === "true"),
+    [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
+    [trendRange, setTrendRange] = useState<TrendRange>("daily"),
     [error, setError] = useState("");
+  useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
   useEffect(() => {
     api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
       .then((x) => { setUser(x.username); setCanReview(x.can_review); })
@@ -896,12 +997,13 @@ function App() {
   if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;
   const reviewCount = Math.round((summary.total * summary.review_rate) / 100);
+  const pageTitle = NAV_ITEMS.find(([key]) => key === page)?.[2] || (page === "intake" ? "Dialer Intake" : "Timestamp Regrading");
   return (
-    <div className="app-shell">
-      <Filters filters={filters} setFilters={setFilters} options={options} page={page} setPage={setPage} />
+    <div className={`app-shell ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
+      <Sidebar page={page} setPage={setPage} collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed} />
       <main className="main-content">
         <header className="topbar">
-          <h1>{page === "overview" ? "Overview" : page === "evaluations" ? "Call evaluations" : page === "review" ? "Human review" : page === "regrade" ? "Timestamp regrading" : "Dialer intake"}</h1>
+          <div><span className="topbar-kicker">AI QA COMMAND CENTER</span><h1>{pageTitle}</h1></div>
           <div className="topbar-meta">
             <span className="status-dot" />
             Pipeline operational
@@ -909,40 +1011,17 @@ function App() {
         </header>
         {error && <div className="error-banner">{error}</div>}
         {page === "overview" && <>
-        <section className="overview-hero">
-          <span className="hero-glyph">Q</span>
-          <h2>How is the call center performing?</h2>
-          <p>Your dialer recordings are collected and evaluated automatically. Review recent results,<br /> investigate exceptions, and keep every score auditable.</p>
-          <form className="overview-recording-search" onSubmit={(event) => {
-            event.preventDefault();
-            setFilters({ ...filters, q: searchDraft.trim() });
-          }}>
-            <label htmlFor="overview-recording-search">Search by Lead ID or Phone Number</label>
-            <div>
-              <input
-                id="overview-recording-search"
-                type="search"
-                value={searchDraft}
-                placeholder="Search by Lead ID or Phone Number"
-                onChange={(event) => setSearchDraft(event.target.value)}
-                aria-invalid={Boolean(error)}
-              />
-              <button className="primary" type="submit" disabled={loading || !searchDraft.trim()}>
-                {loading ? "Searching…" : "Search"}
-              </button>
-              {(filters.q || searchDraft) && <button type="button" onClick={() => {
-                setSearchDraft("");
-                setFilters({ ...filters, q: "" });
-              }}>Clear search</button>}
-            </div>
-            {filters.q && <small>{loading ? "Loading matching recordings…" : `${calls.length} matching recording${calls.length === 1 ? "" : "s"}`}</small>}
-          </form>
+        <section className="dashboard-intro">
+          <div><span className="section-kicker">PERFORMANCE OVERVIEW</span><h2>Quality operations at a glance</h2><p>Live evaluation, calibration, and recording intelligence from the current production filters.</p></div>
+          <button className="refresh-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "↻ Refresh data"}</button>
         </section>
+        <TopFilters filters={filters} setFilters={setFilters} options={options} />
         <section className="metrics overview-metrics">
           <Metric
             label="Evaluated calls"
             value={summary.total.toLocaleString()}
             detail=""
+            tone="blue"
           />
           <Metric
             label="Pass rate"
@@ -958,10 +1037,20 @@ function App() {
           />
           <Metric
             label="Recordings found"
-            value={(summary.total + summary.hangup_count).toLocaleString()}
+            value={(summary.recordings_found ?? summary.total).toLocaleString()}
             detail=""
+            tone="purple"
           />
+          <Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" />
         </section>
+        <section className="analytics-tabs" aria-label="Analytics sections">
+          {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}
+        </section>
+        {analyticsTab === "insights" && <section className="analytics-primary"><Scorecard items={dashboard.scorecard || []} /><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
+        {analyticsTab === "agents" && <section className="analytics-primary single"><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
+        {analyticsTab === "campaigns" && <section className="analytics-primary single"><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
+        {analyticsTab === "dispositions" && <section className="analytics-primary single"><DispositionCard items={dashboard.by_disposition} /></section>}
+        {analyticsTab === "progress" && <section className="analytics-primary single"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
         <section className="calibration-section">
           <div className="analytics-heading"><div><h2>Dialer grading calibrations</h2></div></div>
           <div className="calibration-grid">
@@ -975,20 +1064,7 @@ function App() {
             ))}
           </div>
         </section>
-        <div className="analytics-heading">
-          <div><h2>Performance analytics</h2></div>
-          <div className="range-buttons"><button>7 days</button><button>30 days</button><button className="active">90 days</button></div>
-        </div>
-        <section className="charts">
-          <Trend items={dashboard.over_time} />
-          <Bars title="Results by client" items={dashboard.by_client} />
-          <Bars title="Results by campaign" items={dashboard.by_campaign} />
-          <Bars title="Results by dialer" items={dashboard.by_dialer} />
-          <Bars title="Agent performance" items={dashboard.by_agent} />
-          <Bars title="Team performance" items={dashboard.by_team} />
-          <Bars title="Calibration usage" items={dashboard.by_calibration} />
-          <Bars title="Disposition outcomes" items={dashboard.by_disposition} />
-        </section>
+        <section className="analytics-secondary"><DispositionCard items={dashboard.by_disposition} /><Bars title="Team Performance" items={dashboard.by_team} /></section>
         <Calls items={calls} onOpen={setSelected} />
         </>}
         {page === "evaluations" && <section className="subpage">
@@ -1000,6 +1076,13 @@ function App() {
           <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
           <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
+        {page === "agents" && <section className="subpage"><PageIntro title="Agents" copy="Filtered evaluated-call volume by agent." /><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
+        {page === "teams" && <section className="subpage"><PageIntro title="Teams" copy="Filtered evaluated-call volume by team." /><Bars title="Team Performance" items={dashboard.by_team} /></section>}
+        {page === "campaigns" && <section className="subpage"><PageIntro title="Campaigns" copy="Filtered evaluated-call volume by campaign." /><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
+        {page === "analytics" && <section className="subpage"><PageIntro title="Analytics" copy="Quality trends and real disposition outcomes." /><section className="analytics-primary"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /><DispositionCard items={dashboard.by_disposition} /></section></section>}
+        {page === "calibrations" && <section className="subpage"><PageIntro title="Calibrations" copy="Active dialer-specific grading calibrations." /><div className="calibration-grid">{dashboard.calibrations.map((item) => <article className="calibration-card" key={item.dialer}><b>{item.dialer}</b><h3>{item.program} calibration</h3><p>{item.evaluated} evaluated calls</p><small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small></article>)}</div></section>}
+        {page === "reports" && <section className="subpage"><PageIntro title="Reports" copy="Filtered evaluations ready for detailed inspection and export workflows." /><EvaluationRows items={calls} onOpen={setSelected} /></section>}
+        {page === "settings" && <section className="subpage"><PageIntro title="Settings" copy="Operational controls remain protected by the existing backend authorization." /><div className="settings-links"><button onClick={() => setPage("intake")}>Dialer intake</button><button onClick={() => setPage("regrade")}>Timestamp regrading</button></div></section>}
         {page === "intake" && <IntakePage />}
         {page === "regrade" && <RegradePage />}
       </main>
