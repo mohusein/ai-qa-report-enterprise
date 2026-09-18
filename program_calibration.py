@@ -5,7 +5,7 @@ from dataclasses import asdict
 import json
 import re
 
-from calibration_profiles import PROFILES
+from calibration_profiles import PROFILES, get_profile
 from config import QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER
 from engine import (
     QAEngine, announced_transfer_evidence, completed_transfer_evidence,
@@ -22,21 +22,6 @@ PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
                     "NOT_APPLICABLE": None, "REVIEW_REQUIRED": None}
 UNCERTAIN = re.compile(r"\b(?:maybe|not sure|around|i think|should be|i hope|whatever you say)\b", re.I)
 CLARIFIED = re.compile(r"\b(?:to the best of your knowledge|safe to (?:say|mark)|so (?:that is|it's)|correct\??|is that right)\b", re.I)
-MAGNOLIA_PROHIBITED = re.compile(
-    r"\b(?:you(?:'re| are) (?:qualified|approved)|you qualify|will benefit|can benefit|"
-    r"affiliated with (?:the )?(?:va|government)|not (?:a )?refinance|do not have to refinance)\b",
-    re.I,
-)
-MAGNOLIA_CALLBACK = re.compile(r"\b833\D*800\D*1440\b|\beight three three\s*,?\s*eight hundred\s*,?\s*fourteen forty\b", re.I)
-DEBT_MONEY = re.compile(
-    r"(?:\$\s*(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)|"
-    r"\b(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?:k|thousand)\b)", re.I,
-)
-DEBT_CONTEXT = re.compile(r"\b(?:debt|credit.?card|unsecured|loan|owe|balance|amount)\b", re.I)
-DEBT_OTHER_DATA = re.compile(
-    r"\b(?:enrollment|enrolled|provider|company|payment|income|state|email|"
-    r"disqualif|invent(?:ed)?|fabricat(?:ed|ion))\b", re.I,
-)
 
 
 def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
@@ -119,6 +104,9 @@ the server resolves excerpts to authoritative stored Whisper segment times.
 Statuses: pass, fail, partial, not_applicable, review_required.
 Use fail only when the rule violation or required omission is supported by the complete transcript/metadata.
 Use review_required when unclear or incomplete. An uncertain answer is not a failure if clarified before proceeding.
+Treat obvious speech-to-text phonetic errors as transcription noise when the surrounding context clearly supports the intended wording; for example, "recorded lawn" may support "recorded line". Do not invent intended wording when context is ambiguous.
+Evidence must preserve conversational context. Do not treat an answer as satisfying a criterion when it occurs before the required question, belongs to the wrong speaker, or is unrelated to that question.
+When transcript wording, speaker attribution, or an answer is too garbled or ambiguous to establish the required fact, use review_required rather than guessing, inventing a value, or forcing pass/fail.
 Never invent or paraphrase evidence; quote the transcript exactly. Omission failures may have empty evidence and must explain that the required wording is absent.
 
 Criteria:
@@ -131,94 +119,7 @@ Criteria:
 Return strict JSON with a criteria array and a short summary."""
 
 
-def _apply_magnolia_overrides(supplied: dict, transcript: str, metadata: dict) -> None:
-    """Apply only deterministic rules explicitly documented by Magnolia v2."""
-    disposition = str(metadata.get("transfer_status") or metadata.get("call_status") or "").strip().upper()
-    lower = (transcript or "").casefold()
-    def not_applicable(cid: str, reason: str):
-        if cid in supplied:
-            supplied[cid].update(status="not_applicable", evidence=[], rationale=reason)
-    if not re.search(r"\b(?:va|veteran|military|armed forces|served)\b", lower):
-        not_applicable("MAG-VA-VETERAN", "The VA/military branch was not triggered.")
-        not_applicable("MAG-VA-DISABILITY", "The VA/military branch was not triggered.")
-    if not re.search(r"\b(?:debt relief|credit.card debt|enrolled with|minimum payments)\b", lower):
-        not_applicable("MAG-DEBT-BRANCH", "The debt-relief branch was not triggered.")
-    if not re.search(r"\b(?:not interested|don'?t want|no thank|call back|too busy|why are you calling)\b", lower):
-        not_applicable("MAG-OBJECTION-HANDLING", "No homeowner objection occurred.")
-    if disposition == "XFRENA" and "MAG-XFER-HANDOFF" in supplied:
-        not_applicable("MAG-XFER-HANDOFF", "Live banker handoff does not apply to XFRENA.")
-    if disposition == "XFER" and "MAG-XFRENA-ATTEMPT" in supplied:
-        not_applicable("MAG-XFRENA-ATTEMPT", "No-answer procedure does not apply to XFER.")
-    callback = MAGNOLIA_CALLBACK.search(transcript or "")
-    if callback and "MAG-CALLBACK-NUMBER" in supplied:
-        supplied["MAG-CALLBACK-NUMBER"].update(status="pass", evidence=callback.group(0), rationale="Approved callback number was provided.")
-    prohibited = MAGNOLIA_PROHIBITED.search(transcript or "")
-    if prohibited and "MAG-COMPLIANCE-LANGUAGE" in supplied:
-        supplied["MAG-COMPLIANCE-LANGUAGE"].update(status="fail", evidence=prohibited.group(0), rationale="Documented prohibited Magnolia claim was spoken.")
-
-
-def _money_value(text: str) -> float | None:
-    cleaned = re.sub(r"[^0-9.]", "", text)
-    if not cleaned:
-        return None
-    value = float(cleaned)
-    if re.search(r"\b(?:k|thousand)\b", text, re.I):
-        value *= 1000
-    return value
-
-
-def _debt_amount_mentions(transcript: str) -> list[tuple[re.Match, float]]:
-    matches = []
-    for match in DEBT_MONEY.finditer(transcript or ""):
-        value = _money_value(match.group(0))
-        if value is not None:
-            matches.append((match, value))
-    contextual = [
-        item for item in matches
-        if DEBT_CONTEXT.search((transcript or "")[max(0, item[0].start() - 100):item[0].end() + 100])
-    ]
-    return contextual or matches
-
-
-def _apply_debt_overrides(supplied: dict, transcript: str) -> list[tuple[re.Match, float]]:
-    """Apply only the documented Debt range and optional-timeline rules."""
-    timeline = supplied.get("DEBT_SAVINGS_TIMELINE")
-    if timeline is not None:
-        timeline.update(
-            status="not_applicable", evidence=[],
-            rationale="The 24-to-48-month wording is optional and carries no deduction.",
-        )
-    mentions = _debt_amount_mentions(transcript)
-    amounts_are_accepted = bool(mentions) and all(10000 <= value <= 20000 for _, value in mentions)
-    accuracy = supplied.get("DEBT_DATA_ACCURACY")
-    if accuracy is not None and amounts_are_accepted:
-        issue = " ".join(str(accuracy.get(key) or "") for key in ("rationale", "reason"))
-        status = str(accuracy.get("status") or "").strip().lower().replace(" ", "_")
-        amount_issue = bool(re.search(r"\b(?:debt|amount|range|var(?:y|ied|ies)|fluctuat|approx|around|closer)\b", issue, re.I))
-        if status in {"fail", "partial", "review_required"} and amount_issue and not DEBT_OTHER_DATA.search(issue):
-            accuracy.update(
-                status="pass",
-                evidence=[{"excerpt": match.group(0)} for match, _ in mentions],
-                rationale="All discussed debt estimates are within the accepted $10,000–$20,000 range.",
-            )
-    return mentions
-
-
-def _has_unresolved_uncertainty(transcript: str, program: str, debt_mentions) -> bool:
-    matches = list(UNCERTAIN.finditer(transcript or ""))
-    if not matches:
-        return False
-    if program != "DEBT":
-        return not CLARIFIED.search(transcript or "")
-    accepted = [(match.start(), match.end()) for match, value in debt_mentions if 10000 <= value <= 20000]
-    unresolved = [
-        item for item in matches
-        if not any(abs(item.start() - start) <= 80 or abs(item.end() - end) <= 80 for start, end in accepted)
-    ]
-    return bool(unresolved and not CLARIFIED.search(transcript or ""))
-
-
-def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
+def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None, calibration_version: str | None = None,) -> dict:
     metadata = dict(metadata or {})
     deterministic_transfer = completed_transfer_evidence(transcript)
     transfer_announcement = announced_transfer_evidence(transcript)
@@ -237,11 +138,6 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     if program not in PROFILES or (not forced_program and classification.get("classification_status") == "manual_review"):
         return _terminal_result("UNKNOWN", call_type, "REVIEW_REQUIRED",
                                 "Unable to determine the correct calibration profile.", confidence)
-    if metadata.get("transcript_segment_text_missing"):
-        return _terminal_result(
-            program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED",
-            "TRANSCRIPT_SEGMENT_TEXT_MISSING", confidence,
-        )
     if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST"}:
         return _terminal_result(program, call_type, "NOT_APPLICABLE",
                                 f"{call_type.replace('_', ' ').title()} is not a complete agent-controlled call.", confidence)
@@ -249,7 +145,7 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         return _terminal_result(program, call_type, "REVIEW_REQUIRED",
                                 "The recording is incomplete or technically unreliable.", confidence)
 
-    profile = PROFILES[program]
+    profile = get_profile(program, calibration_version)
     options = {"model": QA_MODEL, "messages": [
         {"role": "system", "content": "Return only valid JSON for the supplied calibration."},
         {"role": "user", "content": _prompt(profile, transcript, metadata, call_type)},
@@ -260,34 +156,104 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         options["response_format"] = {"type": "json_object"}
     raw = None
     validation_errors = []
-    for attempt in range(2):
-        response = get_openai_client().chat.completions.create(**options)
-        candidate = QAEngine()._parse_llm_json(response.choices[0].message.content)
-        if not isinstance(candidate.get("criteria"), list):
-            if attempt == 0:
-                options["messages"].append({"role": "user", "content": "Retry once. Return a complete criteria array with literal evidence excerpts."})
-                continue
-            raise ValueError("Grading response did not contain a criteria array")
+
+    # First grading attempt
+    client = get_openai_client().with_options(max_retries=5)
+
+    response = client.chat.completions.create(**options)
+    candidate = QAEngine()._parse_llm_json(
+        response.choices[0].message.content
+    )
+
+    if isinstance(candidate.get("criteria"), list):
         _, validation_errors = validate_criteria(
-            candidate["criteria"], metadata.get("timestamp_segments") or [],
-            metadata.get("audio_duration_seconds") or metadata.get("duration"),
+            candidate["criteria"],
+            metadata.get("timestamp_segments") or [],
+            metadata.get("audio_duration_seconds")
+            or metadata.get("duration"),
         )
+
         raw = candidate
-        if not validation_errors or attempt == 1:
-            break
-        options["messages"].append({"role": "assistant", "content": response.choices[0].message.content})
-        options["messages"].append({"role": "user", "content": (
-            "Evidence validation failed: " + "; ".join(validation_errors[:10]) +
-            ". Retry once using only exact excerpts from <timestamped_segments>."
-        )})
+
+        # Retry once if the evidence could not be verified.
+        if validation_errors:
+            options["messages"].append({
+                "role": "assistant",
+                "content": response.choices[0].message.content,
+            })
+
+            options["messages"].append({
+                "role": "user",
+                "content": (
+                        "Evidence validation failed: "
+                        + "; ".join(validation_errors[:10])
+                        + ". Retry once using only exact excerpts "
+                          "from <timestamped_segments>."
+                ),
+            })
+
+            retry_response = (
+                get_openai_client()
+                .chat.completions.create(**options)
+            )
+
+            retry_candidate = QAEngine()._parse_llm_json(
+                retry_response.choices[0].message.content
+            )
+
+            if not isinstance(retry_candidate.get("criteria"), list):
+                raise ValueError(
+                    "Grading response did not contain a criteria array"
+                )
+
+            _, validation_errors = validate_criteria(
+                retry_candidate["criteria"],
+                metadata.get("timestamp_segments") or [],
+                metadata.get("audio_duration_seconds")
+                or metadata.get("duration"),
+            )
+
+            raw = retry_candidate
+
+    else:
+        # The first response did not even contain a valid criteria array.
+        options["messages"].append({
+            "role": "user",
+            "content": (
+                "Retry once. Return a complete criteria array "
+                "with literal evidence excerpts."
+            ),
+        })
+
+        retry_response = (
+            get_openai_client()
+            .chat.completions.create(**options)
+        )
+
+        retry_candidate = QAEngine()._parse_llm_json(
+            retry_response.choices[0].message.content
+        )
+
+        if not isinstance(retry_candidate.get("criteria"), list):
+            raise ValueError(
+                "Grading response did not contain a criteria array"
+            )
+
+        _, validation_errors = validate_criteria(
+            retry_candidate["criteria"],
+            metadata.get("timestamp_segments") or [],
+            metadata.get("audio_duration_seconds")
+            or metadata.get("duration"),
+        )
+
+        raw = retry_candidate
+
     if raw is None:
-        raise ValueError("Grading response did not contain usable criteria")
+        raise ValueError(
+            "Grading response did not contain usable criteria"
+        )
+
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
-    debt_mentions = []
-    if program == "DEBT":
-        debt_mentions = _apply_debt_overrides(supplied, transcript)
-    if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v3":
-        _apply_magnolia_overrides(supplied, transcript, metadata)
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:
         item = supplied.get(criterion.criterion_id, {})
@@ -313,60 +279,104 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
                 validated_item.get("evidence_validation_reason")
                 or "The grading response left this criterion unresolved without a specific supported decision."
             )
-        entry = {**asdict(criterion), **validated_item,
-                 "rationale": str(validated_item.get("rationale") or validated_item.get("reason") or "").strip(),
-                 "program_rule": criterion.rule,
-                 "evidence_timestamp": (
-                     validated_item.get("evidence", [{}])[0].get("start_seconds")
-                     if validated_item.get("evidence") else None
-                 ),
-                 "evidence_validation_warning": validated_item.get("evidence_validation_reason")}
+        entry = {
+            **asdict(criterion),
+            **validated_item,
+            "rationale": str(
+                validated_item.get("rationale")
+                or validated_item.get("reason")
+                or ""
+            ).strip(),
+            "program_rule": criterion.rule,
+            "evidence_validation_warning": validated_item.get(
+                "evidence_validation_reason"
+            ),
+        }
+
         criteria.append(entry)
-        if status == "fail" and criterion.severity == "critical": critical_failures.append(entry)
-        elif status in {"partial", "fail"} and criterion.severity == "coaching": coaching.append(entry)
-        elif status == "pass": passed.append(entry)
-        elif status == "not_applicable": na.append(entry)
-        elif status == "review_required": reviews.append(entry)
-    if reviews:
-        overall = "REVIEW_REQUIRED"
-    elif critical_failures:
-        overall = "FAIL"
-    elif coaching:
-        overall = "PARTIAL_PASS"
-    else:
-        overall = "PASS"
-    uncertain_unresolved = _has_unresolved_uncertainty(transcript, program, debt_mentions)
+
+        match status, criterion.severity:
+            case "fail", "critical":
+                critical_failures.append(entry)
+
+            case "partial", _:
+                coaching.append(entry)
+
+            case "fail", "coaching":
+                coaching.append(entry)
+
+            case "pass", _:
+                passed.append(entry)
+
+            case "not_applicable", _:
+                na.append(entry)
+
+            case "review_required", _:
+                reviews.append(entry)
+
+            case _:
+                pass
+
+    # Determine overall result after all criteria are processed.
+    match bool(reviews), bool(critical_failures), bool(coaching):
+        case True, _, _:
+            overall = "REVIEW_REQUIRED"
+
+        case False, True, _:
+            overall = "FAIL"
+
+        case False, False, True:
+            overall = "PARTIAL_PASS"
+
+        case False, False, False:
+            overall = "PASS"
+
+    uncertain_unresolved = bool(
+        UNCERTAIN.search(transcript or "")
+        and not CLARIFIED.search(transcript or "")
+    )
+
     if uncertain_unresolved:
-        reviews.append({"criterion_id": "GLOBAL_UNCERTAIN_ANSWER", "description": "Unresolved uncertain answer",
-                        "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
-                        "program_rule": "Uncertain qualification answers must be clarified before proceeding."})
-        if overall == "PASS": overall = "REVIEW_REQUIRED"
+        reviews.append({
+            "criterion_id": "GLOBAL_UNCERTAIN_ANSWER",
+            "description": "Unresolved uncertain answer",
+            "evidence": UNCERTAIN.search(transcript).group(0),
+            "severity": "review",
+            "program_rule": (
+                "Uncertain qualification answers must be "
+                "clarified before proceeding."
+            ),
+        })
+
+        if overall == "PASS":
+            overall = "REVIEW_REQUIRED"
     # Report a transparent rubric-completion percentage alongside the categorical
     # result. Every applicable criterion has equal weight: pass=1, partial=.5,
     # fail/review=0. Not-applicable branches do not dilute the score.
-    applicable = [item for item in criteria if item["status"] != "not_applicable" and item.get("points", 1) > 0]
+    applicable = [item for item in criteria if item["status"] != "not_applicable"]
     earned = sum(
-        float(item.get("points", 1)) * (1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0)
+        1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0
         for item in applicable
     )
-    available = sum(float(item.get("points", 1)) for item in applicable)
-    score = None if any(item["status"] == "review_required" for item in criteria) else (
-        round(earned / available * 100, 2) if available else None
-    )
-    approved_auto_failures = [item for item in critical_failures if item.get("approved_auto_fail")]
-    approved_auto_fail = program == "MAGNOLIA" and bool(approved_auto_failures)
-    overall = determine_final_result(score, approved_auto_fail=approved_auto_fail)
+    if reviews:
+        score = None
+    else:
+        score = (
+            round(earned / len(applicable) * 100)
+            if applicable
+            else None
+        )
+
+    overall = determine_final_result(score)
     summary = str(raw.get("summary") or f"{program} calibration result: {overall}.")
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
         "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
         "critical_failures": critical_failures, "passed_requirements": passed,
-        "approved_auto_fail": approved_auto_fail,
-        "approved_auto_failures": approved_auto_failures,
         "coaching_issues": coaching, "not_applicable_requirements": na,
         "review_flags": reviews, "summary": summary, "criteria": criteria,
         "score": score, "category": program, "review_required": overall == "REVIEW_REQUIRED",
-        "score_basis": "Weighted applicable criteria: pass=100%, partial=50%, fail/review=0%",
+        "score_basis": "Equal-weight applicable criteria: pass=100%, partial=50%, fail/review=0%",
         "areas_of_improvement": "; ".join(x["description"] for x in coaching),
         "rubric_version": profile.version, "calibration_version": profile.version,
         "calibration_source": profile.source_name, "model_name": QA_MODEL,

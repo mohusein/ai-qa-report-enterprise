@@ -10,8 +10,6 @@ class Criterion:
     rule: str
     severity: str  # critical or coaching
     conditional: str | None = None
-    points: float = 1
-    approved_auto_fail: bool = False
 
 
 @dataclass(frozen=True)
@@ -22,11 +20,10 @@ class Profile:
     criteria: tuple[Criterion, ...]
 
 
-def critical(cid: str, description: str, rule: str, conditional: str | None = None,
-             points: float = 1, approved_auto_fail: bool = False) -> Criterion:
-    return Criterion(cid, description, rule, "critical", conditional, points, approved_auto_fail)
+def critical(cid: str, description: str, rule: str, conditional: str | None = None) -> Criterion:
+    return Criterion(cid, description, rule, "critical", conditional)
 
 
-def coaching(cid: str, description: str, rule: str, conditional: str | None = None,
-             points: float = 1) -> Criterion:
-    return Criterion(cid, description, rule, "coaching", conditional, points, False)
+def coaching(cid: str, description: str, rule: str, conditional: str | None = None) -> Criterion:
+    return Criterion(cid, description, rule, "coaching", conditional)
+
