@@ -450,37 +450,62 @@ def process_downloaded_batch(
                             member_metadata = json.loads(member["metadata_json"] or "{}")
                         except (TypeError, json.JSONDecodeError):
                             member_metadata = {}
+
                         member_metadata.update({
                             "script_resolution_status": "pending_script_resolution",
-                            "script_resolution_reason": analysis.get("calibration_selection_reason"),
+                            "script_resolution_reason": analysis.get(
+                                "calibration_selection_reason"
+                            ),
                         })
+
                         conn.execute(
-                            "UPDATE IngestedRecordings SET metadata_json=?,updated_at=? WHERE ingestion_id=?",
-                            (json.dumps(member_metadata), utc_now(), member["ingestion_id"]),
+                            "UPDATE IngestedRecordings "
+                            "SET metadata_json=?,updated_at=? "
+                            "WHERE ingestion_id=?",
+                            (
+                                json.dumps(member_metadata),
+                                utc_now(),
+                                member["ingestion_id"],
+                            ),
                         )
+
                     conn.execute(
-                        "UPDATE CallGroups SET group_status='pending_script_resolution',last_error=?,updated_at=? WHERE call_group_id=?",
-                        (analysis.get("calibration_selection_reason"), utc_now(), group_id),
+                        "UPDATE CallGroups "
+                        "SET group_status='pending_script_resolution',"
+                        "last_error=?,updated_at=? "
+                        "WHERE call_group_id=?",
+                        (
+                            analysis.get("calibration_selection_reason"),
+                            utc_now(),
+                            group_id,
+                        ),
                     )
+
                     conn.commit()
                     stats["requeued"] += 1
-                    continue
 
-                if analysis.get("agent_name"):
-                    metadata["agent_name"] = (
-                        analysis["agent_name"]
-                    )
+                else:
+                    if analysis.get("agent_name"):
+                        metadata["agent_name"] = analysis["agent_name"]
 
-                # Resolve client from metadata + transcript before persisting.
-                if not metadata.get("client"):
-                    if analysis.get("selected_calibration"):
-                        metadata["selected_calibration"] = analysis["selected_calibration"]
-                    client_name, client_method = resolve_client(metadata, transcript)
-                    metadata["client"] = client_name
-                    metadata["client_resolution_method"] = client_method
-                    if client_name == "Unmapped Client":
-                        analysis.setdefault("review_required", True)
-                        analysis["unmapped_client"] = True
+                    # Resolve client from metadata + transcript before persisting.
+                    if not metadata.get("client"):
+                        if analysis.get("selected_calibration"):
+                            metadata["selected_calibration"] = (
+                                analysis["selected_calibration"]
+                            )
+
+                        client_name, client_method = resolve_client(
+                            metadata,
+                            transcript,
+                        )
+
+                        metadata["client"] = client_name
+                        metadata["client_resolution_method"] = client_method
+
+                        if client_name == "Unmapped Client":
+                            analysis.setdefault("review_required", True)
+                            analysis["unmapped_client"] = True
 
                 save_evaluation(
                     conn,
