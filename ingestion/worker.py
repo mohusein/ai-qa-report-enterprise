@@ -25,8 +25,16 @@ from db import (
 from transcription import WhisperServiceUnavailable, TranscriptionRetryableError
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
-    finish_group, recover_stale_grading, store_segment_transcript,
+    finish_group, recover_stale_grading, store_segment_transcript, requeue_group,
 )
+
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    RateLimitError,
+)
+
 from program_calibration import grade_program_call, grading_failure_result
 from calibration_routing import select_calibration, log_resolution
 from ingestion.graded_backup import backup_pending_recordings
@@ -184,6 +192,7 @@ def process_downloaded_batch(
         "completed": 0,
         "failed": 0,
         "requeued": 0,
+        "groups_requeued": 0,          # Counter for call groups returned to the grading queue for retry.
         "groups_graded": 0,
         "groups_failed": 0,
         "recovered_stale": recovered,
@@ -535,7 +544,39 @@ def process_downloaded_batch(
                     )
                     conn.commit()
 
+                    # ... remaining main try block logic ...
+
                 stats["groups_graded"] += 1
+
+            except (
+                APIConnectionError,
+                APITimeoutError,
+                InternalServerError,
+                RateLimitError,
+            ) as exc:
+                error = f"Temporary grading provider failure: {exc}"
+
+                requeue_group(
+                    conn,
+                    group_id,
+                    error,
+                )
+
+            except Exception as exc:
+                error_result = grading_failure_result(
+                    locals().get("transcript", ""), locals().get("metadata", {}), exc,
+                )
+                save_evaluation(
+                    conn, group_id, locals().get("metadata", {}),
+                    locals().get("transcript", ""), error_result,
+                )
+                print(json.dumps({
+                    "event": "grading_failed", "call_group_id": group_id,
+                    "grading_status": "REVIEW_REQUIRED",
+                    "error_type": type(exc).__name__,
+                }), flush=True)
+                finish_group(conn, group_id)
+                stats["groups_failed"] += 1
 
             except Exception as exc:
                 error_result = grading_failure_result(

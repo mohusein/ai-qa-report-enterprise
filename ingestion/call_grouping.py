@@ -525,3 +525,21 @@ def finish_group(conn, call_group_id: str, error: str | None = None) -> None:
         ("failed" if error else "completed", error, utc_now(), call_group_id),
     )
     conn.commit()
+
+def requeue_group(conn, call_group_id: str, error: str) -> None:
+    """Return a call group to the grading queue after a temporary failure."""
+    conn.execute(
+        """
+        UPDATE CallGroups
+        SET group_status='grade_failed',
+            last_error=?,
+            updated_at=?
+        WHERE call_group_id=?
+        """,
+        (
+            error,
+            utc_now(),
+            call_group_id,
+        ),
+    )
+    conn.commit()
