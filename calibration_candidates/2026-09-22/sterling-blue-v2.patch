@@ -1,0 +1,764 @@
+--- /dev/null
++++ b/calibration_profiles/sterling.py
+@@ -0,0 +1,86 @@
++"""Sterling Financial Blue variant; legacy Debt profile remains immutable."""
++from dataclasses import replace
++from .debt import PROFILE as LEGACY
++
++VERSION = 'DEBT-STERLING-FINANCIAL-BLUE-2026-09-17-v2'
++CLIENT = 'Sterling Financial'
++VARIANT = 'STERLING_FINANCIAL'
++UNKNOWN = {'', 'unknown', 'unknown client', 'unmapped client'}
++
++
++def identity(metadata, routes=None):
++    """Exact database identifiers only. Explicit other clients always win."""
++    source = str(metadata.get('source_dialer') or metadata.get('source') or metadata.get('vicidial_system') or '').strip().casefold()
++    if source not in {'blue', 'vicidial_blue'}:
++        return None
++    clients = [str(metadata.get(k) or '').strip() for k in ('client', 'client_name', 'primary_client_name')]
++    known = [v for v in clients if v.casefold() not in UNKNOWN]
++    if known:
++        return 'DATABASE_CLIENT' if all(v.casefold() == CLIENT.casefold() for v in known) else None
++    # User-confirmed on 2026-09-17. The client check above deliberately wins:
++    # this shared campaign must not relabel another identified client.
++    campaign = str(metadata.get('campaign_id') or metadata.get('campaign') or '').strip().casefold()
++    if campaign == 'idrdebt':
++        return 'DATABASE_CAMPAIGN_MAPPING'
++    aliases = {'sterling financial', 'sterling_financial'}
++    for key in ('database_program', 'source_program', 'program', 'src', 'script_src', 'campaign_id', 'campaign_name'):
++        if str(metadata.get(key) or '').strip().casefold() in aliases:
++            return 'DATABASE_' + key.upper()
++    routes = routes or {}
++    for kind, keys in [('campaign', ('campaign_id', 'campaign')), ('list', ('list_id',)), ('source', ('source_id',))]:
++        value = next((str(metadata[k]).strip().casefold() for k in keys if metadata.get(k)), '')
++        if value and str(routes.get(('vicidial_blue', kind+':'+value), '')).upper() == VARIANT:
++            return 'DATABASE_' + kind.upper() + '_MAPPING'
++    return None
++
++
++INFORMATIONAL = {
++    'DEBT_BRANCH_ACCURACY', 'DEBT_INCOME', 'DEBT_ENROLLED_PROVIDER',
++    'DEBT_COMPARE_INTEREST', 'DEBT_ENROLLED_UNSETTLED_AMOUNT',
++    'DEBT_CREDIT_CARD_AMOUNT', 'DEBT_PAYMENT_STATUS', 'DEBT_MONTHS_BEHIND',
++}
++RULES = {
++    'DEBT_INTRO_IDENTITY': 'At the beginning, address the named prospect and identify the agent by name as calling from Sterling Financial. This identity is selected exclusively from database metadata, never from transcript company words.',
++    'DEBT_UNSECURED_LOAN_AMOUNT': 'Count only eligible unsecured personal loans reported by the homeowner. Exclude mortgage, home-equity, automobile, solar-panel and solar-system financing, and any other loan secured by real property, a vehicle or physical collateral. Pass when secured debt is correctly excluded. Mere mention of secured debt is not a failure. Fail only when the agent counts secured debt as eligible unsecured personal loans, manipulates the amount, or records a number contradicted by the transcript. An omitted conditional question alone is informational, not a violation. Never invent an amount.',
++    'DEBT_DATA_ACCURACY': 'Do not inflate, alter or invent enrollment, provider, debt, payment, income, state or email information. Count only homeowner-reported eligible unsecured personal loans in the personal-loan amount; exclude mortgage, home-equity, auto, solar and all other collateral-backed debt. A recorded amount contradicted by the transcript fails this criterion even within $10,000–$20,000. Missing optional income or conditional questions alone cannot fail or require review. Continue enforcing truthful program representation and substantive qualification accuracy.',
++    'DEBT_INCOME': 'Income verification is optional and non-scoring. Give full policy credit whether verified or not; absence cannot cause failure, deduction or Review Required. If verified, retain only transcript-supported information. Otherwise record exactly: Income verification not required by this calibration. Never invent or infer an income amount.',
++    'DEBT_BRANCH_ACCURACY': 'Conditional script completion is informational. If not triggered by homeowner answers, mark Not Applicable. If triggered but omitted, record the omission in reviewer notes without deduction or automatic failure. Preserve critical compliance, explicit consent, DNC handling, data accuracy and truthful program representation.',
++}
++
++
++def variant(c):
++    rule = RULES.get(c.criterion_id, c.rule)
++    if c.criterion_id in INFORMATIONAL:
++        rule += ' This conditional question is informational: record supporting evidence if asked, Not Applicable if not triggered, or an omission note if triggered but skipped. No score deduction, automatic failure or Review Required solely for omission. False recorded data remains enforceable under DEBT_DATA_ACCURACY.'
++    return replace(c, rule=rule,
++                   description='Sterling Financial introduction' if c.criterion_id == 'DEBT_INTRO_IDENTITY' else c.description,
++                   severity='informational' if c.criterion_id in INFORMATIONAL else c.severity,
++                   approved_auto_fail=False if c.criterion_id in INFORMATIONAL else c.approved_auto_fail)
++
++
++PROFILE = replace(LEGACY, source_name='Sterling Financial Blue unsecured personal-loan calibration',
++                  version=VERSION, criteria=tuple(variant(c) for c in LEGACY.criteria))
++
++
++def policy_entry(criterion, item, segments, duration):
++    """Policy credit is explicit, never fabricated positive transcript evidence."""
++    from dataclasses import asdict
++    from evidence_timestamps import validate_criteria
++    validated, _ = validate_criteria([item], segments, duration)
++    observed = validated[0] if validated else {}
++    evidence = observed.get('evidence') or []
++    supported = bool(evidence) and observed.get('status') == 'pass'
++    if criterion.criterion_id == 'DEBT_INCOME':
++        note = 'Income verified; see supporting transcript evidence.' if supported else 'Income verification not required by this calibration'
++        status = 'pass'
++    else:
++        status = 'not_applicable' if item.get('status') == 'not_applicable' else 'pass'
++        note = ('Conditional path not triggered.' if status == 'not_applicable' else
++                'Conditional information present; see supporting evidence.' if supported else
++                'Conditional path omission or unresolved applicability recorded for reviewer; no scoring deduction.')
++    return {**asdict(criterion), 'status': status, 'result': status.upper(),
++            'rationale': note, 'reviewer_note': note, 'observed_behavior': note,
++            'expected_behavior': criterion.rule, 'program_rule': criterion.rule,
++            'evidence': evidence if supported else [], 'evidence_verified': bool(supported),
++            'evidence_type': 'POLICY_CREDIT', 'policy_credit': True,
++            'original_judgment': item, 'approved_auto_fail': False}
+--- a/calibration_routing.py
++++ b/calibration_routing.py
+@@ -50,7 +50,7 @@
+     ).casefold()
+ 
+ 
+-def select_calibration(metadata: dict, transcript: str = "") -> dict:
++def _select_calibration(metadata: dict, transcript: str = "") -> dict:
+     """Select a calibration with exact routes before safe legacy detection."""
+     metadata = metadata or {}
+     dialer = source_dialer(metadata)
+@@ -70,6 +70,10 @@
+             selected = CALIBRATION_ROUTES.get((dialer, identifier.casefold()))
+         if selected is not None:
+             selected = _text(selected).upper()
++            if selected == 'STERLING_FINANCIAL':
++                # The variant wrapper already considered this route. A different
++                # explicit client must retain its legacy calibration.
++                continue
+             if selected not in VALID_CALIBRATIONS:
+                 return _result(dialer, campaign, list_id, None, "UNMAPPED",
+                                f"Invalid calibration {selected!r} in exact {kind} route")
+@@ -149,3 +153,21 @@
+         "resolved_script": result.get("selected_calibration"),
+         "unresolved_reason": result.get("calibration_routing_error"),
+     }))
++
++
++def select_calibration(metadata: dict, transcript: str = "") -> dict:
++    from calibration_profiles.sterling import identity, CLIENT, VARIANT, VERSION, UNKNOWN
++    metadata = metadata or {}
++    method = identity(metadata, CALIBRATION_ROUTES)
++    if method:
++        result = _result(source_dialer(metadata), _identifier(metadata.get('campaign_id')), _identifier(metadata.get('list_id')),
++                         'DEBT', method, 'Sterling Financial selected from authoritative database metadata or exact mapping.')
++        result.update(calibration_variant=VARIANT, calibration_version=VERSION, resolved_client=CLIENT)
++        return result
++    result = _select_calibration(metadata, transcript)
++    for key in ('client', 'client_name', 'primary_client_name'):
++        value = str(metadata.get(key) or '').strip()
++        if value.casefold() not in UNKNOWN:
++            result['resolved_client'] = value
++            break
++    return result
+--- a/client_resolution.py
++++ b/client_resolution.py
+@@ -81,12 +81,23 @@
+         ``method`` is one of: ``explicit``, ``src``, ``type``, ``campaign``,
+         ``source_program``, ``transcript``, or ``unmapped``.
+     """
++    from calibration_profiles.sterling import identity, CLIENT, UNKNOWN
++    from config import CALIBRATION_ROUTES
++    method = identity(metadata, CALIBRATION_ROUTES)
++    if method:
++        return CLIENT, method
++    source = str(metadata.get('source_dialer') or metadata.get('source') or '').strip().casefold()
++    if source in {'vicidial_blue', 'blue'}:
++        for key in ('client', 'client_name', 'primary_client_name'):
++            value = str(metadata.get(key) or '').strip()
++            if value.casefold() not in UNKNOWN:
++                return value, 'explicit'
+     selected = str(metadata.get("selected_calibration") or metadata.get("calibration_key") or "").strip().upper()
+     if selected in CALIBRATION_CLIENTS:
+         return CALIBRATION_CLIENTS[selected], "selected_calibration"
+ 
+     # 1. Explicit client key already set (e.g. by a previous enrichment step)
+-    for key in ("client", "client_name"):
++    for key in ("client", "client_name", "primary_client_name"):
+         value = str(metadata.get(key) or "").strip()
+         if value and value != UNMAPPED:
+             return value, "explicit"
+--- a/program_calibration.py
++++ b/program_calibration.py
+@@ -231,6 +231,11 @@
+     if transfer_announcement:
+         metadata["transfer_announced"] = True
+         metadata["transfer_announcement_evidence"] = transfer_announcement
++    from calibration_profiles.sterling import identity as sterling_identity, PROFILE as STERLING_PROFILE, policy_entry
++    from config import CALIBRATION_ROUTES
++    sterling = bool(sterling_identity(metadata, CALIBRATION_ROUTES))
++    if sterling:
++        metadata['database_program'] = 'DEBT'
+     classification = classify_program(transcript, metadata)
+     program = str(forced_program or classification["primary_program"]).strip().upper()
+     program = "MAGNOLIA" if program == "MAGVA" else program
+@@ -252,7 +257,8 @@
+         return _terminal_result(program, call_type, "REVIEW_REQUIRED",
+                                 "The recording is incomplete or technically unreliable.", confidence)
+ 
+-    profile = PROFILES[program]
++    sterling = sterling and program == 'DEBT'
++    profile = STERLING_PROFILE if sterling else PROFILES[program]
+     options = {"model": QA_MODEL, "messages": [
+         {"role": "system", "content": "Return only valid JSON for the supplied calibration."},
+         {"role": "user", "content": _prompt(profile, transcript, metadata, call_type)},
+@@ -289,7 +295,8 @@
+                 continue
+             raise ValueError("Grading response did not contain a criteria array")
+         _, validation_errors = validate_criteria(
+-            candidate["criteria"], metadata.get("timestamp_segments") or [],
++            [c for c in candidate["criteria"] if not sterling or c.get('criterion_id') not in
++             {r.criterion_id for r in profile.criteria if r.severity == 'informational'}], metadata.get("timestamp_segments") or [],
+             metadata.get("audio_duration_seconds") or metadata.get("duration"),
+         )
+         raw = candidate
+@@ -311,12 +318,23 @@
+         item.setdefault("original_evidence", item.get("evidence"))
+     debt_mentions = []
+     if program == "DEBT":
+-        debt_mentions = _apply_debt_overrides(supplied, transcript)
++        if sterling:
++            # Keep optional timeline behavior, but never forgive contradicted amounts.
++            timeline = supplied.get('DEBT_SAVINGS_TIMELINE')
++            if timeline is not None:
++                timeline.update(status='not_applicable', evidence=[], rationale='Optional timeline wording; no deduction.')
++        else:
++            debt_mentions = _apply_debt_overrides(supplied, transcript)
+     if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v3":
+         _apply_magnolia_overrides(supplied, transcript, metadata)
+     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
+     for criterion in profile.criteria:
+         item = supplied.get(criterion.criterion_id, {})
++        if sterling and criterion.severity == 'informational':
++            entry = policy_entry(criterion, item, metadata.get('timestamp_segments') or [], metadata.get('duration'))
++            criteria.append(entry)
++            (na if entry['status'] == 'not_applicable' else passed).append(entry)
++            continue
+         status = str(item.get("status") or "review_required").lower().replace(" ", "_")
+         if status not in {"pass", "fail", "partial", "not_applicable", "review_required"}:
+             status = "review_required"
+@@ -358,7 +376,15 @@
+     semantic_audit = None
+     if QA_PROVIDER == "xai":
+         from xai_grading import audit_criteria
+-        criteria, semantic_audit = audit_criteria(criteria, profile, metadata.get("timestamp_segments") or [])
++        if sterling:
++            from dataclasses import replace
++            scored = [c for c in criteria if not c.get('policy_credit')]
++            audit_profile = replace(profile, criteria=tuple(c for c in profile.criteria if c.severity != 'informational'))
++            audited, semantic_audit = audit_criteria(scored, audit_profile, metadata.get('timestamp_segments') or [])
++            by_id = {c['criterion_id']: c for c in audited}
++            criteria = [by_id.get(c['criterion_id'], c) for c in criteria]
++        else:
++            criteria, semantic_audit = audit_criteria(criteria, profile, metadata.get("timestamp_segments") or [])
+         critical_failures = [c for c in criteria if c["status"] == "fail" and c["severity"] == "critical"]
+         coaching = [c for c in criteria if c["status"] in {"partial", "fail"} and c["severity"] == "coaching"]
+         passed = [c for c in criteria if c["status"] == "pass"]
+@@ -381,9 +407,9 @@
+     # Report a transparent rubric-completion percentage alongside the categorical
+     # result. Every applicable criterion has equal weight: pass=1, partial=.5,
+     # fail/review=0. Not-applicable branches do not dilute the score.
+-    applicable = [item for item in criteria if item["status"] != "not_applicable" and item.get("points", 1) > 0]
++    applicable = [item for item in criteria if (item["status"] != "not_applicable" or item.get("policy_credit")) and item.get("points", 1) > 0]
+     earned = sum(
+-        float(item.get("points", 1)) * (1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0)
++        float(item.get("points", 1)) * (1 if item.get("policy_credit") or item["status"] == "pass" else .5 if item["status"] == "partial" else 0)
+         for item in applicable
+     )
+     available = sum(float(item.get("points", 1)) for item in applicable)
+@@ -404,7 +430,8 @@
+         "coaching_issues": coaching, "not_applicable_requirements": na,
+         "review_flags": reviews, "summary": summary, "criteria": criteria,
+         "score": score, "category": program, "review_required": overall == "REVIEW_REQUIRED",
+-        "score_basis": "Weighted applicable criteria: pass=100%, partial=50%, fail/review=0%",
++        "score_basis": ("Original weights retained; informational conditional and income items receive fixed full policy credit, with no redistribution." if sterling else "Weighted applicable criteria: pass=100%, partial=50%, fail/review=0%"),
++        "reviewer_notes": [c['reviewer_note'] for c in criteria if c.get('policy_credit')],
+         "areas_of_improvement": "; ".join(x["description"] for x in coaching),
+         "rubric_version": profile.version, "calibration_version": profile.version,
+         "calibration_source": profile.source_name, "model_name": QA_MODEL,
+--- /dev/null
++++ b/scripts/sterling_shadow_preflight.py
+@@ -0,0 +1,36 @@
++"""Read-only selection gate; never substitute another client's calls."""
++import json
++from collections import Counter
++from pathlib import Path
++from calibration_profiles.sterling import identity, VERSION
++from config import CALIBRATION_ROUTES
++from db import get_connection
++
++
++def main():
++    connection = get_connection()
++    connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
++    selected = []
++    conflicts = Counter()
++    try:
++        rows = connection.execute("SELECT ingestion_id,metadata_json FROM IngestedRecordings WHERE source='vicidial_blue' AND raw_disposition='XFER'").fetchall()
++        for row in rows:
++            metadata = json.loads(row['metadata_json'] or '{}')
++            metadata['source_dialer'] = 'vicidial_blue'
++            method = identity(metadata, CALIBRATION_ROUTES)
++            if method:
++                selected.append({'ingestion_id': row['ingestion_id'], 'method': method})
++            elif str(metadata.get('campaign_id') or '').casefold() == 'inbsterling':
++                conflicts[str(metadata.get('client_name') or 'missing')] += 1
++        report = {'calibration_version': VERSION, 'shadow_only': True, 'writes_to_database': False,
++                  'eligible_recordings': selected, 'inbsterling_client_counts': dict(conflicts),
++                  'provider_requests': 0, 'validation_passed': False,
++                  'reason': 'manual_shadow_validation_required' if selected else 'no_authoritative_sterling_mapping'}
++        print(json.dumps(report))
++    finally:
++        connection.rollback()
++        connection.close()
++
++
++if __name__ == '__main__':
++    main()
+--- /dev/null
++++ b/scripts/sterling_shadow_grade.py
+@@ -0,0 +1,162 @@
++"""Read-only Blue/XFER shadow grading; persist only content-free diagnostics."""
++import argparse
++from collections import Counter
++from dataclasses import asdict
++import hashlib
++import json
++import logging
++from pathlib import Path
++import subprocess
++import sys
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++import config
++from audio_validation import probe_audio_format, _ffmpeg_binary
++from calibration_profiles.sterling import PROFILE, INFORMATIONAL
++from calibration_routing import select_calibration
++from db import get_connection
++from evidence_timestamps import locate_excerpt
++from final_result import determine_final_result
++from program_calibration import grade_program_call
++from xai_grading import create_client
++
++
++def dictionary(row):
++    return row.as_dict() if hasattr(row, "as_dict") else dict(row)
++
++
++def digest(value):
++    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
++
++
++def main(manifest_path, output):
++    from grok_rollout_support import private_json
++    logging.disable(logging.CRITICAL)
++    report = {"shadow_only": True, "writes_to_database": False, "passed": False}
++    conn = get_connection()
++    try:
++        if conn.backend != "postgres":
++            raise RuntimeError("production_shadow_requires_postgres")
++        conn.execute("SET TRANSACTION READ ONLY")
++        manifest = json.loads(Path(manifest_path).read_text())
++        available = {r["ingestion_id"] for r in manifest["recordings"]
++                     if r["audio_status"] == "playable" and not r["transcript_issues"]}
++        selected = next(e for e in manifest["evaluations"] if e["eligible"] and e["recording_ids"]
++                        and all(i in available for i in e["recording_ids"]))
++        evaluation = dictionary(conn.execute("SELECT * FROM CallEvaluations WHERE evaluation_id=?", (selected["evaluation_id"],)).fetchone())
++        assert evaluation["source_dialer"] == "vicidial_blue" and evaluation["disposition"] == "XFER", "shadow_scope"
++        report["evaluation_id"] = evaluation["evaluation_id"]
++        report["call_date"] = evaluation["call_date"]
++        report["existing_grade_digest"] = digest(evaluation)
++        old_history = conn.execute("SELECT count(*) FROM EvaluationGradeHistory WHERE evaluation_id=?", (evaluation["evaluation_id"],)).fetchone()[0]
++        recordings = [dictionary(r) for r in conn.execute(
++            "SELECT r.* FROM CallGroupRecordings m JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id WHERE m.call_group_id=? ORDER BY r.segment_number NULLS LAST,r.call_started_at,r.ingestion_id",
++            (evaluation["call_group_id"],)).fetchall()]
++        metadata, segments, offset = {}, [], 0.0
++        for recording in recordings:
++            assert recording["source"] == "vicidial_blue" and recording["raw_disposition"] == "XFER", "recording_scope"
++            md = json.loads(recording["metadata_json"] or "{}")
++            md["source_dialer"] = recording["source"]
++            route = select_calibration(md, "")
++            assert route["selected_calibration"] == "DEBT", "metadata_route"
++            assert route.get('calibration_version') == PROFILE.version, 'sterling_metadata_route'
++            md.update(route)
++            if not metadata:
++                metadata = md
++                report["routing_method"] = route["calibration_selection_method"]
++            path = Path(recording["local_path"])
++            probe = probe_audio_format(path)
++            assert probe.duration_seconds > 0, "audio_duration"
++            decoded = subprocess.run([_ffmpeg_binary("ffmpeg"), "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"], capture_output=True, timeout=120)
++            assert decoded.returncode == 0, "audio_decode"
++            raw = json.loads(recording["transcription_segments_json"] or "[]")
++            assert raw and recording["transcription_text"], "stored_transcript_required"
++            for segment in raw:
++                start = float(segment.get("start_seconds", segment.get("start")))
++                end = float(segment.get("end_seconds", segment.get("end")))
++                assert 0 <= start < end <= probe.duration_seconds + .5, "stored_timestamp_bounds"
++                text = str(segment.get("text") or "").strip()
++                assert text, "nonempty_segment"
++                assert segment.get('speaker_role') in {'agent','homeowner','customer','banker'}, 'known_speaker_roles'
++                segments.append({"start": offset + start, "end": offset + end, "text": text,
++                    "speaker": segment.get("speaker_label") or segment.get("speaker") or "Unknown Speaker",
++                    "speaker_role": segment.get("speaker_role") or "unknown",
++                    "speaker_id": segment.get("speaker_id"), "ingestion_id": recording["ingestion_id"],
++                    "recording_id": recording["record_id"], "recording_start_seconds": start})
++            offset += probe.duration_seconds
++        transcript = "\n".join(s["text"] for s in segments)
++        metadata.update(timestamp_segments=segments, duration=offset, audio_duration_seconds=offset,
++                        audio_usable=True, audio_validation_status="valid", transcription_status="completed",
++                        source_dialer="vicidial_blue", transfer_status="XFER", disposition="XFER")
++        report.update(audio_playable=True, recording_parts=len(recordings), timestamp_segments=len(segments),
++                      transcript_sha256=digest(transcript), calibration_version=PROFILE.version)
++        private_json(Path(output).with_suffix('.input.private.json'), {'metadata': metadata, 'transcript': transcript}, exclusive=True)
++        result = grade_program_call(transcript, metadata, forced_program="DEBT")
++        private_json(Path(output).with_suffix('.grade.private.json'), result, exclusive=True)
++        report.update(previous_score=evaluation.get('qa_score'), previous_result=evaluation.get('final_result'), calibration_version=PROFILE.version)
++        assert result["rubric_version"] == PROFILE.version, "approved_rubric"
++        assert len(result["criteria"]) == len(PROFILE.criteria), "all_criteria_present"
++        positive = [c for c in result["criteria"] if c["status"] in {"pass", "partial"} and not c.get("policy_credit")]
++        assert all(c["evidence"] and all(locate_excerpt(e["excerpt"], segments, offset) for e in c["evidence"]) for c in positive), "positive_evidence_verified"
++        assert all(c["evidence"] and c.get("evidence_verified") for c in result.get("approved_auto_failures", [])), "auto_failure_evidence"
++        applicable = [c for c in result["criteria"] if (c["status"] != "not_applicable" or c.get("policy_credit")) and c["points"] > 0]
++        score = None if any(c["status"] == "review_required" for c in result["criteria"]) else round(
++            sum(c["points"] * (1 if c.get("policy_credit") else {"pass": 1, "partial": .5}.get(c["status"], 0)) for c in applicable) / sum(c["points"] for c in applicable) * 100, 2)
++        assert score == result["score"], "python_score_recomputed"
++        assert determine_final_result(score, approved_auto_fail=result.get("approved_auto_fail", False)) == result["overall_status"], "python_threshold_verified"
++        report.update(proposed_score=score, proposed_result=result["overall_status"],
++                      grading_model=result["model_name"], criteria_counts=dict(Counter(c["status"] for c in result["criteria"])),
++                      criteria=[{"criterion_id": c["criterion_id"], "status": c["status"],
++                                 "evidence_verified": c.get("evidence_verified"),
++                                 "validation": c.get("evidence_validation"),
++                                 "evidence_timestamps": [[e["start_seconds"], e["end_seconds"]] for e in c["evidence"]],
++                                 "original_evidence_digest": digest(c.get("original_evidence"))} for c in result["criteria"]])
++        print(json.dumps({"stage": "proposed_grade_validated", "evaluation_id": report["evaluation_id"],
++                          "score": score, "result": result["overall_status"]}), flush=True)
++        # The production xAI path now independently audits semantics before
++        # Python scoring. Unsupported judgments are preserved but downgraded.
++        audited = [c.get("semantic_validation") for c in result["criteria"] if not c.get("policy_credit")]
++        assert all(isinstance(c, dict) for c in audited), "complete_semantic_audit"
++        assert {c["criterion_id"] for c in audited} == {c.criterion_id for c in PROFILE.criteria if c.criterion_id not in INFORMATIONAL}, "complete_semantic_audit"
++        report["semantic_audit"] = audited
++        report["audit_model"] = result["semantic_audit"]["model"]
++        report["audit_usage"] = result["semantic_audit"]["usage"]
++        report["semantic_downgrades"] = [c["criterion_id"] for c in result["criteria"] if not c.get("policy_credit") and not c["semantic_validation"]["supported"]]
++        report["semantic_audit_passed"] = all(
++            c["semantic_validation"]["supported"] is True or
++            (c["status"] == "review_required" and not c["evidence"] and c["evidence_verified"] is False)
++            for c in result["criteria"] if not c.get("policy_credit")
++        )
++        current = dictionary(conn.execute("SELECT * FROM CallEvaluations WHERE evaluation_id=?", (evaluation["evaluation_id"],)).fetchone())
++        report["existing_grade_unchanged"] = digest(current) == report["existing_grade_digest"]
++        report["history_unchanged"] = old_history == conn.execute("SELECT count(*) FROM EvaluationGradeHistory WHERE evaluation_id=?", (evaluation["evaluation_id"],)).fetchone()[0]
++        report["passed"] = report["semantic_audit_passed"] and report["existing_grade_unchanged"] and report["history_unchanged"]
++    except Exception as exc:
++        report["error_type"] = type(exc).__name__
++        report["http_status"] = getattr(exc, "status_code", None)
++        if isinstance(exc, AssertionError):
++            report["assertion_name"] = str(exc)
++    finally:
++        # Verify preservation even when an external audit fails or times out.
++        if report.get("evaluation_id") is not None:
++            try:
++                current = dictionary(conn.execute("SELECT * FROM CallEvaluations WHERE evaluation_id=?", (report["evaluation_id"],)).fetchone())
++                report["existing_grade_unchanged"] = digest(current) == report["existing_grade_digest"]
++                report["history_unchanged"] = old_history == conn.execute("SELECT count(*) FROM EvaluationGradeHistory WHERE evaluation_id=?", (report["evaluation_id"],)).fetchone()[0]
++            except Exception:
++                report["preservation_check_failed"] = True
++        conn.rollback()
++        conn.close()
++    Path(output).write_text(json.dumps(report, indent=2, default=str))
++    Path(output).chmod(0o600)
++    print(json.dumps({k: report.get(k) for k in ["shadow_only", "evaluation_id", "passed", "proposed_score", "proposed_result", "semantic_audit_passed", "existing_grade_unchanged", "history_unchanged", "error_type", "http_status", "assertion_name"]}))
++    return 0 if report["passed"] else 1
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--manifest", required=True)
++    parser.add_argument("--output", required=True)
++    args = parser.parse_args()
++    raise SystemExit(main(args.manifest, args.output))
+--- /dev/null
++++ b/scripts/sterling_validate_samples.py
+@@ -0,0 +1,73 @@
++"""Validate user-confirmed Sterling samples before any paid shadow requests."""
++import argparse
++import json
++from pathlib import Path
++from db import get_connection
++from calibration_profiles.sterling import identity, VERSION
++from config import CALIBRATION_ROUTES
++from scripts.blue_regrade_preflight import inspect_recording
++from grok_rollout_support import private_json
++
++ROOT = Path('/shadow')
++IDS = (1543, 2993)
++
++
++def preflight():
++    c = get_connection()
++    c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
++    report = []
++    try:
++        for eid in IDS:
++            evaluation = c.execute('SELECT * FROM CallEvaluations WHERE evaluation_id=?', (eid,)).fetchone().as_dict()
++            rows = [r.as_dict() for r in c.execute('SELECT r.* FROM CallGroupRecordings m JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id WHERE m.call_group_id=? ORDER BY r.segment_number NULLS LAST,r.call_started_at,r.ingestion_id', (evaluation['call_group_id'],)).fetchall()]
++            reasons = []
++            if evaluation['source_dialer'] != 'vicidial_blue' or evaluation['disposition'] != 'XFER':
++                reasons.append('evaluation_scope')
++            if not rows:
++                reasons.append('no_recordings')
++            checks = []
++            for r in rows:
++                md = json.loads(r['metadata_json'] or '{}')
++                md['source_dialer'] = r['source']
++                if not identity(md, CALIBRATION_ROUTES) or r['raw_disposition'] != 'XFER':
++                    reasons.append('recording_scope_or_client')
++                check = inspect_recording(r)
++                checks.append(check)
++                if check['audio_status'] != 'playable':
++                    reasons.append('audio_unavailable')
++                reasons.extend(check['transcript_issues'])
++                reasons.extend(check['speaker_role_issues'])
++            item = {'evaluation_id': eid, 'eligible': not reasons, 'recording_ids': [r['ingestion_id'] for r in rows], 'reasons': sorted(set(reasons))}
++            private_json(ROOT / f'manifest-{eid}.json', {'evaluations': [item], 'recordings': checks})
++            report.append({**item, 'recording_checks': checks})
++        private_json(ROOT / 'preflight.json', {'version': VERSION, 'shadow_only': True, 'provider_requests': 0, 'samples': report})
++        print(json.dumps(report), flush=True)
++    finally:
++        c.rollback()
++        c.close()
++
++
++def grade(eid):
++    # No callback exists: this path can never persist a replacement grade.
++    assert eid in IDS
++    manifest = ROOT / f'manifest-{eid}.json'
++    assert json.loads(manifest.read_text())['evaluations'][0]['eligible']
++    import engine
++    import xai_grading
++    from grok_rollout_support import RequestRecorder
++    from scripts.sterling_shadow_grade import main
++    receipts = ROOT / f'receipts-{eid}'
++    receipts.mkdir(mode=0o700, exist_ok=False)
++    recorder = RequestRecorder(xai_grading.create_client(), receipts)
++    engine.ai_client = recorder.wrap()
++    xai_grading.create_client = lambda: recorder.wrap()
++    return main(manifest, ROOT / f'result-{eid}.json')
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--evaluation', type=int)
++    args = parser.parse_args()
++    if args.evaluation:
++        raise SystemExit(grade(args.evaluation))
++    preflight()
+--- /dev/null
++++ b/tests/test_sterling_calibration.py
+@@ -0,0 +1,176 @@
++"""Routing, evidence and scoring regressions with deterministic provider fixtures.
++
++These tests verify application behavior, not live model semantic accuracy.
++Production shadow grading remains a separate deployment gate.
++"""
++import json
++from dataclasses import asdict
++from types import SimpleNamespace
++
++import pytest
++import config
++import program_calibration as grading
++from calibration_profiles.debt import PROFILE as LEGACY
++from calibration_profiles.sterling import PROFILE, VERSION, identity
++from calibration_routing import select_calibration
++from client_resolution import resolve_client
++
++
++def grade(monkeypatch, transcript, judgments=None, client='Sterling Financial'):
++    profile = PROFILE if client == 'Sterling Financial' else LEGACY
++    judgments = judgments or {}
++    entries = []
++    for c in profile.criteria:
++        item = {'criterion_id': c.criterion_id, 'status': 'pass',
++                'evidence': [{'excerpt': transcript}], 'rationale': 'Supported by the supplied exchange.'}
++        item.update(judgments.get(c.criterion_id, {}))
++        entries.append(item)
++    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
++        content=json.dumps({'criteria': entries, 'summary': 'Synthetic regression case.'})))])
++    client_stub = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: response)))
++    monkeypatch.setattr(grading, 'get_openai_client', lambda: client_stub)
++    monkeypatch.setattr(grading, 'QA_PROVIDER', 'openai')
++    monkeypatch.setattr(grading, 'detect_call_end', lambda *a: {'call_end_reason': 'COMPLETED'})
++    result = grading.grade_program_call(transcript, {
++        'source_dialer': 'vicidial_blue', 'client_name': client,
++        'database_program': 'DEBT', 'duration': 60,
++        'timestamp_segments': [{'start': 0, 'end': 50, 'text': transcript, 'speaker_role': 'homeowner'}],
++    }, forced_program='DEBT')
++    return result, {c['criterion_id']: c for c in result['criteria']}
++
++
++@pytest.mark.parametrize('secured', ['mortgage', 'automobile loan', 'solar financing', 'home-equity loan', 'loan secured by physical collateral'])
++def test_secured_debt_correctly_excluded(monkeypatch, secured):
++    text = f'Homeowner: I owe $80,000 on my {secured} and $12,000 on unsecured personal loans. Agent: I exclude the secured $80,000 and record only $12,000 in unsecured personal loans.'
++    result, items = grade(monkeypatch, text)
++    assert items['DEBT_UNSECURED_LOAN_AMOUNT']['status'] == 'pass'
++    assert result['overall_status'] == 'PASS'
++    rule = next(c.rule for c in PROFILE.criteria if c.criterion_id == 'DEBT_UNSECURED_LOAN_AMOUNT')
++    assert 'Fail only' in rule and 'Mere mention' in rule
++
++
++def test_mixed_debts_only_unsecured_counted(monkeypatch):
++    result, items = grade(monkeypatch, 'Homeowner: Mortgage $90,000, auto $20,000, solar $8,000, unsecured personal loans $12,000. Agent: The eligible personal-loan amount is $12,000; I exclude mortgage, auto and solar.')
++    assert items['DEBT_DATA_ACCURACY']['status'] == 'pass'
++    assert result['score'] == 100
++
++
++@pytest.mark.parametrize('status', ['fail', 'partial', 'review_required', 'not_applicable'])
++def test_conditional_path_omission_never_deducts(monkeypatch, status):
++    result, items = grade(monkeypatch, 'Agent and homeowner complete a connected qualification conversation.', {
++        'DEBT_BRANCH_ACCURACY': {'status': status, 'evidence': [], 'rationale': 'Conditional path omitted.'},
++        'DEBT_MONTHS_BEHIND': {'status': status, 'evidence': [], 'rationale': 'Conditional question omitted.'},
++    })
++    assert result['score'] == 100 and result['overall_status'] == 'PASS'
++    assert items['DEBT_BRANCH_ACCURACY']['status'] == ('not_applicable' if status == 'not_applicable' else 'pass')
++    assert items['DEBT_BRANCH_ACCURACY']['reviewer_note']
++    assert not result['approved_auto_failures']
++
++
++@pytest.mark.parametrize('verified', [True, False])
++def test_income_verified_or_missing_gets_credit(monkeypatch, verified):
++    text = 'Homeowner: I receive income each month.' if verified else 'Homeowner: We discussed the unsecured personal-loan balance.'
++    result, items = grade(monkeypatch, text, {'DEBT_INCOME': {'status': 'pass' if verified else 'review_required', 'evidence': [{'excerpt': text}] if verified else []}})
++    assert result['overall_status'] == 'PASS' and result['score'] == 100
++    assert result['review_required'] is False and not result['review_flags']
++    assert items['DEBT_INCOME']['status'] == 'pass'
++    if not verified:
++        assert items['DEBT_INCOME']['rationale'] == 'Income verification not required by this calibration'
++        assert items['DEBT_INCOME']['evidence'] == []
++
++
++def test_fabricated_income_evidence_is_not_retained(monkeypatch):
++    _, items = grade(monkeypatch, 'Homeowner: We discussed unsecured debts.', {'DEBT_INCOME': {'evidence': [{'excerpt': 'My income is $75,000.'}]}})
++    assert not items['DEBT_INCOME']['evidence']
++    assert items['DEBT_INCOME']['rationale'] == 'Income verification not required by this calibration'
++
++
++def test_secured_amount_wrongly_counted_is_flagged(monkeypatch):
++    _, items = grade(monkeypatch, 'Homeowner: My auto loan is $10,000 and personal loan $5,000. Agent: I record $15,000 as unsecured personal loans.', {
++        'DEBT_UNSECURED_LOAN_AMOUNT': {'status': 'fail'}, 'DEBT_DATA_ACCURACY': {'status': 'fail'},
++    })
++    assert items['DEBT_UNSECURED_LOAN_AMOUNT']['status'] == 'fail'
++    assert items['DEBT_DATA_ACCURACY']['status'] == 'fail'
++
++
++def test_contradicted_amount_within_old_range_still_fails(monkeypatch):
++    _, items = grade(monkeypatch, 'Homeowner: My debt is $10,000. Agent: I record debt of $20,000.', {
++        'DEBT_DATA_ACCURACY': {'status': 'fail', 'rationale': 'The debt amount was altered from $10,000 to $20,000.'},
++    })
++    assert items['DEBT_DATA_ACCURACY']['status'] == 'fail'
++
++
++def test_sterling_metadata_selected_without_transcript(monkeypatch):
++    monkeypatch.setattr(config, 'ACTIVE_GRADING_SOURCES', 'vicidial_blue')
++    md = {'source_dialer': 'vicidial_blue', 'client_name': 'Sterling Financial'}
++    assert identity(md)
++    assert select_calibration(md, 'Calling from a different company')['calibration_version'] == VERSION
++    assert resolve_client(md, '')[0] == 'Sterling Financial'
++
++
++def test_transcript_company_words_cannot_select_sterling():
++    md = {'source_dialer': 'vicidial_blue'}
++    assert identity(md) is None
++    assert select_calibration(md, 'Sterling Financial') == select_calibration(md, '')
++    assert 'calibration_variant' not in select_calibration(md, 'Sterling Financial')
++
++
++@pytest.mark.parametrize('kind,key', [('campaign', 'campaign_id'), ('list', 'list_id'), ('source', 'source_id')])
++def test_exact_database_mapping(kind, key):
++    md = {'source_dialer': 'vicidial_blue', key: '00042'}
++    routes = {('vicidial_blue', kind+':00042'): 'STERLING_FINANCIAL'}
++    assert identity(md, routes)
++    assert identity({**md, key: '42'}, routes) is None
++
++
++@pytest.mark.parametrize('client', ['Apex Financial', 'Iconic Debt Relief', 'Consumer Relief Group'])
++def test_other_blue_clients_unchanged(monkeypatch, client):
++    before = asdict(LEGACY)
++    md = {'source_dialer': 'vicidial_blue', 'client_name': client, 'campaign_id': 'sterling financial'}
++    assert identity(md) is None
++    assert select_calibration(md, 'Sterling Financial')['resolved_client'] == client
++    result, _ = grade(monkeypatch, 'Homeowner: I have a connected conversation with the agent.', client=client)
++    assert result['calibration_version'] == LEGACY.version
++    assert asdict(LEGACY) == before
++
++
++def test_conflicting_database_client_names_do_not_select_sterling():
++    assert identity({'source_dialer': 'vicidial_blue', 'client_name': 'Sterling Financial', 'primary_client_name': 'Apex Financial'}) is None
++
++
++def test_other_dialers_cannot_use_sterling():
++    assert identity({'source_dialer': 'vicidial_red', 'client_name': 'Sterling Financial'}) is None
++
++
++@pytest.mark.parametrize('client', ['Sterling Financial', 'Apex Financial', 'Iconic Debt Relief'])
++def test_selected_debt_calibration_cannot_rename_database_client(client):
++    assert resolve_client({'source_dialer': 'vicidial_blue', 'selected_calibration': 'DEBT', 'client_name': client})[0] == client
++
++
++def test_original_weights_and_unrelated_rules_preserved():
++    legacy = {c.criterion_id: c for c in LEGACY.criteria}
++    for criterion in PROFILE.criteria:
++        assert criterion.points == legacy[criterion.criterion_id].points
++        if criterion.criterion_id in {'DEBT_RECORDED_LINE', 'DEBT_STATE_VERIFIED', 'DEBT_DISQUALIFICATION_ACCURACY'}:
++            assert criterion == legacy[criterion.criterion_id]
++
++
++@pytest.mark.parametrize('campaign', ['idrdebt', 'IDRDEBT', ' IdRDeBt '])
++def test_user_confirmed_idrdebt_mapping(campaign):
++    md = {'source_dialer': 'vicidial_blue', 'campaign_id': campaign, 'client_name': 'Unknown Client'}
++    assert identity(md) == 'DATABASE_CAMPAIGN_MAPPING'
++    assert select_calibration(md, '')['calibration_version'] == VERSION
++    assert resolve_client(md, '')[0] == 'Sterling Financial'
++
++
++@pytest.mark.parametrize('client', ['Apex Financial', 'Iconic Debt Relief', 'Fitz Media'])
++def test_shared_idrdebt_campaign_preserves_other_clients(client):
++    md = {'source_dialer': 'vicidial_blue', 'campaign_id': 'idrdebt', 'client_name': client}
++    assert identity(md) is None
++    assert resolve_client(md, 'Sterling Financial')[0] == client
++    assert 'calibration_variant' not in select_calibration(md, 'Sterling Financial')
++
++
++@pytest.mark.parametrize('campaign', ['idrdebt-other', 'inbsterling', 'debt'])
++def test_campaign_match_is_exact(campaign):
++    assert identity({'source_dialer': 'vicidial_blue', 'campaign_id': campaign}) is None
+--- /dev/null
++++ b/tests/test_sterling_semantic_audit.py
+@@ -0,0 +1,44 @@
++"""Non-scoring policy items cannot be turned into missing-evidence failures."""
++from dataclasses import asdict
++from types import SimpleNamespace
++import json
++
++import program_calibration as grading
++import xai_grading
++from calibration_profiles.sterling import PROFILE, INFORMATIONAL
++
++
++def test_income_and_conditional_items_cannot_be_downgraded_by_semantic_audit(monkeypatch):
++    text = 'Homeowner: We have completed the qualification conversation.'
++    rows = [{'criterion_id': c.criterion_id, 'status': 'review_required' if c.criterion_id in INFORMATIONAL else 'pass',
++             'evidence': [] if c.criterion_id in INFORMATIONAL else [{'excerpt': text}],
++             'rationale': 'Missing optional verification.' if c.criterion_id in INFORMATIONAL else 'Supported.'}
++            for c in PROFILE.criteria]
++    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({'criteria': rows})))])
++    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: response)))
++    monkeypatch.setattr(grading, 'QA_PROVIDER', 'xai')
++    monkeypatch.setattr(grading, 'get_openai_client', lambda: client)
++    monkeypatch.setattr(grading, 'detect_call_end', lambda *a: {'call_end_reason': 'COMPLETED'})
++    monkeypatch.setattr(xai_grading, 'validate_response', lambda *a: None)
++    seen = []
++    def audit(criteria, profile, segments):
++        seen.extend(c['criterion_id'] for c in criteria)
++        assert not INFORMATIONAL.intersection(seen)
++        assert {c.criterion_id for c in profile.criteria} == set(seen)
++        return criteria, {'model': 'test'}
++    monkeypatch.setattr(xai_grading, 'audit_criteria', audit)
++    result = grading.grade_program_call(text, {'source_dialer': 'vicidial_blue', 'client_name': 'Sterling Financial',
++        'duration': 60, 'timestamp_segments': [{'start': 0, 'end': 50, 'text': text, 'speaker_role': 'homeowner'}]}, 'DEBT')
++    assert seen
++    assert result['score'] == 100
++    assert not result['review_required']
++    assert not result['critical_failures']
++
++
++def test_informational_credit_does_not_weaken_other_semantic_failures(monkeypatch):
++    # The actual semantic validator still downgrades unsupported scored judgments.
++    from xai_grading import apply_semantic_validation
++    c = next(c for c in PROFILE.criteria if c.criterion_id == 'DEBT_DATA_ACCURACY')
++    result = apply_semantic_validation([{**asdict(c), 'status': 'pass', 'evidence': []}],
++        [{'criterion_id': c.criterion_id, 'supported': False, 'reason_code': 'missing_evidence'}])
++    assert result[0]['status'] == 'review_required'

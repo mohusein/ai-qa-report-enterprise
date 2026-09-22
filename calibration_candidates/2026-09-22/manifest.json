@@ -1,0 +1,45 @@
+{
+  "source_archive_sha256": "fbb79a247071c1d9efdac8779f23087b081b6e5c9ef23fa390d6b5bf642d70c7",
+  "github_base_commit": "86fa3c0b5ad1b27987bd240db990738b4d09337a",
+  "openai_candidate_files_sha256": {
+    "program_calibration.py": "8c35b8d36a962d8d8faad0f438b9f2e033b8e438e2958053297ede7abc8b4192",
+    "xai_grading.py": "13e4aa062ab05825e19b8c551fa09434a2a726d1a1a7e2c07b6fc7a25a2e35bf",
+    "grok_controlled_regrade.py": "df39896d0612abbe6d0901548fe67c8ac51867e759a89cd8486e3c06e89e029a",
+    "grok_rollout_support.py": "8719054f10b4b091b85e84f3a3be48ebfd3befb954b1b0bb0a74672faacee372",
+    "blue_regrade_batch.py": "959d54703035a0332cf13536fd722274c0318cd7a9af01ea029f051713bf903d",
+    "speaker_evidence.py": "0af33f2173220f84901b8ba2a483257ebaf23cc611b385cf9ef37e9b28f5cd40",
+    "scoring_instructions.py": "dafba947bc3ec5d65139e6eafa8422b8200bbfd2c918d8ff4946f22a5b04fdcc",
+    "scripts/blue_xai_shadow.py": "3c436dd9d934287405aa2e92e4d372a635016fe791368e157678705113cb1d69",
+    "scripts/blue_regrade_preflight.py": "dea7f377266b99c789fadb2d191fa08f1cbeb823a7c7f0e4dc6d235c724a7348",
+    "scripts/openai_shadow.py": "b1ee9fe3f518da8d4d49bdd6f5a1cdb2da34e4e73b4ee8edffcde04ce6ae864c",
+    "scripts/grok_regrade_status.py": "64d7d67d7d530cb96011ab252335a5b29d84f1967c3ac2d89998f328fa908067",
+    "tests/test_speaker_evidence.py": "c53ed7bcc243479dc653aa7a53cbf23a039eec86d2e3bcf6238bf4bafee2b520",
+    "tests/test_openai_provider_switch.py": "f74cb5cd0abd45ed37cb28b5bd5c5afc0aeb16f57465cd7ec2d2cccc89279fe9",
+    "tests/test_xai_grading.py": "9181761f9cbb8ecb2b13d8435a305eba1f87391efaf5803d6e0210e828a51bc8",
+    "tests/test_grok_rollout.py": "7331c74cf227fe44315cb477506e5f93a28ee4b25cec7f3212cb208d01ee0aa8",
+    "tests/test_grok_controlled_regrade.py": "8ffe0a95ccbd58bcf4667f86c13454b1aefba4f3ff2babe851897c16ee4cf7ef",
+    "tests/test_blue_regrade_batch.py": "eb6b8622c402aef76c7b3f831f9bc59c1f519ba51913f2644c195d327d09f501",
+    "tests/test_evidence_timestamps.py": "ae7fb4d751fd2cb20245d201de723143c3b1cacad9e4f6d16f6fb336bbdb423e",
+    "tests/test_evidence_verbatim.py": "c4c1ad79e1e44a03336d4078e058cb0bb3f31376eb0f9c887a2d334bc41b2412",
+    "tests/test_evidence_ambiguous_timestamps.py": "95b3628caffe064b7fd23b65db17902e3ff3ad620a060d31882ab79e4752fc93",
+    "tests/test_evidence_fragment_context.py": "878d8bc9a30474df9b75ae66c55edccc263e1f98a6a4c083009dd124bee1eda2",
+    "tests/test_source_policy.py": "6feafeaffd4fc77bf83c6053ddfdd4af1d1caf4994d5503765ba0e70d29d926a",
+    "tests/test_debt_range_calibration.py": "4fe3e244168993ff00f0acd234166ab4bf9538369017501e3806445dd66eab8a",
+    "tests/test_manual_review.py": "0d9ac31cc32961d797e74bc0b880b28f6c2f78e26dba0d23ff312256e772ece8"
+  },
+  "patches_sha256": {
+    "openai-blue-v6.patch": "118bf880600d76f47d36c27d36359deb3ffdd288f58e56cd2b1d10cc832e94b5",
+    "sterling-blue-v2.patch": "d052908bfaa719356de4a9343a69723939b5541846e80cc74b99cf672c80ac81"
+  },
+  "sterling_candidate_files_sha256": {
+    "calibration_profiles/sterling.py": "27429cdfa71d0d77a4d48d7b0c5b4e7617cd021f13dd0cb5c3b0abc34d2c46c5",
+    "calibration_routing.py": "f8b7164e2f96d93550e4aa2a01e5ff45fc436225aea974ed8eacab3b7e21d8ae",
+    "client_resolution.py": "fff23c5a4dd6b267bd84facb6c41fe216b332b0a442db8b7e4995b3e63d0a922",
+    "program_calibration.py": "878c0cb91d4756e484734f40ce5ac4665de5ab13c72ef12586916144342fe5b8",
+    "scripts/sterling_shadow_preflight.py": "6d067d05414d2be572924da1d89f6dcf8b0b5504e6cf73b0fd9f846dac0f528a",
+    "scripts/sterling_shadow_grade.py": "288c904fe450a6c7028227b5a0758dcfb5db4be61247c955236c11161e8bacc0",
+    "scripts/sterling_validate_samples.py": "3791655bdedfb2e94da226493bab1fcc8dbf3a0491c6d410bbd42e1b084deb1d",
+    "tests/test_sterling_calibration.py": "44a0ca1441e8b62854e5db4683238397bea50b9ebc972fa8f5b8304c15e5f6a9",
+    "tests/test_sterling_semantic_audit.py": "c309d12b46f8494bf39906dbcf0c1286518869b4fea68da2dfbc58935392d0cf"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "openai": {
+    "tests": 112,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "sterling": {
+    "tests": 40,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "tested_on": "2026-09-22",
+  "candidates_tested_separately": true,
+  "sterling_previous_relevant_suite": {
+    "tests": 216,
+    "passed": 188,
+    "existing_baseline_failures": 28,
+    "new_failures": 0
+  },
+  "full_rollout_approved": false,
+  "patch_replay_verified": true,
+  "reconstructed_openai_tests_passed": 112,
+  "reconstructed_sterling_tests_passed": 40
+}

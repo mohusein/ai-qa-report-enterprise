@@ -1,0 +1,3 @@
+* text eol=lf
+# Unified-diff context lines contain an intentional single-space prefix.
+*.patch -whitespace
