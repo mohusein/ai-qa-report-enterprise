@@ -128,6 +128,9 @@ GRADED_BACKUP_ROOT = os.getenv("GRADED_BACKUP_ROOT", "/home/mulki/graded-recordi
 GRADED_BACKUP_KNOWN_HOSTS_FILE = os.getenv("GRADED_BACKUP_KNOWN_HOSTS_FILE", "")
 GRADED_BACKUP_MAX_ATTEMPTS = max(1, int(os.getenv("GRADED_BACKUP_MAX_ATTEMPTS", "10")))
 
+# max attempts at grading
+GRADING_MAX_ATTEMPTS = 5
+
 
 # --- RGBY source recording server information ---
 GREEN_SFTP_SERVER = os.getenv("GREEN_SFTP_SERVER", "")

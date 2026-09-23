@@ -285,6 +285,7 @@ CREATE TABLE IF NOT EXISTS CallGroups (
     conversation_date TEXT, first_segment_started_at TEXT,
     last_segment_ended_at TEXT, latest_segment_received_at TEXT NOT NULL,
     expected_segment_count INTEGER, group_status TEXT NOT NULL DEFAULT 'accumulating',
+    grading_attempts INTEGER NOT NULL DEFAULT 0,
     ready_after TEXT NOT NULL, combined_transcript TEXT,
     last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
@@ -325,6 +326,12 @@ def init_db():
             conn.execute(
                 "ALTER TABLE CallEvaluations ALTER COLUMN qa_score TYPE DOUBLE PRECISION "
                 "USING qa_score::double precision"
+            )
+            conn.execute(
+                """
+                ALTER TABLE CallGroups
+                ADD COLUMN IF NOT EXISTS grading_attempts INTEGER NOT NULL DEFAULT 0
+                """
             )
             conn.execute(
                 """ALTER TABLE CallEvaluations
@@ -579,10 +586,19 @@ def _backfill_final_results(conn) -> dict[str, int]:
 
 
 def _migrate_sqlite(conn):
-    evaluation_columns = {row[1] for row in conn.execute("PRAGMA table_info(CallEvaluations)")}
+    evaluation_columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info(CallEvaluations)"
+        )
+    }
+
     for name, definition in {
-        "review_status": "TEXT NOT NULL DEFAULT 'pending'", "reviewed_by": "TEXT",
-        "reviewed_at": "TEXT", "rubric_version": "TEXT", "model_name": "TEXT",
+        "review_status": "TEXT NOT NULL DEFAULT 'pending'",
+        "reviewed_by": "TEXT",
+        "reviewed_at": "TEXT",
+        "rubric_version": "TEXT",
+        "model_name": "TEXT",
         "conversion_status": "TEXT NOT NULL DEFAULT 'unknown'",
         "empathy_score": "INTEGER",
         "call_group_id": "TEXT",
@@ -623,24 +639,65 @@ def _migrate_sqlite(conn):
         "regrade_error": "TEXT",
     }.items():
         if name not in evaluation_columns:
-            conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
-    ingestion_columns = {row[1] for row in conn.execute("PRAGMA table_info(IngestedRecordings)")}
+            conn.execute(
+                f"ALTER TABLE CallEvaluations "
+                f"ADD COLUMN {name} {definition}"
+            )
+
+    ingestion_columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info(IngestedRecordings)"
+        )
+    }
+
     definitions = {
         "download_attempts": "INTEGER NOT NULL DEFAULT 0",
         "processing_attempts": "INTEGER NOT NULL DEFAULT 0",
         **_INGESTION_GROUP_COLUMNS,
     }
+
     for name, definition in definitions.items():
         if name not in ingestion_columns:
-            conn.execute(f"ALTER TABLE IngestedRecordings ADD COLUMN {name} {definition}")
-    review_columns = {row[1] for row in conn.execute("PRAGMA table_info(EvaluationReviews)")}
+            conn.execute(
+                f"ALTER TABLE IngestedRecordings "
+                f"ADD COLUMN {name} {definition}"
+            )
+
+    review_columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info(EvaluationReviews)"
+        )
+    }
+
     for name, definition in {
-        "previous_result": "TEXT", "new_result": "TEXT",
-        "decision_source": "TEXT NOT NULL DEFAULT 'manual'", "request_fingerprint": "TEXT",
+        "previous_result": "TEXT",
+        "new_result": "TEXT",
+        "decision_source": "TEXT NOT NULL DEFAULT 'manual'",
+        "request_fingerprint": "TEXT",
     }.items():
         if name not in review_columns:
-            conn.execute(f"ALTER TABLE EvaluationReviews ADD COLUMN {name} {definition}")
-# changed to track and up date the database state of a remote recording file during the ingestion process
+            conn.execute(
+                f"ALTER TABLE EvaluationReviews "
+                f"ADD COLUMN {name} {definition}"
+            )
+
+    group_columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info(CallGroups)"
+        )
+    }
+
+    if "grading_attempts" not in group_columns:
+        conn.execute(
+            """
+            ALTER TABLE CallGroups
+            ADD COLUMN grading_attempts INTEGER NOT NULL DEFAULT 0
+            """
+        )
+
 def observe_remote_recording(
     conn: Any,
     *,
