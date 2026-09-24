@@ -21,6 +21,7 @@ services:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
       DASHBOARD_AUTH_ENABLED: "${DASHBOARD_AUTH_ENABLED:-false}"
+      INTERNAL_ANONYMOUS_REVIEW_ENABLED: "${INTERNAL_ANONYMOUS_REVIEW_ENABLED:-false}"
       FRONTEND_ORIGIN: http://qa-report.internal
     ports:
       - "127.0.0.1:8502:8502"
@@ -67,7 +68,7 @@ services:
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
-    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "5"]
+    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "100"]
     restart: unless-stopped
     init: true
     depends_on:

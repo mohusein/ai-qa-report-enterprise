@@ -75,6 +75,31 @@ def mask_phone(value: object) -> str:
     return f"***-***-{digits[-4:]}" if len(digits) >= 4 else "***"
 
 
+def create_audio_token(ingestion_id: int, secret: str, ttl_seconds: int) -> str:
+    """Create a short-lived HMAC token bound to one recording ID."""
+    if not secret:
+        raise ValueError("QA_SESSION_SECRET is not configured")
+    expires = int(time.time()) + ttl_seconds
+    payload = f"{int(ingestion_id)}:{expires}"
+    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{expires}.{signature}"
+
+
+def verify_audio_token(token: str, ingestion_id: int, secret: str) -> bool:
+    if not token or not secret:
+        return False
+    try:
+        expires_text, supplied = token.split(".", 1)
+        expires = int(expires_text)
+        if expires < int(time.time()):
+            return False
+        payload = f"{int(ingestion_id)}:{expires}"
+        expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(supplied, expected)
+    except (TypeError, ValueError):
+        return False
+
+
 if __name__ == "__main__":
     import getpass
 

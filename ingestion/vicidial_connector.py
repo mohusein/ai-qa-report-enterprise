@@ -448,7 +448,12 @@ class VicidialRecordingConnector:
                 disposition_source_call_id=recording_call_id,
                 qa_disposition_eligible=eligible,
             ))
-        return recordings[: self.max_downloads * 5]
+        recordings.sort(key=lambda item: item.start_time or datetime.min)
+        # Return the complete chronological window. ``sync_once`` enforces the
+        # per-run download limit after checking the local stable recording ID.
+        # Truncating here permanently hid records beyond the first page because
+        # every later run queried the same oldest page again.
+        return recordings
 
     @staticmethod
     def _find_recording(source_conn, vicidial_id: str):
@@ -750,6 +755,14 @@ class VicidialRecordingConnector:
                     "campaign_name": remote.campaign_name,
                     "metadata_agent_name": remote.agent_name,
                     "agent_name": remote.agent_name,
+                    "agent_correlation_status": "RESOLVED" if remote.agent_name else "PENDING",
+                    "agent_correlation_method": (
+                        "RECORDING_OR_VICIDIAL_ID" if remote.agent_name else None
+                    ),
+                    "agent_correlation_reason": (
+                        "exact_source_recording_and_call" if remote.agent_name
+                        else "awaiting_source_metadata"
+                    ),
                     "lead_first_name": remote.lead_first_name,
                     "lead_last_name": remote.lead_last_name,
                     "customer_name": remote.customer_name,

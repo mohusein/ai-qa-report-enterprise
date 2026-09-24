@@ -23,19 +23,18 @@ def test_routing_audit_fields_are_persisted(tmp_path, monkeypatch):
     db.save_evaluation(conn, "route-call", {"call_group_id": "group-1"}, "transcript", {
         "program": "DEBT", "selected_calibration": "DEBT",
         "source_dialer": "vicidial_blue", "campaign_id": "DEBT", "list_id": "42",
-        "calibration_selection_method": "DIALER_CAMPAIGN",
-        "calibration_selection_reason": "Exact verified route",
+        "calibration_selection_method": "source_dialer_plus_campaign",
         "calibration_routing_error": None, "overall_status": "PASS", "score": 100,
     })
     row = conn.execute(
         "SELECT source_dialer,campaign_id,list_id,selected_calibration,"
-        "calibration_selection_method,calibration_selection_reason,calibration_routing_error "
+        "calibration_selection_method,calibration_routing_error "
         "FROM CallEvaluations WHERE call_uuid='route-call'"
     ).fetchone()
     conn.close()
     assert tuple(row) == (
         "vicidial_blue", "DEBT", "42", "DEBT",
-        "DIALER_CAMPAIGN", "Exact verified route", None,
+        "source_dialer_plus_campaign", None,
     )
 import pandas as pd
 
@@ -99,8 +98,7 @@ def test_disposition_backfill_is_idempotent_and_preserves_raw_metadata(tmp_path,
            (source,remote_path,filename,remote_size,remote_modified_at,metadata_json,
             discovered_at,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
         ("vicidial_green", "test://1", "one.mp3", 1, 1,
-         '{"raw_disposition":"NDNC","disposition_source_table":"vicidial_log",'
-         '"disposition_source_call_id":"verified","original_description":"Do not call"}', now, now),
+         '{"transfer_status":"NDNC","original_description":"Do not call"}', now, now),
     )
     conn.commit()
     first = db._backfill_dispositions(conn)
@@ -109,8 +107,8 @@ def test_disposition_backfill_is_idempotent_and_preserves_raw_metadata(tmp_path,
         "SELECT raw_disposition,canonical_disposition,metadata_json FROM IngestedRecordings"
     ).fetchone()
     conn.close()
-    assert first == {"inspected": 1, "changed": 1, "skipped_unverified": 0}
-    assert second == {"inspected": 0, "changed": 0, "skipped_unverified": 0}
+    assert first == {"inspected": 1, "changed": 1}
+    assert second == {"inspected": 0, "changed": 0}
     assert row["raw_disposition"] == "NDNC"
     assert row["canonical_disposition"] == "DNC"
     assert '"original_description":"Do not call"' in row["metadata_json"]

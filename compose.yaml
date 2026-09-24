@@ -2,12 +2,15 @@ services:
   web:
     container_name: qa-web
     build: .
-    image: qa-report:latest
+    image: sha256:3815e18418996752c24ddec7a4396a088daf46d32dc49ec89229747363d7e7b4
     env_file: .env.destination
     environment:
+      QA_PRESERVE_EXISTING_GRADES: "true"
+      ACTIVE_GRADING_SOURCES: "vicidial_blue"
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
-      DASHBOARD_AUTH_ENABLED: "${DASHBOARD_AUTH_ENABLED:-false}"
+      DASHBOARD_AUTH_ENABLED: "false"
+      INTERNAL_ANONYMOUS_REVIEW_ENABLED: "${INTERNAL_ANONYMOUS_REVIEW_ENABLED:-false}"
     volumes:
       - ./ingested_audio:/app/ingested_audio
       - ./ingested_audio:/home/jason/qa-report/ingested_audio
@@ -27,9 +30,16 @@ services:
 
   worker:
     container_name: qa-worker
-    image: qa-report:latest
+    image: sha256:4310b54ea1354c2154e8a4a3b12775eaedbe489fafe4c44bb9a6e1bf58828627
     env_file: .env.destination
     environment:
+      QA_PROVIDER: "openai"
+      QA_MODEL: "gpt-5.4"
+      OPENAI_BASE_URL: "https://api.openai.com/v1"
+      QA_PRESERVE_EXISTING_GRADES: "true"
+      ACTIVE_GRADING_SOURCES: "vicidial_blue"
+      INGESTION_WORKER_CONCURRENCY: "1"
+      XAI_API_KEY: ""
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
@@ -52,11 +62,12 @@ services:
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+      VICIDIAL_SYNC_INTERVAL_SECONDS: "300"
     volumes:
       - ./ingested_audio:/app/ingested_audio
     networks:
       - qa-report
-    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "5"]
+    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "100"]
     restart: unless-stopped
     init: true
     depends_on:

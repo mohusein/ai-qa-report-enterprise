@@ -1,0 +1,5 @@
+services:
+  worker:
+    image: qa-report-internal:blue-only-20260914
+  vicidial-sync:
+    image: qa-report-internal:blue-only-20260914

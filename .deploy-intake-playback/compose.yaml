@@ -1,0 +1,70 @@
+services:
+  web:
+    container_name: qa-web
+    build: .
+    image: qa-report:latest
+    env_file: .env.destination
+    environment:
+      INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+      DASHBOARD_AUTH_ENABLED: "${DASHBOARD_AUTH_ENABLED:-false}"
+      INTERNAL_ANONYMOUS_REVIEW_ENABLED: "${INTERNAL_ANONYMOUS_REVIEW_ENABLED:-false}"
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+      - ./ingested_audio:/home/jason/qa-report/ingested_audio
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    ports:
+      - "127.0.0.1:8502:8502"
+    networks:
+      - qa-report
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8502/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker:
+    container_name: qa-worker
+    image: qa-report:latest
+    env_file: .env.destination
+    environment:
+      INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+      - ./ingested_audio:/home/jason/qa-report/ingested_audio
+      - ./.ssh:/home/jason/qa-report/.ssh:ro
+    networks:
+      - qa-report
+    command: ["python", "ingestion_worker.py", "--continuous"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      web:
+        condition: service_healthy
+
+  vicidial-sync:
+    container_name: qa-vicidial-sync
+    image: qa-report:latest
+    env_file: .env.destination
+    environment:
+      INGEST_DIR: /app/ingested_audio
+      ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
+    volumes:
+      - ./ingested_audio:/app/ingested_audio
+    networks:
+      - qa-report
+    command: ["python", "vicidial_db_sync.py", "--scheduled", "--limit", "25"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      web:
+        condition: service_healthy
+
+networks:
+  qa-report:
+    external: true
+    name: qa-report_default

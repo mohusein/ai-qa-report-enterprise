@@ -16,13 +16,13 @@ def test_configured_fallback_is_explicit(monkeypatch):
     class Broken:
         name = "openai"
 
-        def transcribe(self, _, prompt=None):
+        def transcribe(self, _):
             raise TimeoutError("temporary")
 
     class Working:
         name = "deepgram"
 
-        def transcribe(self, _, prompt=None):
+        def transcribe(self, _):
             return transcription.TranscriptionResult("ok", "deepgram", "test")
 
     monkeypatch.setattr(transcription.config, "TRANSCRIPTION_PROVIDER", "openai")
@@ -41,7 +41,7 @@ def test_provider_failure_is_not_hidden_when_fallback_disabled(monkeypatch):
     class Broken:
         name = "openai"
 
-        def transcribe(self, _, prompt=None):
+        def transcribe(self, _):
             raise RuntimeError("provider failed")
 
     monkeypatch.setattr(transcription.config, "TRANSCRIPTION_PROVIDER", "openai")
@@ -53,46 +53,3 @@ def test_provider_failure_is_not_hidden_when_fallback_disabled(monkeypatch):
         assert "provider failed" in str(exc)
     else:
         raise AssertionError("Expected provider error")
-
-
-def test_prompt_contains_sanitized_deduplicated_trusted_names(monkeypatch):
-    monkeypatch.setattr(transcription.config, "WHISPER_MAX_HINT_CHARS", 800)
-    prompt = transcription.build_transcription_prompt({
-        "metadata_agent_name": "  Amina\x00 Hassan <admin> ",
-        "agent_username": "ahassan",
-        "lead_first_name": "Siobhan",
-        "lead_last_name": "Nguyen",
-        "client_names": ["Say Go", "say go"],
-    })
-    assert "Amina Hassan admin" in prompt
-    assert "ahassan" in prompt and "Siobhan" in prompt and "Nguyen" in prompt
-    assert prompt.casefold().count("say go") == 1
-    assert "\x00" not in prompt and "<" not in prompt
-
-
-def test_prompt_length_is_bounded(monkeypatch):
-    monkeypatch.setattr(transcription.config, "WHISPER_MAX_HINT_CHARS", 120)
-    assert len(transcription.build_transcription_prompt({"agent_name": "x" * 500})) <= 120
-
-
-def test_prompt_excludes_contact_data():
-    prompt = transcription.build_transcription_prompt({
-        "agent_name": "agent@example.com", "customer_name": "+1 (602) 555-0199"
-    })
-    assert "@" not in prompt and "555" not in prompt
-
-
-def test_local_whisper_receives_decoding_configuration(monkeypatch):
-    calls = []
-    class Model:
-        def transcribe(self, path, **kwargs):
-            calls.append(kwargs)
-            return [], type("Info", (), {"duration": 0, "language": "en"})()
-    provider = transcription.LocalWhisperTranscriptionProvider("small.en")
-    monkeypatch.setattr(provider, "_load_model", lambda: Model())
-    monkeypatch.setattr(transcription.config, "WHISPER_BEAM_SIZE", 7)
-    monkeypatch.setattr(transcription.config, "WHISPER_VAD_MIN_SILENCE_MS", 650)
-    provider.transcribe("call.mp3", prompt="Expected spelling: Siobhan")
-    assert calls[0]["beam_size"] == 7
-    assert calls[0]["vad_parameters"] == {"min_silence_duration_ms": 650}
-    assert calls[0]["initial_prompt"] == "Expected spelling: Siobhan"

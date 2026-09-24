@@ -42,8 +42,6 @@ _INGESTION_GROUP_COLUMNS = {
     "transcription_language": "TEXT",
     "transcription_fallback_used": "INTEGER NOT NULL DEFAULT 0",
     "transcription_confidence": "REAL",
-    "transcription_request_id": "TEXT",
-    "transcription_zero_data_retention": "INTEGER",
     "next_attempt_at": "TEXT",
     "backup_status": "TEXT NOT NULL DEFAULT 'pending'",
     "backup_attempts": "INTEGER NOT NULL DEFAULT 0",
@@ -57,6 +55,10 @@ _INGESTION_GROUP_COLUMNS = {
     "disposition_resolution_status": "TEXT",
     "disposition_source_table": "TEXT",
     "disposition_source_call_id": "TEXT",
+    "agent_correlation_status": "TEXT",
+    "agent_correlation_method": "TEXT",
+    "agent_correlation_reason": "TEXT",
+    "agent_correlated_at": "TEXT",
 }
 
 
@@ -214,6 +216,8 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     non_gradable_reason_code TEXT, non_gradable_reason_detail TEXT,
     audio_format TEXT, audio_duration_seconds REAL,
     audio_validation_status TEXT, transcript_word_count INTEGER,
+    agent_correlation_status TEXT, agent_correlation_method TEXT,
+    agent_correlation_reason TEXT, agent_correlated_at TEXT,
     grading_version TEXT, regraded_at TEXT, regrade_status TEXT, regrade_error TEXT
 );
 CREATE TABLE IF NOT EXISTS EvaluationGradeHistory (
@@ -241,9 +245,18 @@ CREATE TABLE IF NOT EXISTS EvaluationReviews (
     evaluation_id INTEGER NOT NULL, reviewer TEXT NOT NULL, action TEXT NOT NULL,
     previous_score INTEGER, new_score INTEGER, notes TEXT NOT NULL,
     previous_result TEXT, new_result TEXT, decision_source TEXT NOT NULL DEFAULT 'manual',
-    request_fingerprint TEXT,
+    request_fingerprint TEXT, reviewer_identity_verified INTEGER NOT NULL DEFAULT 1,
+    reviewer_identity_source TEXT, review_auth_mode TEXT, request_metadata_json TEXT,
     created_at TEXT NOT NULL,
     FOREIGN KEY (evaluation_id) REFERENCES CallEvaluations(evaluation_id)
+);
+CREATE TABLE IF NOT EXISTS AgentCorrelationAudit (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ingestion_id INTEGER NOT NULL, evaluation_id INTEGER,
+    source TEXT NOT NULL, previous_agent_name TEXT, new_agent_name TEXT,
+    correlation_status TEXT NOT NULL, correlation_method TEXT,
+    correlation_reason TEXT, created_at TEXT NOT NULL,
+    UNIQUE(ingestion_id, correlation_status, new_agent_name)
 );
 CREATE TABLE IF NOT EXISTS IngestedRecordings (
     ingestion_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,7 +271,6 @@ CREATE TABLE IF NOT EXISTS IngestedRecordings (
     transcription_segments_json TEXT, transcription_language TEXT,
     transcription_fallback_used INTEGER NOT NULL DEFAULT 0,
     transcription_confidence REAL, next_attempt_at TEXT,
-    transcription_request_id TEXT, transcription_zero_data_retention INTEGER,
     loan_type_hint TEXT, call_started_at TEXT, lead_phone TEXT,
     remote_size INTEGER NOT NULL, remote_modified_at INTEGER NOT NULL,
     stable_observations INTEGER NOT NULL DEFAULT 1,
@@ -285,7 +297,6 @@ CREATE TABLE IF NOT EXISTS CallGroups (
     conversation_date TEXT, first_segment_started_at TEXT,
     last_segment_ended_at TEXT, latest_segment_received_at TEXT NOT NULL,
     expected_segment_count INTEGER, group_status TEXT NOT NULL DEFAULT 'accumulating',
-    grading_attempts INTEGER NOT NULL DEFAULT 0,
     ready_after TEXT NOT NULL, combined_transcript TEXT,
     last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
@@ -326,12 +337,6 @@ def init_db():
             conn.execute(
                 "ALTER TABLE CallEvaluations ALTER COLUMN qa_score TYPE DOUBLE PRECISION "
                 "USING qa_score::double precision"
-            )
-            conn.execute(
-                """
-                ALTER TABLE CallGroups
-                ADD COLUMN IF NOT EXISTS grading_attempts INTEGER NOT NULL DEFAULT 0
-                """
             )
             conn.execute(
                 """ALTER TABLE CallEvaluations
@@ -377,6 +382,10 @@ def init_db():
                 "regraded_at": "TEXT",
                 "regrade_status": "TEXT",
                 "regrade_error": "TEXT",
+                "agent_correlation_status": "TEXT",
+                "agent_correlation_method": "TEXT",
+                "agent_correlation_reason": "TEXT",
+                "agent_correlated_at": "TEXT",
             }.items():
                 conn.execute(
                     f"ALTER TABLE CallEvaluations ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -389,6 +398,10 @@ def init_db():
                 "previous_result": "TEXT", "new_result": "TEXT",
                 "decision_source": "TEXT NOT NULL DEFAULT 'manual'",
                 "request_fingerprint": "TEXT",
+                "reviewer_identity_verified": "INTEGER NOT NULL DEFAULT 1",
+                "reviewer_identity_source": "TEXT",
+                "review_auth_mode": "TEXT",
+                "request_metadata_json": "TEXT",
             }.items():
                 conn.execute(
                     f"ALTER TABLE EvaluationReviews ADD COLUMN IF NOT EXISTS {name} {definition}"
@@ -586,19 +599,10 @@ def _backfill_final_results(conn) -> dict[str, int]:
 
 
 def _migrate_sqlite(conn):
-    evaluation_columns = {
-        row[1]
-        for row in conn.execute(
-            "PRAGMA table_info(CallEvaluations)"
-        )
-    }
-
+    evaluation_columns = {row[1] for row in conn.execute("PRAGMA table_info(CallEvaluations)")}
     for name, definition in {
-        "review_status": "TEXT NOT NULL DEFAULT 'pending'",
-        "reviewed_by": "TEXT",
-        "reviewed_at": "TEXT",
-        "rubric_version": "TEXT",
-        "model_name": "TEXT",
+        "review_status": "TEXT NOT NULL DEFAULT 'pending'", "reviewed_by": "TEXT",
+        "reviewed_at": "TEXT", "rubric_version": "TEXT", "model_name": "TEXT",
         "conversion_status": "TEXT NOT NULL DEFAULT 'unknown'",
         "empathy_score": "INTEGER",
         "call_group_id": "TEXT",
@@ -637,67 +641,33 @@ def _migrate_sqlite(conn):
         "regraded_at": "TEXT",
         "regrade_status": "TEXT",
         "regrade_error": "TEXT",
+        "agent_correlation_status": "TEXT",
+        "agent_correlation_method": "TEXT",
+        "agent_correlation_reason": "TEXT",
+        "agent_correlated_at": "TEXT",
     }.items():
         if name not in evaluation_columns:
-            conn.execute(
-                f"ALTER TABLE CallEvaluations "
-                f"ADD COLUMN {name} {definition}"
-            )
-
-    ingestion_columns = {
-        row[1]
-        for row in conn.execute(
-            "PRAGMA table_info(IngestedRecordings)"
-        )
-    }
-
+            conn.execute(f"ALTER TABLE CallEvaluations ADD COLUMN {name} {definition}")
+    ingestion_columns = {row[1] for row in conn.execute("PRAGMA table_info(IngestedRecordings)")}
     definitions = {
         "download_attempts": "INTEGER NOT NULL DEFAULT 0",
         "processing_attempts": "INTEGER NOT NULL DEFAULT 0",
         **_INGESTION_GROUP_COLUMNS,
     }
-
     for name, definition in definitions.items():
         if name not in ingestion_columns:
-            conn.execute(
-                f"ALTER TABLE IngestedRecordings "
-                f"ADD COLUMN {name} {definition}"
-            )
-
-    review_columns = {
-        row[1]
-        for row in conn.execute(
-            "PRAGMA table_info(EvaluationReviews)"
-        )
-    }
-
+            conn.execute(f"ALTER TABLE IngestedRecordings ADD COLUMN {name} {definition}")
+    review_columns = {row[1] for row in conn.execute("PRAGMA table_info(EvaluationReviews)")}
     for name, definition in {
-        "previous_result": "TEXT",
-        "new_result": "TEXT",
-        "decision_source": "TEXT NOT NULL DEFAULT 'manual'",
-        "request_fingerprint": "TEXT",
+        "previous_result": "TEXT", "new_result": "TEXT",
+        "decision_source": "TEXT NOT NULL DEFAULT 'manual'", "request_fingerprint": "TEXT",
+        "reviewer_identity_verified": "INTEGER NOT NULL DEFAULT 1",
+        "reviewer_identity_source": "TEXT", "review_auth_mode": "TEXT",
+        "request_metadata_json": "TEXT",
     }.items():
         if name not in review_columns:
-            conn.execute(
-                f"ALTER TABLE EvaluationReviews "
-                f"ADD COLUMN {name} {definition}"
-            )
-
-    group_columns = {
-        row[1]
-        for row in conn.execute(
-            "PRAGMA table_info(CallGroups)"
-        )
-    }
-
-    if "grading_attempts" not in group_columns:
-        conn.execute(
-            """
-            ALTER TABLE CallGroups
-            ADD COLUMN grading_attempts INTEGER NOT NULL DEFAULT 0
-            """
-        )
-
+            conn.execute(f"ALTER TABLE EvaluationReviews ADD COLUMN {name} {definition}")
+# changed to track and up date the database state of a remote recording file during the ingestion process
 def observe_remote_recording(
     conn: Any,
     *,
@@ -991,7 +961,7 @@ def update_ingestion_status(conn, ingestion_id, status, *, checksum=None,
 def recover_stale_processing(conn, stale_minutes: int):
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
     cursor = conn.execute(
-        """UPDATE IngestedRecordings SET status='queued', transcription_status='retryable_failed',
+        """UPDATE IngestedRecordings SET status='queued',
            last_error='Worker lease expired; returned to queue',
            processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
            next_attempt_at=?, updated_at=?
@@ -1012,7 +982,7 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
                  AND processing_attempts < ?
                  AND COALESCE(transcription_status, '') <> 'completed'
                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-               ORDER BY discovered_at FOR UPDATE SKIP LOCKED LIMIT ?""",
+               ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC FOR UPDATE SKIP LOCKED LIMIT ?""",
             (max_attempts, utc_now(), limit),
         ).fetchall()
     else:
@@ -1023,12 +993,12 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
                  AND processing_attempts < ?
                  AND COALESCE(transcription_status, '') <> 'completed'
                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-               ORDER BY discovered_at LIMIT ?""",
+               ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC LIMIT ?""",
             (max_attempts, utc_now(), limit),
         ).fetchall()
     for row in rows:
         conn.execute(
-            """UPDATE IngestedRecordings SET status='transcribing', transcription_status='processing',
+            """UPDATE IngestedRecordings SET status='transcribing',
                processing_attempts=processing_attempts+1, attempts=attempts+1,
                last_error=NULL, next_attempt_at=NULL, updated_at=? WHERE ingestion_id=?""",
             (utc_now(), row["ingestion_id"]),
@@ -1041,7 +1011,7 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
     """Return transient transcription failures to the queue without exhausting attempts."""
     retry_at = (datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)).isoformat()
     conn.execute(
-        """UPDATE IngestedRecordings SET status='queued', transcription_status='retryable_failed', last_error=?,
+        """UPDATE IngestedRecordings SET status='queued', last_error=?,
            processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
            next_attempt_at=?, updated_at=? WHERE ingestion_id=?""",
         (error[:1000], retry_at, utc_now(), ingestion_id),
@@ -1188,11 +1158,27 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
            WHERE call_uuid=?""",
         (score, final_status, final_status, int(final_status == "REVIEW_REQUIRED"), call_uuid),
     )
+    conn.execute(
+        """UPDATE CallEvaluations SET agent_correlation_status=?,
+           agent_correlation_method=?,agent_correlation_reason=?,agent_correlated_at=?
+           WHERE call_uuid=?""",
+        (
+            metadata.get("agent_correlation_status") or (
+                "RESOLVED" if agent_name else "PENDING"
+            ),
+            metadata.get("agent_correlation_method"),
+            metadata.get("agent_correlation_reason") or (
+                "source_metadata_propagated" if agent_name else "awaiting_source_metadata"
+            ),
+            utc_now() if agent_name else None,
+            call_uuid,
+        ),
+    )
     conn.commit()
 
 
 
-def submit_review(conn, evaluation_id, reviewer, decision, reason):
+def submit_review(conn, evaluation_id, reviewer, decision, reason, audit_context=None):
     """Atomically save a manual final decision while preserving automated grading."""
     reviewer, reason = str(reviewer or "").strip(), str(reason or "").strip()
     decision = str(decision or "").strip().upper()
@@ -1202,6 +1188,16 @@ def submit_review(conn, evaluation_id, reviewer, decision, reason):
         raise ValueError("Decision must be PASS or FAIL.")
     if len(reason) < 3:
         raise ValueError("A review reason of at least three characters is required.")
+    audit_context = dict(audit_context or {})
+    identity_verified = bool(audit_context.get("identity_verified", True))
+    identity_source = str(audit_context.get("identity_source") or (
+        "authenticated_session" if identity_verified else "entered_unverified"
+    ))
+    auth_mode = str(audit_context.get("auth_mode") or "authenticated")
+    request_metadata = {
+        "client_host": audit_context.get("client_host"),
+        "user_agent": audit_context.get("user_agent"),
+    }
     try:
         row = conn.execute(
             """SELECT e.qa_score,e.automated_score,e.automated_result,e.final_result,
@@ -1231,7 +1227,7 @@ def submit_review(conn, evaluation_id, reviewer, decision, reason):
         previous_result = row["final_result"] or row["overall_status"]
         now = utc_now()
         fingerprint = hashlib.sha256(
-            f"{evaluation_id}|{reviewer}|{decision}|{reason}".encode("utf-8")
+            f"{evaluation_id}|{reviewer}|{decision}|{reason}|{auth_mode}".encode("utf-8")
         ).hexdigest()
         conn.execute(
             """UPDATE CallEvaluations SET overall_status=?,final_result=?,grading_status=?,
@@ -1243,10 +1239,12 @@ def submit_review(conn, evaluation_id, reviewer, decision, reason):
         conn.execute(
             """INSERT INTO EvaluationReviews
                (evaluation_id,reviewer,action,previous_score,new_score,notes,created_at,
-                previous_result,new_result,decision_source,request_fingerprint)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                previous_result,new_result,decision_source,request_fingerprint,
+                reviewer_identity_verified,reviewer_identity_source,review_auth_mode,request_metadata_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (evaluation_id, reviewer, decision, row["qa_score"], row["qa_score"], reason, now,
-             previous_result, decision, "manual", fingerprint),
+             previous_result, decision, "manual", fingerprint, int(identity_verified),
+             identity_source, auth_mode, json.dumps(request_metadata, sort_keys=True)),
         )
         conn.commit()
         return {"status": "recorded", "evaluation_id": evaluation_id, "final_result": decision}

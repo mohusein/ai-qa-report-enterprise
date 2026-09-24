@@ -1,35 +1,28 @@
 """
-Interface for dialer LLM calibrations.
+interface for dialer llm calibrations
+three different calibrator classes are also defined here.
+All three are inheriting an abstract method from
+DialerCalibrator
 
-Three dialer-specific calibrator classes are defined here.
-All three polymorphically inherit the shared grade() implementation
-from DialerCalibrator.
 """
-
+from abc import ABC, abstractmethod
 from program_calibration import grade_program_call
 
 
-"""
-Concrete base class for dialer LLM calibrations.
-
-Provides shared grading behavior that is inherited polymorphically
-by the dialer-specific calibrator classes.
-"""
-class DialerCalibrator():
+class DialerCalibrator(ABC):
     """
-    Base class for every dialer-specific calibrator.
+    Abstract interface implemented by every dialer-specific calibrator.
     """
 
     dialer: str
     program: str
 
-    """concrete method shared by dialer-specific calibrators"""
+    @abstractmethod
     def grade(self, transcript: str, metadata: dict) -> dict:
-        return grade_program_call(
-            transcript=transcript,
-            metadata=metadata,
-            forced_program=self.program,
-        )
+        """
+        Grade a transcript using this dialer's calibration profile.
+        """
+        raise NotImplementedError
 
 
 class RedVACalibrator(DialerCalibrator):
@@ -40,6 +33,13 @@ class RedVACalibrator(DialerCalibrator):
     dialer = "Red Vici"
     program = "VA"
 
+    def grade(self, transcript: str, metadata: dict) -> dict:
+        return grade_program_call(
+            transcript=transcript,
+            metadata=metadata,
+            forced_program=self.program,
+        )
+
 
 class BlueDebtCalibrator(DialerCalibrator):
     """
@@ -49,6 +49,12 @@ class BlueDebtCalibrator(DialerCalibrator):
     dialer = "Blue Vici"
     program = "DEBT"
 
+    def grade(self, transcript: str, metadata: dict) -> dict:
+        return grade_program_call(
+            transcript=transcript,
+            metadata=metadata,
+            forced_program=self.program,
+        )
 
 
 class GreenMortCalibrator(DialerCalibrator):
@@ -59,7 +65,12 @@ class GreenMortCalibrator(DialerCalibrator):
     dialer = "Green Vici"
     program = "MAGNOLIA"
 
-
+    def grade(self, transcript: str, metadata: dict) -> dict:
+        return grade_program_call(
+            transcript=transcript,
+            metadata=metadata,
+            forced_program=self.program,
+        )
 
 
 CALIBRATORS = {

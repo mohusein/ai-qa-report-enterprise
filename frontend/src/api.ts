@@ -5,7 +5,7 @@ export async function api<T>(path:string, options:RequestInit={}):Promise<T>{
   if(!response.ok){let message="Request failed";try{message=(await response.json()).detail||message}catch{}throw new ApiError(response.status,message)}
   return response.json() as Promise<T>;
 }
-export const audioUrl=(id:number)=>`${API_BASE}/api/v1/recordings/${id}/audio`;
+export const audioUrl=(id:number,token?:string)=>`${API_BASE}/api/v1/recordings/${id}/audio${token?`?token=${encodeURIComponent(token)}`:""}`;
 export const transcriptUrl=(id:number)=>`${API_BASE}/api/v1/evaluations/${id}/transcript`;
 export const exportUrl=(format:"csv"|"xlsx")=>`${API_BASE}/api/v1/exports/calls.${format}`;
 export type UploadMetadata={agentName?:string;callDate?:string;interactionId?:string;segmentNumber?:number;totalSegments?:number};

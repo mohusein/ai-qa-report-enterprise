@@ -6,10 +6,6 @@ import re
 from pathlib import Path
 from typing import Any, Protocol
 from threading import Lock
-import email.utils
-import mimetypes
-import random
-import time
 
 import config
 from ingestion.Audio_Chunker import Audio_Chunker
@@ -35,8 +31,6 @@ class TranscriptionResult:
     duration_seconds: int | None = None
     fallback_used: bool = False
     confidence: float | None = None
-    request_id: str | None = None
-    zero_data_retention: bool | None = None
 
     def segments_as_dicts(self) -> list[dict]:
         return [asdict(segment) for segment in self.segments]
@@ -46,14 +40,6 @@ class TranscriptionProvider(Protocol):
     name: str
 
     def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult: ...
-
-
-class TranscriptionRetryableError(RuntimeError):
-    """A temporary provider failure safe for the durable queue to retry."""
-
-
-class TranscriptionPermanentError(RuntimeError):
-    """A provider rejection that should not be retried without intervention."""
 
 
 _UNSAFE_HINT = re.compile(r"[<>\[\]{}|`$\\]")
@@ -117,112 +103,6 @@ def _turn_text(segments: list[TranscriptSegment], fallback: str) -> str:
     if active_words:
         lines.append(f"Speaker {active_speaker}: {' '.join(active_words)}")
     return "\n".join(lines) or fallback.strip()
-
-
-def _retry_after_seconds(value: str | None) -> float | None:
-    if not value:
-        return None
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        try:
-            parsed = email.utils.parsedate_to_datetime(value)
-            return max(0.0, parsed.timestamp() - time.time())
-        except (TypeError, ValueError, OverflowError):
-            return None
-
-
-class XAITranscriptionProvider:
-    """Backend-only xAI batch STT client with bounded transient retries."""
-    name = "xai"
-    model = "xai-stt"
-
-    def transcribe(self, audio_path: str, prompt: str | None = None) -> TranscriptionResult:
-        if not config.XAI_API_KEY:
-            raise TranscriptionPermanentError("XAI_API_KEY is required for xAI transcription")
-        import httpx
-
-        path = Path(audio_path)
-        if path.suffix.lower() not in {".mp3", ".wav"}:
-            raise TranscriptionPermanentError("xAI STT input must be an MP3 or WAV file")
-        if path.stat().st_size > 500 * 1024 * 1024:
-            raise TranscriptionPermanentError("xAI STT input exceeds the 500 MB limit")
-        mime = {".mp3": "audio/mpeg", ".wav": "audio/wav"}.get(
-            path.suffix.lower(), mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        )
-        data = {
-            "format": str(config.XAI_STT_FORMAT).lower(),
-            "language": config.XAI_STT_LANGUAGE or "en",
-            "multichannel": str(config.XAI_STT_MULTICHANNEL).lower(),
-        }
-        timeout = httpx.Timeout(
-            config.XAI_STT_TIMEOUT_SECONDS,
-            connect=min(15.0, config.XAI_STT_TIMEOUT_SECONDS),
-        )
-        response = None
-        for attempt in range(config.XAI_STT_MAX_RETRIES + 1):
-            try:
-                with path.open("rb") as audio:
-                    response = httpx.post(
-                        f"{config.XAI_STT_BASE_URL}/stt",
-                        headers={"Authorization": f"Bearer {config.XAI_API_KEY}"},
-                        data=data,
-                        files={"file": (path.name, audio, mime)},
-                        timeout=timeout,
-                    )
-                if response.status_code < 400:
-                    break
-                retryable = response.status_code == 429 or 500 <= response.status_code < 600
-                if not retryable:
-                    raise TranscriptionPermanentError(
-                        f"xAI STT rejected the request with status {response.status_code}"
-                    )
-                if attempt >= config.XAI_STT_MAX_RETRIES:
-                    raise TranscriptionRetryableError(
-                        f"xAI STT remained unavailable with status {response.status_code}"
-                    )
-                delay = _retry_after_seconds(response.headers.get("Retry-After"))
-                time.sleep(min(60.0, delay if delay is not None else (2 ** attempt + random.random())))
-            except TranscriptionPermanentError:
-                raise
-            except TranscriptionRetryableError:
-                raise
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                if attempt >= config.XAI_STT_MAX_RETRIES:
-                    raise TranscriptionRetryableError("xAI STT timed out or was unreachable") from exc
-                time.sleep(min(60.0, 2 ** attempt + random.random()))
-
-        try:
-            payload = response.json()
-            text = str(payload["text"]).strip()
-            duration = float(payload["duration"])
-            language = str(payload.get("language") or config.XAI_STT_LANGUAGE or "") or None
-            words = payload.get("words") or []
-            if not text or not isinstance(words, list):
-                raise ValueError("missing transcript or words")
-            segments = []
-            for word in words:
-                word_text = str(word.get("text") or word.get("word") or "").strip()
-                start, end = float(word["start"]), float(word["end"])
-                if word_text and start >= 0 and end >= start:
-                    segments.append(TranscriptSegment(
-                        speaker=str(word.get("speaker") or "UNKNOWN"), text=word_text,
-                        start=start, end=end, confidence=word.get("confidence"),
-                    ))
-            if words and not segments:
-                raise ValueError("invalid word timestamps")
-        except (KeyError, TypeError, ValueError) as exc:
-            raise TranscriptionPermanentError("xAI STT returned a malformed response") from exc
-        request_id = next((response.headers.get(name) for name in (
-            "x-request-id", "request-id", "xai-request-id"
-        ) if response.headers.get(name)), None)
-        zdr = response.headers.get("x-zero-data-retention")
-        return TranscriptionResult(
-            text=text, provider=self.name, model=self.model, segments=segments,
-            language=language, duration_seconds=max(0, round(duration)),
-            request_id=request_id,
-            zero_data_retention=(zdr.lower() == "true") if zdr else None,
-        )
 
 
 class OpenAITranscriptionProvider:
@@ -639,8 +519,6 @@ class DeepgramTranscriptionProvider:
 
 # what AI provider is the text to speech engine going to use
 def _provider(name: str) -> TranscriptionProvider:
-    if name == "xai":
-        return XAITranscriptionProvider()
     if name == "openai":
         return OpenAITranscriptionProvider()
     if name == "deepgram":
@@ -649,7 +527,7 @@ def _provider(name: str) -> TranscriptionProvider:
         return LocalWhisperTranscriptionProvider()
     if name in {"whisper_api", "remote_whisper"}:
         return RemoteWhisperTranscriptionProvider()
-    raise ValueError("TRANSCRIPTION_PROVIDER must be 'xai', 'whisper_api', 'local_whisper', 'openai', or 'deepgram'.")
+    raise ValueError("TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', or 'deepgram'.")
     if name == "local_whisper":
         return LocalWhisperTranscriptionProvider()
 
@@ -665,14 +543,8 @@ def transcribe_audio(audio_path: str, metadata: dict | None = None) -> Transcrip
     try:
         return primary.transcribe(audio_path, prompt=prompt)
     except Exception:
-        fallback_name = (
-            "local_whisper" if primary.name == "xai" and config.LOCAL_WHISPER_FALLBACK_ENABLED
-            else config.TRANSCRIPTION_FALLBACK_PROVIDER
-        )
-        fallback_enabled = config.ENABLE_TRANSCRIPTION_FALLBACK or (
-            primary.name == "xai" and config.LOCAL_WHISPER_FALLBACK_ENABLED
-        )
-        if not fallback_enabled or fallback_name == primary.name:
+        fallback_name = config.TRANSCRIPTION_FALLBACK_PROVIDER
+        if not config.ENABLE_TRANSCRIPTION_FALLBACK or fallback_name == primary.name:
             raise
         result = _provider(fallback_name).transcribe(audio_path, prompt=prompt)
         result.fallback_used = True

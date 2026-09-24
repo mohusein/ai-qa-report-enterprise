@@ -8,14 +8,9 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy.engine import row
-
 from config import CALL_GROUP_GAP_MINUTES, CALL_GROUP_QUIET_MINUTES
 from db import utc_now
 from transcript_segments import canonicalize_segments
-
-# get the max attempts constant
-from config import GRADING_MAX_ATTEMPTS
 
 log = logging.getLogger(__name__)
 
@@ -199,8 +194,6 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
     language = getattr(transcription_result, "language", None)
     confidence = getattr(transcription_result, "confidence", None)
     fallback_used = bool(getattr(transcription_result, "fallback_used", False))
-    request_id = getattr(transcription_result, "request_id", None)
-    zero_data_retention = getattr(transcription_result, "zero_data_retention", None)
     raw_segments = (
         transcription_result.segments_as_dicts()
         if transcription_result is not None else []
@@ -213,12 +206,10 @@ def store_segment_transcript(conn, ingestion_id: int, transcript: str,
            transcription_status='completed', transcribed_at=?,
            transcription_provider=?, transcription_model=?,
            transcription_segments_json=?, transcription_language=?,
-           transcription_fallback_used=?, transcription_confidence=?,
-           transcription_request_id=?, transcription_zero_data_retention=?, updated_at=?
+           transcription_fallback_used=?, transcription_confidence=?, updated_at=?
            WHERE ingestion_id=?""",
         (transcript, utc_now(), provider, model, json.dumps(segments), language,
-         int(fallback_used), confidence, request_id,
-         None if zero_data_retention is None else int(zero_data_retention), utc_now(), ingestion_id),
+         int(fallback_used), confidence, utc_now(), ingestion_id),
     )
     conn.commit()
 
@@ -288,7 +279,6 @@ def claim_ready_groups(conn, limit: int) -> list:
         SELECT g.*
         FROM CallGroups g
         WHERE g.group_status IN ('accumulating', 'grade_failed')
-          AND g.grading_attempts < ?
           AND (
                 (
                     g.expected_segment_count IS NOT NULL
@@ -304,10 +294,7 @@ def claim_ready_groups(conn, limit: int) -> list:
                         JOIN IngestedRecordings r
                           ON r.ingestion_id = m.ingestion_id
                         WHERE m.call_group_id = g.call_group_id
-                          AND COALESCE(
-                              r.transcription_status,
-                              ''
-                          ) <> 'completed'
+                          AND COALESCE(r.transcription_status, '') <> 'completed'
                     )
                 )
                 OR
@@ -320,21 +307,14 @@ def claim_ready_groups(conn, limit: int) -> list:
                         JOIN IngestedRecordings r
                           ON r.ingestion_id = m.ingestion_id
                         WHERE m.call_group_id = g.call_group_id
-                          AND COALESCE(
-                              r.transcription_status,
-                              ''
-                          ) <> 'completed'
+                          AND COALESCE(r.transcription_status, '') <> 'completed'
                     )
                 )
           )
         ORDER BY g.ready_after
         LIMIT ?
         """ + lock,
-        (
-            GRADING_MAX_ATTEMPTS,
-            now,
-            limit,
-        ),
+        (now, limit),
     ).fetchall()
 
     for row in rows:
@@ -342,19 +322,27 @@ def claim_ready_groups(conn, limit: int) -> list:
             """
             UPDATE CallGroups
             SET group_status='grading',
-                grading_attempts=grading_attempts+1,
                 updated_at=?
             WHERE call_group_id=?
             """,
-            (
-                now,
-                row["call_group_id"],
-            ),
+            (now, row["call_group_id"]),
         )
 
     conn.commit()
-
     return rows
+
+
+def recover_stale_grading(conn, stale_minutes: int) -> int:
+    """Return grading leases abandoned by an interrupted worker to retry state."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+    cursor = conn.execute(
+        """UPDATE CallGroups SET group_status='grade_failed',
+           last_error='Grading lease expired; returned to queue', updated_at=?
+           WHERE group_status='grading' AND updated_at < ?""",
+        (utc_now(), cutoff),
+    )
+    conn.commit()
+    return cursor.rowcount
 
 
 def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict]:
@@ -383,37 +371,21 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         for stored in canonical_stored:
             try:
                 start = recording_offset + float(stored.get("start_seconds") or 0)
-                end = recording_offset + float(
-                    stored.get("end_seconds")
-                    or stored.get("start_seconds")
-                    or 0
-                )
+                end = recording_offset + float(stored.get("end_seconds") or stored.get("start_seconds") or 0)
             except (TypeError, ValueError):
-                valid_segment = False
-            else:
-                valid_segment = True
-
-            if valid_segment:
-                combined_segments.append({
-                    "ingestion_id": row["ingestion_id"],
-                    "recording_id": recording_id,
-                    "start": start,
-                    "end": max(start, end),
-                    "recording_start_seconds": float(
-                        stored.get("start_seconds") or 0
-                    ),
-                    "text": str(stored.get("text") or "").strip(),
-                    "speaker": stored.get("speaker_label") or "Unknown speaker",
-                    "speaker_id": stored.get("speaker_id"),
-                    "speaker_role": stored.get("speaker_role"),
-                    "speaker_label": stored.get("speaker_label"),
-                    "confidence": stored.get("confidence"),
-                    "words": (
-                        stored.get("words")
-                        if isinstance(stored.get("words"), list)
-                        else []
-                    ),
-                })
+                continue
+            combined_segments.append({
+                "ingestion_id": row["ingestion_id"], "recording_id": recording_id,
+                "start": start, "end": max(start, end),
+                "recording_start_seconds": float(stored.get("start_seconds") or 0),
+                "text": str(stored.get("text") or "").strip(),
+                "speaker": stored.get("speaker_label") or "Unknown speaker",
+                "speaker_id": stored.get("speaker_id"),
+                "speaker_role": stored.get("speaker_role"),
+                "speaker_label": stored.get("speaker_label"),
+                "confidence": stored.get("confidence"),
+                "words": stored.get("words") if isinstance(stored.get("words"), list) else [],
+            })
         sections.append(
             f"--- Segment {segment_number} | recording_id={recording_id} | "
             f"agent={row['agent_username'] or 'unknown'} | "
@@ -460,6 +432,29 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         "call_group_id": call_group_id,
         "uuid": call_group_id,
         "agent_username": next((r["agent_username"] for r in rows if r["agent_username"]), None),
+        "metadata_agent_name": next(
+            (row_metadata(row).get("metadata_agent_name") for row in rows
+             if row_metadata(row).get("metadata_agent_name")), None,
+        ),
+        "agent_name": next(
+            (row_metadata(row).get("agent_name") or row_metadata(row).get("metadata_agent_name")
+             for row in rows
+             if row_metadata(row).get("agent_name") or row_metadata(row).get("metadata_agent_name")),
+            None,
+        ),
+        "agent_correlation_status": next(
+            (row_metadata(row).get("agent_correlation_status") for row in rows
+             if row_metadata(row).get("agent_correlation_status")), "PENDING",
+        ),
+        "agent_correlation_method": next(
+            (row_metadata(row).get("agent_correlation_method") for row in rows
+             if row_metadata(row).get("agent_correlation_method")), None,
+        ),
+        "agent_correlation_reason": next(
+            (row_metadata(row).get("agent_correlation_reason") for row in rows
+             if row_metadata(row).get("agent_correlation_reason")),
+            "awaiting_source_metadata",
+        ),
         "lead_phone": next((r["lead_phone"] for r in rows if r["lead_phone"]), None),
         "call_date": next(((r["call_started_at"] or "")[:10] for r in rows if r["call_started_at"]), None),
         "duration": sum(row_duration(row) for row in rows),
@@ -506,6 +501,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
     }
     for key in (
         "source_dialer", "vicidial_system", "dialer_source", "source_color",
+        "user_group", "team",
         "database_program", "program", "campaign", "campaign_id", "list_id",
         "transfer_status", "disposition",
         "audio_format", "audio_duration_seconds", "audio_validation_status",
@@ -541,34 +537,11 @@ def finish_group(conn, call_group_id: str, error: str | None = None) -> None:
         "UPDATE CallGroups SET group_status=?, last_error=?, updated_at=? WHERE call_group_id=?",
         ("grade_failed" if error else "completed", error, utc_now(), call_group_id),
     )
-
     conn.execute(
-        """UPDATE IngestedRecordings SET status='completed', updated_at=?
+        """UPDATE IngestedRecordings SET status=?, last_error=?, updated_at=?
            WHERE ingestion_id IN (
                SELECT ingestion_id FROM CallGroupRecordings WHERE call_group_id=?
            )""",
-        (
-            utc_now(),
-            call_group_id,
-        ),
-    )
-
-    conn.commit()
-
-def requeue_group(conn, call_group_id: str, error: str) -> None:
-    """Return a call group to the grading queue after a temporary failure."""
-    conn.execute(
-        """
-        UPDATE CallGroups
-        SET group_status='grade_failed',
-            last_error=?,
-            updated_at=?
-        WHERE call_group_id=?
-        """,
-        (
-            error,
-            utc_now(),
-            call_group_id,
-        ),
+        ("failed" if error else "completed", error, utc_now(), call_group_id),
     )
     conn.commit()

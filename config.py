@@ -31,16 +31,6 @@ ENABLE_TRANSCRIPTION_FALLBACK = os.getenv(
     "ENABLE_TRANSCRIPTION_FALLBACK", "false"
 ).strip().lower() in {"1", "true", "yes", "on"}
 TRANSCRIPTION_LANGUAGE = os.getenv("TRANSCRIPTION_LANGUAGE", "en").strip()
-XAI_API_KEY = os.getenv("XAI_API_KEY", "")
-XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-XAI_STT_LANGUAGE = os.getenv("XAI_STT_LANGUAGE", "en").strip()
-XAI_STT_FORMAT = os.getenv("XAI_STT_FORMAT", "true").strip().lower() in {"1", "true", "yes", "on"}
-XAI_STT_MULTICHANNEL = os.getenv("XAI_STT_MULTICHANNEL", "false").strip().lower() in {"1", "true", "yes", "on"}
-XAI_STT_TIMEOUT_SECONDS = max(5.0, float(os.getenv("XAI_STT_TIMEOUT_SECONDS", "600")))
-XAI_STT_MAX_RETRIES = max(0, min(10, int(os.getenv("XAI_STT_MAX_RETRIES", "3"))))
-LOCAL_WHISPER_FALLBACK_ENABLED = os.getenv(
-    "LOCAL_WHISPER_FALLBACK_ENABLED", "false"
-).strip().lower() in {"1", "true", "yes", "on"}
 TRANSCRIPTION_PROMPT = os.getenv(
     "TRANSCRIPTION_PROMPT",
     "America's Resource Center, US Home Advisors, Magnolia Bank, VA, FHA, "
@@ -127,9 +117,6 @@ GRADED_BACKUP_PASSWORD = os.getenv("GRADED_BACKUP_PASSWORD", "")
 GRADED_BACKUP_ROOT = os.getenv("GRADED_BACKUP_ROOT", "/home/mulki/graded-recordings")
 GRADED_BACKUP_KNOWN_HOSTS_FILE = os.getenv("GRADED_BACKUP_KNOWN_HOSTS_FILE", "")
 GRADED_BACKUP_MAX_ATTEMPTS = max(1, int(os.getenv("GRADED_BACKUP_MAX_ATTEMPTS", "10")))
-
-# max attempts at grading
-GRADING_MAX_ATTEMPTS = 5
 
 
 # --- RGBY source recording server information ---
@@ -410,9 +397,15 @@ API_KEY = os.getenv("QA_API_KEY", "")
 DASHBOARD_AUTH_ENABLED = os.getenv("DASHBOARD_AUTH_ENABLED", "true").strip().lower() in {
     "1", "true", "yes", "on",
 }
+INTERNAL_ANONYMOUS_REVIEW_ENABLED = os.getenv(
+    "INTERNAL_ANONYMOUS_REVIEW_ENABLED", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
 FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").rstrip("/")
 QA_SESSION_SECRET = os.getenv("QA_SESSION_SECRET", "")
 QA_SESSION_TTL_SECONDS = max(300, int(os.getenv("QA_SESSION_TTL_SECONDS", "28800")))
+AUDIO_TOKEN_TTL_SECONDS = max(
+    60, min(900, int(os.getenv("AUDIO_TOKEN_TTL_SECONDS", "300")))
+)
 QA_REVIEWERS = tuple(
     value.strip() for value in os.getenv("QA_REVIEWERS", "").split(",") if value.strip()
 )

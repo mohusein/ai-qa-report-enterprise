@@ -45,7 +45,7 @@ def test_two_unchanged_observations_download_once(tmp_path, monkeypatch):
     conn = db.get_connection()
     row = conn.execute("SELECT * FROM IngestedRecordings").fetchone()
     conn.close()
-    assert row["status"] == "queued"
+    assert row["status"] == "downloaded"
     assert row["source_call_id"] == "V7140747160003696729"
 
 

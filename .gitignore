@@ -59,3 +59,17 @@ artifacts/ytel_discovery/
 .DS_Store
 Thumbs.db
 *-185.png
+
+# Private operational data must never enter a source export
+.secrets/
+validation/
+artifacts/
+env.docker
+*.backup-*
+*.before-*
+*.pre-*
+
+# Safe configuration templates belong in source control
+!.env.example
+!.env.docker.example
+!whisper_service/.env.example
