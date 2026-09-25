@@ -312,6 +312,7 @@ CREATE INDEX IF NOT EXISTS idx_call_date ON CallEvaluations(call_date);
 CREATE INDEX IF NOT EXISTS idx_evaluation_timestamp ON CallEvaluations(call_timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_evaluation_category ON CallEvaluations(category, call_timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_ingestion_status ON IngestedRecordings(status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_ingestion_claim ON IngestedRecordings(status, discovered_at);
 CREATE INDEX IF NOT EXISTS idx_ingestion_source_call
     ON IngestedRecordings(source, source_call_id) WHERE source_call_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ingestion_checksum
@@ -980,7 +981,8 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
             """SELECT * FROM IngestedRecordings
                WHERE status IN ('queued','failed','downloaded','process_failed')
                  AND processing_attempts < ?
-                 AND COALESCE(transcription_status, '') <> 'completed'
+                 AND COALESCE(transcription_status, '')
+                 NOT IN ('completed', 'permanent_failed')
                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC FOR UPDATE SKIP LOCKED LIMIT ?""",
             (max_attempts, utc_now(), limit),

@@ -495,6 +495,7 @@ def process_downloaded_batch(
                     group_id,
                 )
 
+<<<<<<< HEAD
                 if metadata.get("transcript_segment_text_missing"):
                     for member in members:
                         conn.execute(
@@ -537,3 +538,62 @@ def process_downloaded_batch(
         conn.close()
 
     return stats
+=======
+                stats[
+                    "groups_failed"
+                ] += 1
+
+        # -------------------------------------------------
+        # BACKUP COMPLETED RECORDINGS
+        # -------------------------------------------------
+
+        backup_stats = (
+            backup_pending_recordings(
+                conn,
+                limit=max(
+                    1,
+                    limit * 3,
+                ),
+            )
+        )
+
+        stats[
+            "backups_selected"
+        ] = backup_stats[
+            "selected"
+        ]
+
+        stats[
+            "backed_up"
+        ] = backup_stats[
+            "backed_up"
+        ]
+
+        stats[
+            "backups_failed"
+        ] = backup_stats[
+            "failed"
+        ]
+
+        return stats
+
+    finally:
+        conn.close()
+
+
+
+
+def recording_failure_result(
+        ingestion_id: int,
+        error: str,
+        requeued: bool = False,
+        group_id: str | None = None,
+    ) -> dict:
+        return {
+         "success": False,
+         "requeued": requeued,
+         "group_id": group_id,
+         "ingestion_id": ingestion_id,
+         "error": error,
+        }
+>>>>>>> ae3a2fc (more code cleanups)
