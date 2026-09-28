@@ -30,7 +30,8 @@ services:
 
   worker:
     container_name: qa-worker
-    image: sha256:4310b54ea1354c2154e8a4a3b12775eaedbe489fafe4c44bb9a6e1bf58828627
+    build: .
+    image: qa-report:latest
     env_file: .env.destination
     environment:
       QA_PROVIDER: "openai"

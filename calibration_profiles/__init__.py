@@ -1,6 +1,7 @@
 """Versioned, program-isolated calibration profiles."""
 
 from .debt import PROFILE as DEBT_PROFILE
+from .idrdebt import PROFILE as IDRDEBT_PROFILE
 from .magnolia import PROFILE as MAGNOLIA_PROFILE
 from .va import PROFILE as VA_PROFILE
 

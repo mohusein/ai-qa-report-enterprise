@@ -80,7 +80,7 @@ MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav"}
 
 
-def require_api_key(
+def require_dashboard_access(
     x_api_key: str = Header(default=""),
     qa_session: str = Cookie(default=""),
 ):
@@ -100,7 +100,7 @@ def require_dashboard_access(
     if not DASHBOARD_AUTH_ENABLED:
         username = verify_session_token(qa_session, QA_SESSION_SECRET)
         return username or "anonymous"
-    return require_api_key(x_api_key=x_api_key, qa_session=qa_session)
+    return require_dashboard_access(x_api_key=x_api_key, qa_session=qa_session)
 
 
 def require_audio_access(
@@ -255,7 +255,7 @@ def health():
         raise HTTPException(status_code=503, detail="Database unavailable")
 
 
-@app.get("/api/v1/whisper/health", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/whisper/health", dependencies=[Depends(require_dashboard_access)])
 def whisper_health():
     try:
         return RemoteWhisperTranscriptionProvider().health()
@@ -510,7 +510,7 @@ def get_dialer_server(dialer: str) -> dict:
 #get the actual dialer connection path
 @app.get(
     "/api/v1/dialers/{dialer}/connection",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_dashboard_access)],
 )
 
 
@@ -535,7 +535,7 @@ def dialer_connection(dialer: str):
 
 @app.get(
     "/api/v1/dialers/{dialer}/recordings",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_dashboard_access)],
 )
 
 # this accepts the dialer name and immediately uses it for the connector
@@ -792,7 +792,7 @@ def assistant_chat(request: AssistantChatRequest, viewer: str = Depends(require_
     return {"conversation_id": request.conversation_id or str(uuid.uuid4()), "answer": answer, "tool": tool, "sources": sources}
 
 
-@app.get("/api/v1/ingestions", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/ingestions", dependencies=[Depends(require_dashboard_access)])
 def ingestions(
     status: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
@@ -817,7 +817,7 @@ def ingestions(
     return {"items": rows, "limit": limit, "offset": offset}
 
 
-@app.post("/api/v1/ingestions/{ingestion_id}/retry", dependencies=[Depends(require_api_key)])
+@app.post("/api/v1/ingestions/{ingestion_id}/retry", dependencies=[Depends(require_dashboard_access)])
 def retry_ingestion(ingestion_id: int, request: RetryRequest):
     conn = get_connection()
     try:
@@ -842,7 +842,7 @@ def retry_ingestion(ingestion_id: int, request: RetryRequest):
         conn.close()
 
 # depreciated code, legacy
-@app.post("/api/v1/recordings/upload", dependencies=[Depends(require_api_key)])
+@app.post("/api/v1/recordings/upload", dependencies=[Depends(require_dashboard_access)])
 async def upload_recording(
     request: Request,
     filename: str = Query(min_length=1, max_length=255),
@@ -1308,7 +1308,7 @@ def evaluation(evaluation_id: int):
     return result
 
 
-@app.get("/api/v1/evaluations/{evaluation_id}/segments", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/evaluations/{evaluation_id}/segments", dependencies=[Depends(require_dashboard_access)])
 def evaluation_segments(evaluation_id: int):
     rows = fetch_rows("""SELECT r.ingestion_id, r.filename, r.transcription_segments_json,
         r.segment_number, m.segment_order FROM CallEvaluations e
@@ -1355,17 +1355,17 @@ def system_status(viewer: str = Depends(require_dashboard_access)):
     return _system_status_data(include_failure_details=viewer != "anonymous")
 
 
-@app.get("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
+@app.get("/api/v1/admin/regrade", dependencies=[Depends(require_dashboard_access)])
 def regrade_status(job_id: int | None = None):
     return job_status(job_id)
 
 
-@app.post("/api/v1/admin/regrade", dependencies=[Depends(require_api_key)])
+@app.post("/api/v1/admin/regrade", dependencies=[Depends(require_dashboard_access)])
 def start_regrade(request: RegradeStartRequest):
     return create_regrade_job(request.batch_size, request.sample, request.program)
 
 
-@app.post("/api/v1/admin/regrade/{job_id}/action", dependencies=[Depends(require_api_key)])
+@app.post("/api/v1/admin/regrade/{job_id}/action", dependencies=[Depends(require_dashboard_access)])
 def regrade_action(job_id: int, request: RegradeActionRequest):
     try:
         return set_job_status(job_id, request.action)
@@ -1435,14 +1435,14 @@ def connector_health(viewer: str = Depends(require_dashboard_access)):
     }
 
 
-@app.post("/api/v1/connectors/sync", dependencies=[Depends(require_api_key)])
+@app.post("/api/v1/connectors/sync", dependencies=[Depends(require_dashboard_access)])
 def connector_sync(request: ConnectorSyncRequest):
     return sync_all(request.limit)
 
 
 @app.get(
     "/api/v1/evaluations/{evaluation_id}/transcript",
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_dashboard_access)],
 )
 def evaluation_transcript(evaluation_id: int):
     rows = fetch_rows(
