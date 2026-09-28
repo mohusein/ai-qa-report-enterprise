@@ -155,6 +155,21 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> d
     )
 
 
+def recording_failure_result(
+    ingestion_id: int,
+    error: str,
+    requeued: bool = False,
+    group_id: str | None = None,
+) -> dict:
+    return {
+        "success": False,
+        "requeued": requeued,
+        "group_id": group_id,
+        "ingestion_id": ingestion_id,
+        "error": error,
+    }
+
+
 # Uses concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
     limit: int = INGESTION_WORKER_BATCH_SIZE,
@@ -268,10 +283,9 @@ def process_downloaded_batch(
                     worker_conn, ingestion_id, "failed", error=metadata["processing_error"],
                 )
                 finish_group(worker_conn, group_id)
-                return {
-                    "success": False, "requeued": False, "group_id": group_id,
-                    "ingestion_id": ingestion_id, "error": metadata["processing_error"],
-                }
+                return recording_failure_result(
+                    ingestion_id, metadata["processing_error"], group_id=group_id,
+                )
 
             worker_conn.execute(
                 "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
@@ -333,13 +347,7 @@ def process_downloaded_batch(
                 "Whisper worker unavailable; retry scheduled",
                 WHISPER_RETRY_SECONDS,
             )
-            return {
-                "success": False,
-                "requeued": True,
-                "group_id": None,
-                "ingestion_id": ingestion_id,
-                "error": str(exc),
-            }
+            return recording_failure_result(ingestion_id, str(exc), requeued=True)
 
         except Exception as exc:
             print(
@@ -356,13 +364,7 @@ def process_downloaded_batch(
                 error=str(exc)[:1000],
             )
 
-            return {
-                "success": False,
-                "requeued": False,
-                "group_id": None,
-                "ingestion_id": ingestion_id,
-                "error": str(exc),
-            }
+            return recording_failure_result(ingestion_id, str(exc))
 
         finally:
             worker_conn.close()
@@ -495,7 +497,7 @@ def process_downloaded_batch(
                     group_id,
                 )
 
-<<<<<<< HEAD
+
                 if metadata.get("transcript_segment_text_missing"):
                     for member in members:
                         conn.execute(
@@ -534,63 +536,7 @@ def process_downloaded_batch(
         stats["backed_up"] = backup_stats["backed_up"]
         stats["backups_failed"] = backup_stats["failed"]
 
-    finally:
-        conn.close()
-
-    return stats
-=======
-                stats[
-                    "groups_failed"
-                ] += 1
-
-        # -------------------------------------------------
-        # BACKUP COMPLETED RECORDINGS
-        # -------------------------------------------------
-
-        backup_stats = (
-            backup_pending_recordings(
-                conn,
-                limit=max(
-                    1,
-                    limit * 3,
-                ),
-            )
-        )
-
-        stats[
-            "backups_selected"
-        ] = backup_stats[
-            "selected"
-        ]
-
-        stats[
-            "backed_up"
-        ] = backup_stats[
-            "backed_up"
-        ]
-
-        stats[
-            "backups_failed"
-        ] = backup_stats[
-            "failed"
-        ]
-
         return stats
 
     finally:
         conn.close()
-
-def recording_failure_result(
-        ingestion_id: int,
-        error: str,
-        requeued: bool = False,
-        group_id: str | None = None,
-    ) -> dict:
-        return {
-         "success": False,
-         "requeued": requeued,
-         "group_id": group_id,
-         "ingestion_id": ingestion_id,
-         "error": error,
-        }
->>>>>>> ae3a2fc (more code cleanups)
