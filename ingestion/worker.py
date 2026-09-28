@@ -580,9 +580,6 @@ def process_downloaded_batch(
     finally:
         conn.close()
 
-
-
-
 def recording_failure_result(
         ingestion_id: int,
         error: str,
