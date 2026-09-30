@@ -30,15 +30,32 @@ def safe_component(value: object, fallback: str) -> str:
 
 def backup_remote_path(row) -> str:
     date = safe_component(
-        row["call_started_at"][:10] if row["call_started_at"] else "unknown-date",
+        row["call_started_at"][:10]
+        if row["call_started_at"]
+        else "unknown-date",
         "unknown-date",
     )
-    program = safe_component(row["calibration_program"], "UNMAPPED").upper()
-    filename = safe_component(row["filename"], f"recording-{row['ingestion_id']}")
+
+    program = safe_component(
+        row["calibration_program"],
+        "UNMAPPED",
+    ).upper()
+
+    filename = safe_component(
+        row["filename"],
+        f"recording-{row['ingestion_id']}",
+    )
+
+    unique_filename = f"{row['ingestion_id']}-{filename}"
+
     root = PurePosixPath(config.GRADED_BACKUP_ROOT)
+
     if not root.is_absolute() or ".." in root.parts:
-        raise ValueError("GRADED_BACKUP_ROOT must be an absolute safe path")
-    return str(root / date / program / filename)
+        raise ValueError(
+            "GRADED_BACKUP_ROOT must be an absolute safe path"
+        )
+
+    return str(root / date / program / unique_filename)
 
 
 def _mkdirs(sftp, directory: str) -> None:
@@ -115,16 +132,29 @@ def backup_pending_recordings(conn, limit: int = 10) -> dict:
                 _mkdirs(sftp, posixpath.dirname(remote))
                 temporary = remote + ".part"
                 sftp.put(str(local), temporary)
+                sftp.put(str(local), temporary)
+
                 if sftp.stat(temporary).st_size != local.stat().st_size:
                     raise IOError("Remote backup size verification failed")
-                sftp.posix_rename(temporary, remote)
+
                 _, stdout, stderr = client.exec_command(
-                    "sha256sum -- " + shlex.quote(remote), timeout=30
+                    "sha256sum -- " + shlex.quote(temporary),
+                    timeout=30,
                 )
-                remote_checksum = stdout.read().decode("utf-8", "replace").split(maxsplit=1)[0]
-                error = stderr.read().decode("utf-8", "replace").strip()
+
+                remote_checksum = stdout.read().decode(
+                    "utf-8", "replace"
+                ).split(maxsplit=1)[0]
+
+                error = stderr.read().decode(
+                    "utf-8", "replace"
+                ).strip()
+
                 if remote_checksum != checksum:
-                    raise IOError("Remote backup checksum verification failed" + (f": {error}" if error else ""))
+                    raise IOError(
+                        "Remote backup checksum verification failed"
+                    )
+
                 conn.execute(
                     """UPDATE IngestedRecordings SET backup_status='completed',
                        backup_attempts=backup_attempts+1, backup_remote_path=?,

@@ -180,36 +180,88 @@ def _debt_amount_mentions(transcript: str) -> list[tuple[re.Match, float]]:
     return contextual or matches
 
 
-def _apply_debt_overrides(supplied: dict, transcript: str) -> list[tuple[re.Match, float]]:
-    """Apply only the documented Debt range and optional-timeline rules."""
-    timeline = supplied.get("DEBT_SAVINGS_TIMELINE")
+def _apply_debt_overrides(
+    supplied: dict,
+    transcript: str,
+    program: str,
+) -> list[tuple[re.Match, float]]:
+    """Apply documented DEBT/IDRDEBT range and optional-timeline rules."""
+
+    prefix = "IDRDEBT" if program == "IDRDEBT" else "DEBT"
+
+    timeline = supplied.get(f"{prefix}_SAVINGS_TIMELINE")
+
     if timeline is not None:
         timeline.update(
-            status="not_applicable", evidence=[],
-            rationale="The 24-to-48-month wording is optional and carries no deduction.",
+            status="not_applicable",
+            evidence=[],
+            rationale=(
+                "The 24-to-48-month wording is optional "
+                "and carries no deduction."
+            ),
         )
+
     mentions = _debt_amount_mentions(transcript)
-    amounts_are_accepted = bool(mentions) and all(10000 <= value <= 20000 for _, value in mentions)
-    accuracy = supplied.get("DEBT_DATA_ACCURACY")
+
+    amounts_are_accepted = (
+        bool(mentions)
+        and all(
+            10000 <= value <= 20000
+            for _, value in mentions
+        )
+    )
+
+    accuracy = supplied.get(f"{prefix}_DATA_ACCURACY")
+
     if accuracy is not None and amounts_are_accepted:
-        issue = " ".join(str(accuracy.get(key) or "") for key in ("rationale", "reason"))
-        status = str(accuracy.get("status") or "").strip().lower().replace(" ", "_")
-        amount_issue = bool(re.search(r"\b(?:debt|amount|range|var(?:y|ied|ies)|fluctuat|approx|around|closer)\b", issue, re.I))
-        if status in {"fail", "partial", "review_required"} and amount_issue and not DEBT_OTHER_DATA.search(issue):
+        issue = " ".join(
+            str(accuracy.get(key) or "")
+            for key in ("rationale", "reason")
+        )
+
+        status = (
+            str(accuracy.get("status") or "")
+            .strip()
+            .lower()
+            .replace(" ", "_")
+        )
+
+        amount_issue = bool(
+            re.search(
+                r"\b(?:debt|amount|range|var(?:y|ied|ies)|"
+                r"fluctuat|approx|around|closer)\b",
+                issue,
+                re.I,
+            )
+        )
+
+        if (
+            status in {"fail", "partial", "review_required"}
+            and amount_issue
+            and not DEBT_OTHER_DATA.search(issue)
+        ):
             accuracy.update(
                 status="pass",
-                evidence=[{"excerpt": match.group(0)} for match, _ in mentions],
-                rationale="All discussed debt estimates are within the accepted $10,000–$20,000 range.",
+                evidence=[
+                    {"excerpt": match.group(0)}
+                    for match, _ in mentions
+                ],
+                rationale=(
+                    "All discussed debt estimates are within "
+                    "the accepted $10,000–$20,000 range."
+                ),
             )
+
     return mentions
 
-
-def _has_unresolved_uncertainty(transcript: str, program: str, debt_mentions) -> bool:
+def _has_unresolved_uncertainty(transcript: str, program: str, debt_mentions, supplied=dict) -> bool:
     matches = list(UNCERTAIN.finditer(transcript or ""))
     if not matches:
         return False
-    if program != "DEBT":
-        return not CLARIFIED.search(transcript or "")
+    if program == "DEBT":
+        debt_mentions = _apply_debt_overrides(supplied, transcript)
+    elif program == "IDRDEBT":
+        debt_mentions = _debt_amount_mentions(transcript)
     accepted = [(match.start(), match.end()) for match, value in debt_mentions if 10000 <= value <= 20000]
     unresolved = [
         item for item in matches
@@ -284,10 +336,19 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         raise ValueError("Grading response did not contain usable criteria")
     supplied = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
     debt_mentions = []
-    if program == "DEBT":
-        debt_mentions = _apply_debt_overrides(supplied, transcript)
+    if program in ("DEBT", "IDRDEBT"):
+        debt_mentions = _apply_debt_overrides(
+            supplied,
+            transcript,
+            program,
+        )
+
     if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v3":
-        _apply_magnolia_overrides(supplied, transcript, metadata)
+        _apply_magnolia_overrides(
+            supplied,
+            transcript,
+            metadata,
+        )
     criteria, critical_failures, coaching, passed, na, reviews = [], [], [], [], [], []
     for criterion in profile.criteria:
         item = supplied.get(criterion.criterion_id, {})

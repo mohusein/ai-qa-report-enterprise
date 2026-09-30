@@ -205,7 +205,7 @@ RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
 
 # --- VICIdial database recording ingestion ---
 ENABLE_VICIDIAL_FTP_RECORDINGS = os.getenv(
-    "ENABLE_VICIDIAL_FTP_RECORDINGS", "false"
+    "ENABLE_VICIDIAL_FTP_RECORDINGS", "true"
 ).lower() in {"1", "true", "yes", "on"}
 VICIDIAL_FTP_TIMEOUT = max(5, int(os.getenv("VICIDIAL_FTP_TIMEOUT", "60")))
 
