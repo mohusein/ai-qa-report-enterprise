@@ -52,6 +52,11 @@ def locate_excerpt(excerpt: object, segments: list[dict], duration: object = Non
     needle = _spoken(excerpt)
     if not needle:
         return []
+    words = needle.split()
+
+    if len(words) < 3:
+        return []
+
     usable = normalize_segments(segments, duration)
     for window_size in range(1, min(len(usable), 8) + 1):
         for start_index in range(0, len(usable) - window_size + 1):
