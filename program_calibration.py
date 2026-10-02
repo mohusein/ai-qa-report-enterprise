@@ -252,6 +252,31 @@ Explain:
 Do not introduce requirements that are absent from the supplied
 calibration.
 
+DEBT DATA ACCURACY
+For DEBT/IDRDEBT, follow the supplied profile's data-accuracy rule.
+
+When that rule accepts debt estimates from $10,000 through $20,000:
+- The endpoints are inclusive.
+- Approximate, changing, or ranged estimates entirely within that
+  range are acceptable.
+- Do not fail or require review solely because those estimates vary.
+- Being outside that range is not, by itself, evidence that the agent
+  inflated, altered, or invented information.
+- Evaluate enrollment, provider, payment, income, state, and email
+  separately. Acceptable debt estimates do not excuse another
+  supported data-accuracy violation.
+- For non-enrolled prospects, evaluate remaining applicable
+  qualification information normally.
+- Optional 24-to-48-month wording does not affect data accuracy.
+
+Quote the relevant statement with enough surrounding words to identify
+the amount and its context. Avoid bare dollar-amount excerpts when the
+same amount occurs more than once.
+
+Distinguish customer uncertainty from an agent altering information.
+A clarification question alone does not establish that uncertainty
+was resolved; examine the customer's subsequent answer.
+
 CALIBRATION CRITERIA
 {criteria}
 
@@ -429,20 +454,33 @@ def _apply_debt_overrides(
 
     return mentions
 
-def _has_unresolved_uncertainty(transcript: str, program: str, debt_mentions, supplied=dict) -> bool:
-    matches = list(UNCERTAIN.finditer(transcript or ""))
-    if not matches:
-        return False
-    if program == "DEBT":
-        debt_mentions = _apply_debt_overrides(supplied, transcript)
-    elif program == "IDRDEBT":
-        debt_mentions = _debt_amount_mentions(transcript)
-    accepted = [(match.start(), match.end()) for match, value in debt_mentions if 10000 <= value <= 20000]
-    unresolved = [
-        item for item in matches
-        if not any(abs(item.start() - start) <= 80 or abs(item.end() - end) <= 80 for start, end in accepted)
+def _has_unresolved_uncertainty(
+    transcript: str,
+    program: str,
+    debt_mentions,
+) -> bool:
+    transcript = transcript or ""
+
+    accepted_ranges = [
+        (match.start(), match.end())
+        for match, value in debt_mentions
+        if 10000 <= value <= 20000
     ]
-    return bool(unresolved and not CLARIFIED.search(transcript or ""))
+
+    for uncertainty in UNCERTAIN.finditer(transcript):
+        near_accepted_amount = any(
+            abs(uncertainty.start() - start) <= 80
+            or abs(uncertainty.end() - end) <= 80
+            for start, end in accepted_ranges
+        )
+
+        if near_accepted_amount:
+            continue
+
+        if not CLARIFIED.search(transcript):
+            return True
+
+    return False
 
 
 def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
@@ -571,22 +609,29 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         overall = "PARTIAL_PASS"
     else:
         overall = "PASS"
-    uncertain_unresolved = _has_unresolved_uncertainty(transcript, program, debt_mentions)
+    uncertain_unresolved = _has_unresolved_uncertainty(
+        transcript, program, debt_mentions
+    )
     if uncertain_unresolved:
-        reviews.append({"criterion_id": "GLOBAL_UNCERTAIN_ANSWER", "description": "Unresolved uncertain answer",
-                        "evidence": UNCERTAIN.search(transcript).group(0), "severity": "review",
-                        "program_rule": "Uncertain qualification answers must be clarified before proceeding."})
-        if overall == "PASS": overall = "REVIEW_REQUIRED"
-    # Report a transparent rubric-completion percentage alongside the categorical
-    # result. Every applicable criterion has equal weight: pass=1, partial=.5,
-    # fail/review=0. Not-applicable branches do not dilute the score.
+        reviews.append({
+            "criterion_id": "GLOBAL_UNCERTAIN_ANSWER",
+            "description": "Unresolved uncertain answer",
+            "evidence": UNCERTAIN.search(transcript).group(0),
+            "severity": "review",
+            "program_rule": (
+                "Uncertain qualification answers must be "
+                "clarified before proceeding."
+            ),
+        })
+        if overall == "PASS":
+            overall = "REVIEW_REQUIRED"
     applicable = [item for item in criteria if item["status"] != "not_applicable" and item.get("points", 1) > 0]
     earned = sum(
         float(item.get("points", 1)) * (1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0)
         for item in applicable
     )
     available = sum(float(item.get("points", 1)) for item in applicable)
-    score = None if any(item["status"] == "review_required" for item in criteria) else (
+    score = None if reviews else (
         round(earned / available * 100, 2) if available else None
     )
     approved_auto_failures = [item for item in critical_failures if item.get("approved_auto_fail")]
