@@ -1021,34 +1021,65 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
     conn.commit()
 
 
-def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
+def save_evaluation(
+    conn: DatabaseConnection,
+    call_uuid: str,
+    metadata: dict,
+    transcript: str,
+    analysis: dict,
+) -> None:
+    """Save automated grading while preserving existing review decisions."""
     from final_result import determine_final_result, numeric_score, pass_rate_credit
-    score = numeric_score(analysis.get("score"))
-    call_type = str(analysis.get("call_type") or "").upper()
-    final_status = determine_final_result(
-        score,
-        is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
-        is_gradable=call_type not in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CALLBACK_REQUEST"},
-        approved_auto_fail=(
-            str(analysis.get("program") or "").upper() == "MAGNOLIA"
-            and analysis.get("rubric_version") == "magnolia-green-2026.08-v3"
-            and analysis.get("approved_auto_fail") is True
-        ),
+    score: float | None = numeric_score(analysis.get("score"))
+    call_type: str = str(analysis.get("call_type") or "").strip().upper()
+    criteria: list = analysis.get("criteria") or []
+    needs_review: bool = (
+        analysis.get("review_required") is True
+        or str(analysis.get("overall_status") or "").upper() == "REVIEW_REQUIRED"
+        or any(
+            isinstance(item, dict)
+            and str(item.get("status") or "").strip().lower() == "review_required"
+            for item in criteria
+        )
+        or (score is not None and bool(analysis.get("review_flags")))
+    )
+    if needs_review:
+        score = None
+
+    is_gradable: bool = (
+        analysis.get("is_gradable") is not False
+        and call_type not in {
+            "VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CALLBACK_REQUEST",
+        }
+    )
+    final_status: str = (
+        "REVIEW_REQUIRED" if needs_review else determine_final_result(
+            score,
+            is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
+            is_gradable=is_gradable,
+            approved_auto_fail=(
+                str(analysis.get("program") or "").upper() == "MAGNOLIA"
+                and analysis.get("rubric_version") == "magnolia-green-2026.08-v3"
+                and analysis.get("approved_auto_fail") is True
+            ),
+        )
     )
     analysis["score"] = score
     analysis["overall_status"] = final_status
     analysis["grading_status"] = final_status
     analysis["pass_rate_credit"] = pass_rate_credit(final_status)
     analysis["review_required"] = final_status == "REVIEW_REQUIRED"
-    if score is not None:
-        analysis["review_reason"] = None
-        analysis["processing_error"] = None
-        analysis["calibration_routing_error"] = None
-    elif final_status == "REVIEW_REQUIRED" and not analysis.get("review_reason"):
-        analysis["review_reason"] = "Final score is missing or invalid."
-    agent_name = metadata.get("agent_name") or analysis.get("agent_name")
+    if final_status == "REVIEW_REQUIRED" and not analysis.get("review_reason"):
+        review_reason: str = str(
+            analysis.get("processing_error")
+            or analysis.get("calibration_routing_error")
+            or "The grading result is unresolved or its score is missing or invalid."
+        )
+        analysis["review_reason"] = review_reason
+
+    agent_name: str | None = metadata.get("agent_name") or analysis.get("agent_name")
     # Retained only for schema compatibility; empathy is no longer graded.
-    empathy_score = None
+    empathy_score: int | None = None
     conn.execute(
         """INSERT INTO CallEvaluations
            (call_uuid, call_group_id, agent_name, agent_id, lead_phone, call_date,
@@ -1078,11 +1109,11 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
             conversion_status=excluded.conversion_status,
             empathy_score=excluded.empathy_score,
             review_status=CASE WHEN CallEvaluations.decision_source='manual'
+              OR CallEvaluations.reviewed=1
+              OR CallEvaluations.review_status IN ('reviewed','approved')
               THEN CallEvaluations.review_status ELSE excluded.review_status END,
-            reviewed_by=CASE WHEN CallEvaluations.decision_source='manual'
-              THEN CallEvaluations.reviewed_by ELSE NULL END,
-            reviewed_at=CASE WHEN CallEvaluations.decision_source='manual'
-              THEN CallEvaluations.reviewed_at ELSE NULL END,
+            reviewed_by=CallEvaluations.reviewed_by,
+            reviewed_at=CallEvaluations.reviewed_at,
             rubric_version=excluded.rubric_version,
             model_name=excluded.model_name,
             calibration_program=excluded.calibration_program,
@@ -1127,11 +1158,11 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          analysis.get("source_dialer") or metadata.get("source_dialer"),
          analysis.get("campaign_id") or metadata.get("campaign_id"),
          analysis.get("list_id") or metadata.get("list_id"),
-         analysis.get("selected_calibration") or analysis.get("program"),
-         analysis.get("calibration_selection_method"),
-         analysis.get("calibration_key") or analysis.get("selected_calibration") or analysis.get("program"),
-         analysis.get("calibration_selection_reason"),
-         analysis.get("calibration_routing_error"),
+         analysis.get("selected_calibration") or metadata.get("selected_calibration") or analysis.get("program"),
+         analysis.get("calibration_selection_method") or metadata.get("calibration_selection_method"),
+         analysis.get("calibration_key") or analysis.get("selected_calibration") or metadata.get("selected_calibration") or analysis.get("program"),
+         analysis.get("calibration_selection_reason") or metadata.get("calibration_selection_reason"),
+         analysis.get("calibration_routing_error") or metadata.get("calibration_routing_error"),
          metadata.get("recording_id") or next(iter(metadata.get("recording_ids") or []), None),
          metadata.get("transfer_status") or metadata.get("disposition"),
          metadata.get("transcript_status") or ("completed" if transcript else "missing"),
@@ -1141,7 +1172,7 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
          None if analysis.get("is_gradable") is None else int(bool(analysis.get("is_gradable"))),
          analysis.get("non_gradable_reason_code"), analysis.get("non_gradable_reason_detail"),
          analysis.get("audio_format") or metadata.get("audio_format"),
-         analysis.get("audio_duration_seconds") or metadata.get("audio_duration_seconds"),
+         analysis.get("audio_duration_seconds", metadata.get("audio_duration_seconds")),
          analysis.get("audio_validation_status") or metadata.get("audio_validation_status"),
          analysis.get("transcript_word_count") or metadata.get("transcript_word_count") or len((transcript or "").split())),
     )
@@ -1177,6 +1208,7 @@ def save_evaluation(conn, call_uuid, metadata, transcript, analysis):
         ),
     )
     conn.commit()
+
 
 
 

@@ -1,119 +1,143 @@
-"""Metadata-first call-end detection for active programs."""
+"""Conservative metadata-first call-end detection for active programs."""
 from __future__ import annotations
 
+import math
 import re
+from typing import Any
 
-
-END_REASONS = {
+END_REASONS: set[str] = {
     "COMPLETED", "CUSTOMER_HANGUP", "AGENT_HANGUP", "DISCONNECTED",
     "POSSIBLE_HANGUP", "UNKNOWN_END_REASON",
 }
-
-PRIMARY_METADATA_KEYS = (
+PRIMARY_METADATA_KEYS: tuple[str, ...] = (
     "hangup_disposition", "hangup_cause", "termination_reason", "call_status",
 )
-PARTY_METADATA_KEYS = (
+PARTY_METADATA_KEYS: tuple[str, ...] = (
     "disconnected_by", "hangup_party", "hangup_source", "hangup",
 )
 
 
-def _first_metadata(metadata: dict, keys: tuple[str, ...]):
+def _first_metadata(metadata: dict, keys: tuple[str, ...]) -> tuple[str | None, str]:
     for key in keys:
-        value = metadata.get(key)
-        if value not in (None, ""):
-            return key, str(value).strip()
+        value: Any = metadata.get(key)
+        if value is not None:
+            text: str = str(value).strip()
+            if text:
+                return key, text
     return None, ""
 
 
 def _party(value: str) -> str:
-    normalized = value.casefold()
-    if re.search(r"\b(customer|client|lead|callee|remote)\b", normalized):
-        return "CUSTOMER"
-    if re.search(r"\b(agent|user|operator|advisor|caller)\b", normalized):
-        return "AGENT"
-    return "UNKNOWN"
+    """Recognize explicit roles; caller/callee depend on call direction."""
+    customer: bool = bool(re.search(r"\b(?:customer|client|lead|homeowner)\b", value, re.I))
+    agent: bool = bool(re.search(r"\b(?:agent|user|operator|advisor)\b", value, re.I))
+    if customer == agent:
+        return "UNKNOWN"
+    return "CUSTOMER" if customer else "AGENT"
 
 
 def _duration(metadata: dict) -> int | None:
+    raw: Any = metadata.get("duration")
+    if raw is None:
+        raw = metadata.get("audio_duration_seconds")
     try:
-        value = metadata.get("duration")
-        return max(0, round(float(value))) if value is not None else None
-    except (TypeError, ValueError):
+        value: float = float(raw)
+    except (TypeError, ValueError, OverflowError):
         return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return round(value)
 
 
 def detect_call_end(transcript: str, metadata: dict | None = None) -> dict:
-    """Determine why a call ended without blaming a party by inference."""
+    """Report supported end events without inferring premature termination."""
     metadata = metadata or {}
-    duration = _duration(metadata)
-    primary_key, primary_value = _first_metadata(metadata, PRIMARY_METADATA_KEYS)
-    party_key, party_value = _first_metadata(metadata, PARTY_METADATA_KEYS)
-    combined = f"{primary_value} {party_value}".strip().casefold()
-    reliable_party = _party(f"{party_value} {primary_value}")
+    duration: int | None = _duration(metadata)
+    evidence: list[str] = []
+    primary_values: list[str] = []
+    party_values: list[str] = []
 
-    reason = "UNKNOWN_END_REASON"
-    detected = False
-    party = "UNKNOWN"
-    confidence = 0.15
-    evidence = []
+    for key in PRIMARY_METADATA_KEYS + PARTY_METADATA_KEYS:
+        raw: Any = metadata.get(key)
+        value: str = str(raw).strip() if raw is not None else ""
+        if not value:
+            continue
+        evidence.append(f"telephony {key}={value}")
+        if key in PRIMARY_METADATA_KEYS:
+            primary_values.append(value)
+        else:
+            party_values.append(value)
 
-    if primary_value:
-        evidence.append(f"telephony {primary_key}={primary_value}")
-    if party_value:
-        evidence.append(f"telephony {party_key}={party_value}")
+    primary: str = " ".join(primary_values)
+    combined: str = " ".join(primary_values + party_values)
+    roles: set[str] = {
+        _party(value) for value in primary_values + party_values
+        if _party(value) != "UNKNOWN"
+    }
+    reliable_party: str = next(iter(roles)) if len(roles) == 1 else "UNKNOWN"
 
-    technical = bool(re.search(
-        r"network|carrier|technical|recording|media|audio|connection.*(?:lost|fail)|"
-        r"dropped|disconnected|channel failure|timeout", combined, re.I
+    technical: bool = bool(re.search(
+        r"\b(?:network|carrier|channel|media|connection)\s+(?:failure|failed|lost|error)\b|"
+        r"\b(?:technical failure|connection lost|call dropped|network timeout)\b",
+        combined, re.I,
     ))
-    normal = bool(re.search(
-        r"completed|normal clearing|normal completion|answered.*complete|success", combined, re.I
+    completed: bool = bool(re.search(
+        r"\b(?:completed|normal clearing|normal completion|success(?:ful)?)\b",
+        primary, re.I,
     ))
-    explicit_hangup = bool(re.search(
-        r"hangup|hung up|disconnect(?:ed)? by|party disconnect", combined, re.I
+    explicit_hangup: bool = bool(re.search(
+        r"\b(?:customer|client|lead|homeowner|agent|user|operator|advisor)[ _-]+"
+        r"(?:hangup|hung[ _-]+up|disconnect(?:ed)?)\b|"
+        r"\b(?:hangup|hung[ _-]+up|disconnect(?:ed)?[ _-]+by|party[ _-]+disconnect)\b",
+        combined, re.I,
     ))
+    incomplete: bool = (
+        metadata.get("recording_incomplete") is True
+        or metadata.get("transcript_complete") is False
+        or metadata.get("audio_usable") is False
+    )
+    reason: str = "UNKNOWN_END_REASON"
+    detected: bool = False
+    party: str = "UNKNOWN"
+    confidence: float = 0.15
 
-    if technical:
-        reason, detected, confidence = "DISCONNECTED", True, 0.93
-    elif normal:
-        reason, detected, confidence = "COMPLETED", False, 0.96
-    elif explicit_hangup and reliable_party == "CUSTOMER":
-        reason, detected, party, confidence = "CUSTOMER_HANGUP", True, "CUSTOMER", 0.98
-    elif explicit_hangup and reliable_party == "AGENT":
-        reason, detected, party, confidence = "AGENT_HANGUP", True, "AGENT", 0.98
-    elif reliable_party == "CUSTOMER" and party_value:
-        reason, detected, party, confidence = "CUSTOMER_HANGUP", True, "CUSTOMER", 0.95
-    elif reliable_party == "AGENT" and party_value:
-        reason, detected, party, confidence = "AGENT_HANGUP", True, "AGENT", 0.95
-    elif primary_value or party_value:
-        reason, confidence = "UNKNOWN_END_REASON", 0.45
+    if technical and completed:
+        confidence = 0.45
+        evidence.append("Conflicting technical-failure and completion metadata.")
+    elif technical:
+        reason = "DISCONNECTED"
+        detected = True
+        confidence = 0.93
+    elif completed:
+        # A party may disconnect after a normal ending; that is not premature.
+        reason = "COMPLETED"
+        confidence = 0.96
+    elif explicit_hangup and reliable_party != "UNKNOWN":
+        reason = f"{reliable_party}_HANGUP"
+        party = reliable_party
+        detected = True
+        confidence = 0.95
+    elif primary_values or party_values:
+        confidence = 0.45
+        if len(roles) > 1:
+            evidence.append("Conflicting disconnecting-party metadata.")
+        elif party_values and not explicit_hangup:
+            evidence.append("Disconnecting-party labels alone do not establish a premature hangup.")
     else:
-        goodbye = bool(re.search(
+        # Consider only the tail, not greetings or a resolved earlier objection.
+        tail: str = (transcript or "").strip()[-600:]
+        closing: re.Match[str] | None = re.search(
             r"\b(?:goodbye|have a (?:good|great) day|thank you for your time|take care)\b",
-            transcript or "", re.I,
-        ))
-        refusal = bool(re.search(
-            r"\b(?:not interested|stop calling|take me off (?:the|your) list|do not call)\b",
-            transcript or "", re.I,
-        ))
-        technical_transcript = bool(
-            metadata.get("recording_incomplete") is True
-            or metadata.get("transcript_complete") is False
-            or re.search(r"\[(?:audio|recording|transcript).*(?:cut|fail|incomplete)", transcript or "", re.I)
+            tail, re.I,
         )
-        if goodbye:
-            reason, confidence = "COMPLETED", 0.65
-            evidence.append("transcript contains a normal closing")
-        elif technical_transcript:
-            reason, detected, confidence = "DISCONNECTED", True, 0.65
-            evidence.append("recording/transcript is marked technically incomplete")
-        elif refusal:
-            reason, detected, confidence = "POSSIBLE_HANGUP", True, 0.5
-            evidence.append("transcript contains a refusal near the call ending")
-        # Duration is retained but never used by itself to infer a hangup.
+        if closing and not incomplete:
+            reason = "COMPLETED"
+            confidence = 0.55
+            evidence.append("Transcript tail contains a possible normal closing; telephony completion is unverified.")
 
-    if reason in {"DISCONNECTED", "POSSIBLE_HANGUP", "UNKNOWN_END_REASON"}:
-        party = "UNKNOWN"
+    if incomplete:
+        evidence.append("Recording/transcript is marked incomplete; this does not establish a telephony disconnect.")
+
     return {
         "call_end_reason": reason,
         "hangup_detected": detected,
@@ -122,7 +146,6 @@ def detect_call_end(transcript: str, metadata: dict | None = None) -> dict:
         "hangup_evidence": evidence,
         "last_completed_script_step": None,
         "call_duration_seconds": duration,
-        "agent_termination_flag": (
-            "POSSIBLE_AGENT_TERMINATION" if reason == "AGENT_HANGUP" else None
-        ),
+        # An agent disconnect does not by itself establish improper termination.
+        "agent_termination_flag": None,
     }

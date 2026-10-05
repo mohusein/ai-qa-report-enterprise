@@ -420,7 +420,10 @@ def process_downloaded_batch(
         engine = QAEngine()
 
         for group in claim_ready_groups(conn, limit):
-            group_id = group["call_group_id"]
+            group_id: str = group["call_group_id"]
+            transcript: str = ""
+            members: list = []
+            metadata: dict = {"call_group_id": group_id}
 
             try:
                 transcript, members, metadata = (
@@ -436,15 +439,9 @@ def process_downloaded_batch(
                     f"{metadata['recording_ids']}",
                     flush=True,
                 )
-                if metadata.get("two_agent_conversation") is True:
-                    print(
-                        f"Skipping grade for call_group_id={group_id}: "
-                        "two-agent transfer conversation is not applicable",
-                        flush=True,
-                    )
-                    analysis = two_agent_not_applicable_result(metadata)
-                else:
-                    analysis = evaluate_routed_call(engine, transcript, metadata)
+                analysis: dict = evaluate_routed_call(
+                    engine, transcript, metadata,
+                )
 
                 if analysis.get("script_resolution_status") == "pending_script_resolution":
                     for member in members:
@@ -517,11 +514,11 @@ def process_downloaded_batch(
 
             except Exception as exc:
                 error_result = grading_failure_result(
-                    locals().get("transcript", ""), locals().get("metadata", {}), exc,
+                    transcript, metadata, exc,
                 )
                 save_evaluation(
-                    conn, group_id, locals().get("metadata", {}),
-                    locals().get("transcript", ""), error_result,
+                    conn, group_id, metadata,
+                    transcript, error_result,
                 )
                 print(json.dumps({
                     "event": "grading_failed", "call_group_id": group_id,

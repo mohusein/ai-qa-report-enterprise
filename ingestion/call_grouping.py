@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import uuid
+import math
 from datetime import datetime, timedelta, timezone
 from config import CALL_GROUP_GAP_MINUTES, CALL_GROUP_QUIET_MINUTES, GRADING_MAX_ATTEMPTS
 from db import utc_now
@@ -187,6 +188,8 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
     sections = []
     combined_segments = []
     recording_offset = 0.0
+    audio_durations_complete = bool(rows)
+    total_audio_duration = 0.0
     for index, row in enumerate(rows, 1):
         recording_id = row['record_id'] or row['ingestion_id']
         segment_number = row['segment_number'] or index
@@ -208,6 +211,30 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
                 combined_segments.append({'ingestion_id': row['ingestion_id'], 'recording_id': recording_id, 'start': start, 'end': max(start, end), 'recording_start_seconds': float(stored.get('start_seconds') or 0), 'text': str(stored.get('text') or '').strip(), 'speaker': stored.get('speaker_label') or 'Unknown speaker', 'speaker_id': stored.get('speaker_id'), 'speaker_role': stored.get('speaker_role'), 'speaker_label': stored.get('speaker_label'), 'confidence': stored.get('confidence'), 'words': stored.get('words') if isinstance(stored.get('words'), list) else []})
         sections.append(f"--- Segment {segment_number} | recording_id={recording_id} | agent={row['agent_username'] or 'unknown'} | started={row['call_started_at'] or 'unknown'} ---\n{rendered}")
         conn.execute('UPDATE CallGroupRecordings SET segment_order=? WHERE ingestion_id=?', (index, row['ingestion_id']))
+
+
+        # Prefer the full recording duration, including trailing silence.
+        try:
+            source_metadata = json.loads(row["metadata_json"] or "{}")
+            audio_duration = float(
+                source_metadata.get("audio_duration_seconds")
+            )
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            audio_duration = None
+
+        if (
+                audio_duration is not None
+                and math.isfinite(audio_duration)
+                and audio_duration > 0
+        ):
+            total_audio_duration += audio_duration
+            segment_duration = max(segment_duration, audio_duration)
+
+            if segment_duration > audio_duration + 0.5:
+                audio_durations_complete = False
+        else:
+            audio_durations_complete = False
+
         recording_offset += segment_duration
 
     def row_duration(row) -> int:
@@ -298,7 +325,13 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         metadata["duplicate_recording"] = True
     elif duplicate_flags and all(value is False for value in duplicate_flags):
         metadata["duplicate_recording"] = False
-    transcript = '\n\n'.join(sections)
+        # Use the same combined timeline as the timestamp offsets.
+        metadata["combined_timeline_seconds"] = recording_offset
+        metadata["audio_duration_seconds"] = (
+            total_audio_duration if audio_durations_complete else None
+        )
+
+        transcript = '\n\n'.join(sections)
     conn.execute('UPDATE CallGroups SET combined_transcript=?, updated_at=? WHERE call_group_id=?', (transcript, utc_now(), call_group_id))
     conn.commit()
     return (transcript, rows, metadata)

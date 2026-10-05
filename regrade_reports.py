@@ -119,9 +119,10 @@ def regrade_reports(
                     )
                     continue
 
-                duration = metadata.get("audio_duration_seconds")
-                if duration is None:
-                    duration = metadata.get("duration")
+                duration: float | None = metadata.get(
+                    "combined_timeline_seconds",
+                    metadata.get("audio_duration_seconds"),
+                )
 
                 segments = normalize_segments(
                     metadata.get("timestamp_segments") or [],
