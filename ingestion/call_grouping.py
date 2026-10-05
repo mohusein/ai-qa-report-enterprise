@@ -230,16 +230,74 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
     agent_usernames = list(dict.fromkeys((str(row['agent_username']).strip() for row in rows if row['agent_username'])))
     transfer_destinations = list(dict.fromkeys((str(value).strip() for row in rows for value in (row_metadata(row).get('transfer_ext'),) if value not in (None, ''))))
     transfer_received = any((bool(row_metadata(row).get('transfer_received')) for row in rows))
-    is_transfer = len(rows) > 1 or len(agent_usernames) > 1 or bool(transfer_destinations) or transfer_received
+    is_transfer = (
+            len(agent_usernames) > 1
+            or bool(transfer_destinations)
+            or transfer_received
+    )
     two_agent_conversation = len(agent_usernames) > 1
     metadata = {'call_group_id': call_group_id, 'uuid': call_group_id, 'agent_username': next((r['agent_username'] for r in rows if r['agent_username']), None), 'metadata_agent_name': next((row_metadata(row).get('metadata_agent_name') for row in rows if row_metadata(row).get('metadata_agent_name')), None), 'agent_name': next((row_metadata(row).get('agent_name') or row_metadata(row).get('metadata_agent_name') for row in rows if row_metadata(row).get('agent_name') or row_metadata(row).get('metadata_agent_name')), None), 'agent_correlation_status': next((row_metadata(row).get('agent_correlation_status') for row in rows if row_metadata(row).get('agent_correlation_status')), 'PENDING'), 'agent_correlation_method': next((row_metadata(row).get('agent_correlation_method') for row in rows if row_metadata(row).get('agent_correlation_method')), None), 'agent_correlation_reason': next((row_metadata(row).get('agent_correlation_reason') for row in rows if row_metadata(row).get('agent_correlation_reason')), 'awaiting_source_metadata'), 'lead_phone': next((r['lead_phone'] for r in rows if r['lead_phone']), None), 'call_date': next(((r['call_started_at'] or '')[:10] for r in rows if r['call_started_at']), None), 'duration': sum((row_duration(row) for row in rows)), 'recording_ids': [r['record_id'] or str(r['ingestion_id']) for r in rows], 'recording_id': rows[0]['record_id'] if rows else None, 'recording_segment_count': len(rows), 'transcript_status': 'completed' if rows and all((r['transcription_status'] == 'completed' for r in rows)) else 'incomplete', 'transcript_length': len('\n\n'.join(sections)), 'transcription_model': next((r['transcription_model'] for r in rows if r['transcription_model']), None), 'transcription_provider': next((r['transcription_provider'] for r in rows if r['transcription_provider']), None), 'timestamp_segments': combined_segments, 'transcript_segment_text_missing': any((bool(json.loads(r['transcription_segments_json'] or '[]')) and (not canonicalize_segments(json.loads(r['transcription_segments_json'] or '[]'))) for r in rows)), 'timestamp_source': 'stored_whisper_segments', 'agent_usernames': agent_usernames, 'is_transfer': is_transfer, 'two_agent_conversation': two_agent_conversation, 'transfer_context': 'This is a transferred call. Two agents may speak to each other during the handoff; do not treat agent-to-agent statements as customer answers.' if two_agent_conversation else 'The dialer confirmed that the agent received this inbound transfer.' if transfer_received else None, 'transfer_ext': transfer_destinations[-1] if transfer_destinations else 'Transferred call; two agents speaking during handoff' if is_transfer else None, 'source_program': next((row_metadata(row).get('source_program') for row in rows if row_metadata(row).get('source_program')), None), 'call_direction': final_segment_metadata.get('call_direction'), 'inbound_call': bool(final_segment_metadata.get('inbound_call')), 'inbound_answered': bool(final_segment_metadata.get('inbound_answered')), 'transfer_received': transfer_received, 'transfer_evidence': final_segment_metadata.get('transfer_evidence')}
     for key in ('source_dialer', 'vicidial_system', 'dialer_source', 'source_color', 'user_group', 'team', 'database_program', 'program', 'campaign', 'campaign_id', 'list_id', 'transfer_status', 'disposition', 'audio_format', 'audio_duration_seconds', 'audio_validation_status', 'transcript_word_count', 'script_name', 'recording_source', 'filename_loan_hint', 'loan_hint_reliable'):
         value = next((row_metadata(row).get(key) for row in rows if row_metadata(row).get(key) not in (None, '')), None)
         if value not in (None, ''):
             metadata[key] = value
-    for key in ('hangup_disposition', 'hangup_cause', 'termination_reason', 'call_status', 'disconnected_by', 'hangup_party', 'hangup_source', 'hangup', 'recording_incomplete', 'transcript_complete', 'answered_status', 'voicemail_detected', 'audio_usable', 'duplicate_recording'):
-        if final_segment_metadata.get(key) not in (None, ''):
-            metadata[key] = final_segment_metadata[key]
+        # Call-ending details come from the final recording.
+    for key in (
+            "hangup_disposition", "hangup_cause", "termination_reason",
+            "call_status", "disconnected_by", "hangup_party",
+            "hangup_source", "hangup", "answered_status",
+            "voicemail_detected",
+    ):
+        value = final_segment_metadata.get(key)
+        if value not in (None, ""):
+            metadata[key] = value
+
+        # These flags describe the entire recording group.
+    segment_metadata = [row_metadata(row) for row in rows]
+
+    for key in (
+            "transcript_complete", "recording_incomplete",
+            "audio_usable", "duplicate_recording",
+    ):
+        metadata.pop(key, None)
+
+    # Completeness requires an explicit True for every recording.
+    transcript_flags = [
+        item.get("transcript_complete")
+        for item in segment_metadata
+    ]
+    if any(value is False for value in transcript_flags):
+        metadata["transcript_complete"] = False
+    elif transcript_flags and all(value is True for value in transcript_flags):
+        metadata["transcript_complete"] = True
+
+    # Any incomplete recording makes the group incomplete.
+    incomplete_flags = [
+        item.get("recording_incomplete")
+        for item in segment_metadata
+    ]
+    if any(value is True for value in incomplete_flags):
+        metadata["recording_incomplete"] = True
+    elif incomplete_flags and all(value is False for value in incomplete_flags):
+        metadata["recording_incomplete"] = False
+
+    audio_flags = [
+        item.get("audio_usable")
+        for item in segment_metadata
+    ]
+    if any(value is False for value in audio_flags):
+        metadata["audio_usable"] = False
+    elif audio_flags and all(value is True for value in audio_flags):
+        metadata["audio_usable"] = True
+
+    duplicate_flags = [
+        item.get("duplicate_recording")
+        for item in segment_metadata
+    ]
+    if any(value is True for value in duplicate_flags):
+        metadata["duplicate_recording"] = True
+    elif duplicate_flags and all(value is False for value in duplicate_flags):
+        metadata["duplicate_recording"] = False
     transcript = '\n\n'.join(sections)
     conn.execute('UPDATE CallGroups SET combined_transcript=?, updated_at=? WHERE call_group_id=?', (transcript, utc_now(), call_group_id))
     conn.commit()

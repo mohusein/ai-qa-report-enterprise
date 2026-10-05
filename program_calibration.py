@@ -41,7 +41,11 @@ DEBT_OTHER_DATA = re.compile(
 
 def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
     lower = (transcript or "").casefold()
-    if metadata.get("audio_usable") is False or metadata.get("recording_incomplete") is True:
+    if (
+            metadata.get("audio_usable") is False
+            or metadata.get("recording_incomplete") is True
+            or metadata.get("transcript_complete") is False
+    ):
         return "INCOMPLETE_RECORDING"
     # System voicemail prompts occur at the opening. Searching the entire call
     # misclassifies real calls when an agent later says "leave me a voicemail."
@@ -385,13 +389,12 @@ def _apply_debt_overrides(
     transcript: str,
     program: str,
 ) -> list[tuple[re.Match, float]]:
-    """Apply documented DEBT/IDRDEBT range and optional-timeline rules."""
-
+    """Apply the optional timeline rule without overriding data accuracy."""
     prefix = "IDRDEBT" if program == "IDRDEBT" else "DEBT"
 
     timeline = supplied.get(f"{prefix}_SAVINGS_TIMELINE")
 
-    if timeline is not None:
+    if isinstance(timeline, dict):
         timeline.update(
             status="not_applicable",
             evidence=[],
@@ -401,58 +404,7 @@ def _apply_debt_overrides(
             ),
         )
 
-    mentions = _debt_amount_mentions(transcript)
-
-    amounts_are_accepted = (
-        bool(mentions)
-        and all(
-            10000 <= value <= 20000
-            for _, value in mentions
-        )
-    )
-
-    accuracy = supplied.get(f"{prefix}_DATA_ACCURACY")
-
-    if accuracy is not None and amounts_are_accepted:
-        issue = " ".join(
-            str(accuracy.get(key) or "")
-            for key in ("rationale", "reason")
-        )
-
-        status = (
-            str(accuracy.get("status") or "")
-            .strip()
-            .lower()
-            .replace(" ", "_")
-        )
-
-        amount_issue = bool(
-            re.search(
-                r"\b(?:debt|amount|range|var(?:y|ied|ies)|"
-                r"fluctuat|approx|around|closer)\b",
-                issue,
-                re.I,
-            )
-        )
-
-        if (
-            status in {"fail", "partial", "review_required"}
-            and amount_issue
-            and not DEBT_OTHER_DATA.search(issue)
-        ):
-            accuracy.update(
-                status="pass",
-                evidence=[
-                    {"excerpt": match.group(0)}
-                    for match, _ in mentions
-                ],
-                rationale=(
-                    "All discussed debt estimates are within "
-                    "the accepted $10,000–$20,000 range."
-                ),
-            )
-
-    return mentions
+    return _debt_amount_mentions(transcript)
 
 def _has_unresolved_uncertainty(
     transcript: str,
@@ -639,10 +591,6 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
 
     if reviews:
         overall = REVIEW_REQUIRED
-    elif critical_failures:
-        overall = FAIL
-    elif coaching:
-        overall = "PARTIAL_PASS"
     else:
         overall = determine_final_result(
             score,

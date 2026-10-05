@@ -4,11 +4,14 @@ from __future__ import annotations
 import re
 
 
-PROGRAMS = ("DEBT", "VA", "MAGNOLIA")
+PROGRAMS = ("DEBT", "IDRDEBT", "VA", "MAGNOLIA")
 
 # Company introductions and script-unique questions intentionally outweigh
 # phrases shared by the VA and Magnolia mortgage scripts.
 INDICATORS = {
+    "IDRDEBT": (
+        (20, r"\biconic\s+debt\s+relief\b", "Iconic Debt Relief"),
+    ),
     "DEBT": (
         (10, r"consumer relief group", "Consumer Relief Group"),
         (4, r"debt relief program for .{0,40} residents", "state-resident debt program"),
@@ -42,20 +45,38 @@ INDICATORS = {
     ),
 }
 
+# added idrdebt to METADATA_PROGRAMS
 METADATA_PROGRAMS = {
-    "debt": "DEBT", "debt relief": "DEBT", "consumer relief group": "DEBT",
-    "type 29": "DEBT", "29": "DEBT",
-    "va": "VA", "us home advisors": "VA", "va approved script 12-1-25": "VA",
-    "magnolia": "MAGNOLIA", "magva": "MAGNOLIA", "magnolia bank": "MAGNOLIA",
-    "ir_mag": "MAGNOLIA", "ir_mag handout 10-22-25": "MAGNOLIA",
+    "idrdebt": "IDRDEBT",
+    "idr debt": "IDRDEBT",
+    "iconic debt relief": "IDRDEBT",
+
+    "debt": "DEBT",
+    "debt relief": "DEBT",
+    "consumer relief group": "DEBT",
+    "type 29": "DEBT",
+    "29": "DEBT",
+
+    "va": "VA",
+    "us home advisors": "VA",
+    "va approved script 12-1-25": "VA",
+
+    "magnolia": "MAGNOLIA",
+    "magva": "MAGNOLIA",
+    "magnolia bank": "MAGNOLIA",
+    "ir_mag": "MAGNOLIA",
+    "ir_mag handout 10-22-25": "MAGNOLIA",
 }
 
 
 def _normalized_metadata_program(metadata: dict) -> str | None:
     for key in (
-        "database_program", "calibration_hint", "source_program", "primary_program", "program",
-        "campaign", "campaign_id", "list_id", "source_id", "vendor_lead_code",
-        "script_src", "src", "script_type", "type", "script_name", "recording_source",
+            "database_program", "calibration_hint", "source_program",
+            "primary_program", "program",
+            "client", "client_name", "primary_client_name", "campaign_name",
+            "campaign", "campaign_id", "list_id", "source_id",
+            "vendor_lead_code", "script_src", "src", "script_type",
+            "type", "script_name", "recording_source",
     ):
         value = str(metadata.get(key) or "").strip().casefold()
         if value in METADATA_PROGRAMS:

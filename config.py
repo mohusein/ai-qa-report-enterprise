@@ -203,6 +203,9 @@ RED_DB_NAME = os.getenv("RED_DB_NAME", "")
 RED_DB_USER = os.getenv("RED_DB_USER", "")
 RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
 
+#-- for grade attempts counter
+GRADING_MAX_ATTEMPTS = 3
+
 # --- VICIdial database recording ingestion ---
 ENABLE_VICIDIAL_FTP_RECORDINGS = os.getenv(
     "ENABLE_VICIDIAL_FTP_RECORDINGS", "true"

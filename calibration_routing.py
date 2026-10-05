@@ -8,11 +8,15 @@ from config import CALIBRATION_ROUTES
 from program_classifier import classify_program
 
 
-VALID_CALIBRATIONS = {"DEBT", "VA", "MAGNOLIA"}
+VALID_CALIBRATIONS = {"DEBT", "IDRDEBT", "VA", "MAGNOLIA"}
+PROGRAMS = ("DEBT", "IDRDEBT", "VA", "MAGNOLIA")
 CLIENT_BY_CALIBRATION = {
-    "DEBT": "Consumer Relief Group", "VA": "US Home Advisors",
+    "DEBT": "Consumer Relief Group",
+    "IDRDEBT": "Iconic Debt Relief",
+    "VA": "US Home Advisors",
     "MAGNOLIA": "Magnolia Bank",
 }
+
 log = logging.getLogger(__name__)
 
 
