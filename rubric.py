@@ -9,8 +9,8 @@ import re
 from dataclasses import dataclass
 
 
-RUBRIC_VERSION = "2026.5-partial-as-pass"
-PROMPT_VERSION = "2026.5-partial-as-pass"
+RUBRIC_VERSION = "2026.10-weighted-evidence-review"
+PROMPT_VERSION = "2026.10-weighted-evidence-review"
 
 
 @dataclass(frozen=True)
@@ -204,9 +204,10 @@ CRITERIA = (
 
 STATUS_MULTIPLIERS = {
     "pass": 1.0,
-    "partial": 1.0,
+    "partial": 0.5,
     "fail": 0.0,
     "not_applicable": None,
+    "review_required": 0.0,
 }
 
 
@@ -223,71 +224,119 @@ def evidence_is_verifiable(evidence: str, transcript: str) -> bool:
 
     quote = spoken(evidence).strip('"\'')
     source = spoken(transcript)
-    return len(quote) >= 8 and quote in source
+    return len(quote) >= 8 and f" {quote} " in f" {source} "
 
 
-def score_criteria(raw_results: object, transcript: str) -> dict:
-    """Validate model classifications and calculate an auditable score."""
-    supplied = {}
-    if isinstance(raw_results, list):
+def score_criteria(
+    raw_results: object,
+    transcript: str,
+    segments: list[dict] | None = None,
+    duration: object = None,
+) -> dict:
+    """Score rubric weights; unresolved decisions never receive a numeric grade."""
+    from evidence_timestamps import validate_criterion_evidence
+
+    supplied: dict[str, dict] = {}
+    duplicates: set[str] = set()
+    errors: list[str] = []
+    known_keys: set[str] = {criterion.key for criterion in CRITERIA}
+    if not isinstance(raw_results, list):
+        errors.append("invalid_criteria_array")
+    else:
         for item in raw_results:
-            if isinstance(item, dict) and item.get("key"):
-                supplied[str(item["key"]).strip()] = item
+            if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+                errors.append("invalid_criterion_entry")
+                continue
+            key: str = item["key"].strip()
+            if key not in known_keys:
+                errors.append(f"{key or 'unknown'}:unknown_criterion")
+                continue
+            if key in supplied:
+                duplicates.add(key)
+            else:
+                supplied[key] = item
 
-    results = []
-    earned_total = 0
-    available_total = 0
-    critical_failure = False
-
-    # CRITERION_WEIGHT has been changed to criterion.points, for AI scoring accuracy reasons
-    # the CRITERION_WEIGHT constant was removed for the inaccuracy reason due to having a 1 value assigned, this was causing an inaccurate score
-    # EX: available_total += criterion.points = 41 / 97 * 100 = 42.27 -> 42, This is a score based on an actual mp3 test call
+    results: list[dict] = []
+    reviews: list[dict] = []
+    earned_total: float = 0.0
+    available_total: float = 0.0
+    critical_failure: bool = False
     for criterion in CRITERIA:
-        item = supplied.get(criterion.key, {})
-        status = str(item.get("status", "fail")).strip().lower().replace(" ", "_")
-        if status not in STATUS_MULTIPLIERS:
-            status = "fail"
-        evidence = str(item.get("evidence") or "").strip()
-        verified = evidence_is_verifiable(evidence, transcript)
-
-        # A pass/partial without transcript evidence is not defensible.
-        if status == "partial":
-            status = "pass"
-        if status == "pass" and not verified:
-            status = "fail"
-
-        multiplier = STATUS_MULTIPLIERS[status]
-        if multiplier is None:
-            earned = 0
+        item: dict = supplied.get(criterion.key, {})
+        status: str = str(item.get("status") or "review_required").strip().lower().replace(" ", "_")
+        rationale: str = str(item.get("rationale") or "").strip()
+        quote: str = item.get("evidence") if isinstance(item.get("evidence"), str) else ""
+        verified: bool = False
+        located: list[dict] = []
+        warning: str | None = None
+        if criterion.key in duplicates:
+            warning = "Duplicate results were supplied for this criterion."
+        elif not item:
+            warning = "The model omitted this criterion."
+        elif status not in STATUS_MULTIPLIERS:
+            warning = "Unsupported criterion status."
+        elif status == "not_applicable" and not rationale:
+            warning = "A not-applicable decision requires an applicability rationale."
+        elif segments is not None:
+            validated: dict
+            error: str | None
+            validated, error = validate_criterion_evidence(item, segments, duration)
+            status = validated["status"]
+            located = validated.get("evidence") or []
+            verified = bool(validated.get("evidence_verified"))
+            warning = validated.get("evidence_validation_reason")
         else:
-            available_total += criterion.points
-            earned = criterion.points * multiplier
-            earned_total += earned
+            # Compatibility for old transcript-only rescore callers.
+            # This confirms text occurrence, not timestamp or speaker provenance.
+            verified = bool(quote) and evidence_is_verifiable(quote, transcript)
+            if item.get("evidence") not in (None, "") and not isinstance(item.get("evidence"), str):
+                warning = "Legacy transcript-only scoring requires string evidence."
+            elif quote and not verified:
+                warning = "Evidence was not found in the stored transcript."
+            elif status in {"pass", "partial"} and not verified:
+                warning = "Positive results require supporting evidence."
+            elif status == "fail" and not verified:
+                warning = "An omission requires applicability and completeness verification."
 
+        if warning:
+            status = "review_required"
+            verified = False
+            located = []
+            errors.append(f"{criterion.key}:{warning}")
+        points: float = float(criterion.points)
+        earned: float = 0.0
+        if status != "not_applicable" and points > 0:
+            available_total += points
+            earned = points * (1.0 if status == "pass" else 0.5 if status == "partial" else 0.0)
+            earned_total += earned
         if criterion.critical and status == "fail":
             critical_failure = True
-
-        results.append({
-            "key": criterion.key,
-            "name": criterion.name,
-            "section": criterion.section,
-            "status": status,
-            "points_earned": earned,
-            "points_available": criterion.points,
-            "evidence": evidence if verified else "",
+        entry: dict = {
+            "key": criterion.key, "name": criterion.name,
+            "section": criterion.section, "status": status,
+            "points_earned": earned, "points_available": points,
+            "evidence": quote.strip() if verified and quote else (
+                located[0]["excerpt"] if located else ""
+            ),
+            "timestamp_evidence": located,
             "evidence_verified": verified,
-            "rationale": str(item.get("rationale") or "").strip(),
+            "evidence_source": "stored_segments" if segments is not None else "transcript_text",
+            "evidence_validation_reason": warning,
+            "rationale": rationale or warning or "",
             "critical": criterion.critical,
-        })
+        }
+        results.append(entry)
+        if status == "review_required":
+            reviews.append(entry)
 
-    score = round((earned_total / available_total) * 100) if available_total else 0
+    review_required: bool = bool(reviews or errors or available_total <= 0)
+    score: float | None = None if review_required else round(earned_total / available_total * 100, 2)
     return {
-        "criteria": results,
-        "score": score,
-        "points_earned": earned_total,
-        "points_available": available_total,
-        "critical_failure": critical_failure,
-        "rubric_version": RUBRIC_VERSION,
+        "criteria": results, "score": score,
+        "points_earned": earned_total, "points_available": available_total,
+        "critical_failure": critical_failure, "rubric_version": RUBRIC_VERSION,
+        "review_required": review_required, "review_flags": reviews,
+        "validation_errors": errors,
     }
 
 
@@ -300,3 +349,4 @@ def rubric_prompt() -> str:
             f'{criterion.description} Critical={str(criterion.critical).lower()}.'
         )
     return "\n".join(lines)
+
