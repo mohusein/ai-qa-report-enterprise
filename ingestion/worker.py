@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
 from pathlib import Path
 
 from engine import QAEngine
@@ -37,22 +40,22 @@ class EmptyTranscriptionError(RuntimeError):
     pass
 
 
-def resolve_agent_identity(transcript: str, metadata: dict, extracted: dict | None = None) -> dict:
+def resolve_agent_identity(transcript: str, metadata: dict[str, Any], extracted: dict[str, Any] | None = None) -> dict[str, Any]:
     """Separate transcript-supported identity from trusted VICIdial fallback data."""
     extracted = extracted or {}
-    spoken = str(extracted.get("agent_name") or "").strip()
-    evidence = str(extracted.get("evidence") or "").strip()
-    customer = str(metadata.get("customer_name") or "").strip()
-    metadata_name = str(metadata.get("metadata_agent_name") or "").strip()
-    username = str(metadata.get("agent_username") or "").strip()
-    transcript_folded = transcript.casefold()
-    evidence_supported = bool(
+    spoken: str = str(extracted.get("agent_name") or "").strip()
+    evidence: str = str(extracted.get("evidence") or "").strip()
+    customer: str = str(metadata.get("customer_name") or "").strip()
+    metadata_name: str = str(metadata.get("metadata_agent_name") or "").strip()
+    username: str = str(metadata.get("agent_username") or "").strip()
+    transcript_folded: str = transcript.casefold()
+    evidence_supported: bool = bool(
         spoken and spoken.casefold() in transcript_folded
         and evidence and evidence.casefold() in transcript_folded
         and (not customer or spoken.casefold() != customer.casefold())
     )
     if evidence_supported:
-        source = (
+        source: str = (
             "spoken_metadata_match" if metadata_name and spoken.casefold() == metadata_name.casefold()
             else "spoken_self_introduction"
         )
@@ -73,15 +76,15 @@ def resolve_agent_identity(transcript: str, metadata: dict, extracted: dict | No
             "agent_name_evidence": ""}
 
 
-def transcribe_validated_audio(engine: QAEngine, source_path: Path, metadata: dict | None = None) -> tuple[str, dict]:
+def transcribe_validated_audio(engine: QAEngine, source_path: Path, metadata: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """Validate by content and retry one empty transcription with normalized WAV."""
     prepared, probe, prepared_cleanup = prepare_audio_for_transcription(source_path)
-    normalized = None
+    normalized: Path | None = None
     try:
-        transcript = engine.transcribe_audio(str(prepared), metadata).strip()
+        transcript: str = engine.transcribe_audio(str(prepared), metadata).strip()
         if not transcript:
-            normalized = normalize_audio_for_retry(source_path)
-            transcript = engine.transcribe_audio(str(normalized), metadata).strip()
+            normalized: Path | None = normalize_audio_for_retry(source_path)
+            transcript: str = engine.transcribe_audio(str(normalized), metadata).strip()
         if not transcript:
             raise EmptyTranscriptionError("Transcription remained empty after one normalized retry")
         return transcript, {
@@ -101,7 +104,7 @@ def transcribe_validated_audio(engine: QAEngine, source_path: Path, metadata: di
             normalized.unlink(missing_ok=True)
 
 
-def two_agent_not_applicable_result(metadata: dict) -> dict:
+def two_agent_not_applicable_result(metadata: dict[str, Any]) -> dict[str, Any]:
     """Create an auditable no-score result without invoking a grading model."""
     return {
         "program": "UNKNOWN",
@@ -134,11 +137,11 @@ def two_agent_not_applicable_result(metadata: dict) -> dict:
     }
 
 
-def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict) -> dict:
-    """Route every call through the active VA, Debt, or Magnolia profiles."""
-    identity = engine.extract_agent_name(transcript, metadata)
+def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    """Select an authoritative calibration, then grade the transcript."""
+    identity: dict[str, Any] = engine.extract_agent_name(transcript, metadata)
     metadata.update(resolve_agent_identity(transcript, metadata, identity))
-    route = select_calibration(metadata, transcript)
+    route: dict[str, Any] = select_calibration(metadata, transcript)
     metadata.update(route)
     log_resolution(metadata, route)
     if not route.get("selected_calibration"):
@@ -160,7 +163,7 @@ def recording_failure_result(
     error: str,
     requeued: bool = False,
     group_id: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     return {
         "success": False,
         "requeued": requeued,
@@ -173,216 +176,217 @@ def recording_failure_result(
 # Uses concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
     limit: int = INGESTION_WORKER_BATCH_SIZE,
-) -> dict:
+) -> dict[str, Any]:
     init_db()
 
     # Main connection is used for claiming the batch and later group grading.
     conn = get_connection()
 
-    recovered = recover_stale_processing(
-        conn,
-        INGESTION_WORKER_STALE_MINUTES,
-    )
-    recovered_grading = recover_stale_grading(
-        conn,
-        INGESTION_WORKER_STALE_MINUTES,
-    )
+    try:
+        recovered = recover_stale_processing(
+            conn,
+            INGESTION_WORKER_STALE_MINUTES,
+        )
+        recovered_grading = recover_stale_grading(
+            conn,
+            INGESTION_WORKER_STALE_MINUTES,
+        )
 
-    rows = claim_ingestion_batch(
-        conn,
-        limit,
-        INGESTION_WORKER_MAX_ATTEMPTS,
-    )
+        rows = claim_ingestion_batch(
+            conn,
+            limit,
+            INGESTION_WORKER_MAX_ATTEMPTS,
+        )
 
-    stats = {
-        "selected": len(rows),
-        "completed": 0,
-        "failed": 0,
-        "requeued": 0,
-        "groups_graded": 0,
-        "groups_failed": 0,
-        "recovered_stale": recovered,
-        "recovered_stale_grading": recovered_grading,
-        "backups_selected": 0,
-        "backed_up": 0,
-        "backups_failed": 0,
-    }
+        stats: dict[str, int] = {
+            "selected": len(rows),
+            "completed": 0,
+            "failed": 0,
+            "requeued": 0,
+            "groups_graded": 0,
+            "groups_failed": 0,
+            "recovered_stale": recovered,
+            "recovered_stale_grading": recovered_grading,
+            "backups_selected": 0,
+            "backed_up": 0,
+            "backups_failed": 0,
+        }
 
-    def process_one_record(row):
-        """
-        Process ONE recording in its own thread.
+        def process_one_record(row: Any) -> dict[str, Any]:
+            """
+            Process ONE recording in its own thread.
 
-        Each thread gets its own database connection and QAEngine.
-        This prevents SQLite/database connections and engine state from
-        being shared between threads.
-        """
-        worker_conn = get_connection()
-        engine = QAEngine()
-
-        ingestion_id = row["ingestion_id"]
-
-        try:
-            metadata = json.loads(
-                row["metadata_json"] or "{}"
-            )
-
-            metadata.update({
-                "uuid": row["source_call_id"] or row["filename"],
-                "filename": row["filename"],
-                "total_segments": row["total_segments"],
-                "recording_title": row["filename"],
-                "agent_username": row["agent_username"],
-                "loan_hint": row["loan_type_hint"],
-                "lead_phone": row["lead_phone"],
-                "call_date": (
-                    row["call_started_at"] or ""
-                )[:10] or None,
-            })
-
-            local_path = Path(row["local_path"] or "")
-
-            if not local_path.is_file():
-                raise FileNotFoundError(
-                    f"Downloaded recording is missing: {local_path}"
-                )
-
-            print(
-                f"Starting recording "
-                f"recording_id={row['record_id'] or ingestion_id} "
-                f"file={row['filename']}",
-                flush=True,
-            )
+            Each thread gets its own database connection and QAEngine.
+            This prevents SQLite/database connections and engine state from
+            being shared between threads.
+            """
+            worker_conn = get_connection()
+            ingestion_id: int = row["ingestion_id"]
 
             try:
-                transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
-                metadata.update(validation)
-            except WhisperServiceUnavailable:
-                raise
-            except Exception as exc:
+                engine: QAEngine = QAEngine()
+                metadata: dict[str, Any] = json.loads(
+                    row["metadata_json"] or "{}"
+                )
+
+                if not isinstance(metadata, dict):
+                    raise ValueError("Recording metadata must be a JSON object")
+
                 metadata.update({
-                    "audio_validation_status": "error",
-                    "transcription_status": "error",
-                    "transcript_word_count": 0,
-                    "processing_error": f"{type(exc).__name__}: transcription processing failed",
+                    "uuid": row["source_call_id"] or row["filename"],
+                    "filename": row["filename"],
+                    "total_segments": row["total_segments"],
+                    "recording_title": row["filename"],
+                    "agent_username": row["agent_username"],
+                    "loan_hint": row["loan_type_hint"],
+                    "lead_phone": row["lead_phone"],
+                    "call_date": (
+                        row["call_started_at"] or ""
+                    )[:10] or None,
                 })
+
+                local_path: Path = Path(row["local_path"] or "")
+
+                if not local_path.is_file():
+                    raise FileNotFoundError(
+                        f"Downloaded recording is missing: {local_path}"
+                    )
+
+                print(
+                    f"Starting recording "
+                    f"recording_id={row['record_id'] or ingestion_id} "
+                    f"file={row['filename']}",
+                    flush=True,
+                )
+
+                try:
+                    transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
+                    metadata.update(validation)
+                except WhisperServiceUnavailable:
+                    raise
+                except Exception as exc:
+                    traceback.print_exc()
+
+                    worker_conn.rollback()
+                    metadata.update({
+                        "audio_validation_status": "error",
+                        "transcription_status": "error",
+                        "transcript_word_count": 0,
+                        "processing_error": f"{type(exc).__name__}: {exc}"[:1000],
+                    })
+                    worker_conn.execute(
+                        "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
+                        (json.dumps(metadata), ingestion_id),
+                    )
+                    worker_conn.commit()
+                    group_id, _ = assign_recording_to_group(worker_conn, row, metadata)
+                    metadata["call_group_id"] = group_id
+                    analysis = grading_failure_result("", metadata, exc)
+                    analysis.update({
+                        "is_gradable": True,
+                        "processing_error": metadata["processing_error"],
+                        "review_reason": "Transcription failed for audio that could not be graded.",
+                    })
+                    save_evaluation(worker_conn, group_id, metadata, "", analysis)
+                    update_ingestion_status(
+                        worker_conn, ingestion_id, "failed", error=metadata["processing_error"],
+                    )
+                    finish_group(worker_conn, group_id, error=metadata["processing_error"])
+                    return recording_failure_result(
+                        ingestion_id, metadata["processing_error"], group_id=group_id,
+                    )
+
                 worker_conn.execute(
                     "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
                     (json.dumps(metadata), ingestion_id),
                 )
                 worker_conn.commit()
-                group_id, _ = assign_recording_to_group(worker_conn, row, metadata)
-                metadata["call_group_id"] = group_id
-                analysis = grading_failure_result("", metadata, exc)
-                analysis.update({
-                    "is_gradable": True,
-                    "processing_error": metadata["processing_error"],
-                    "review_reason": "Transcription failed for audio that could not be graded.",
-                })
-                save_evaluation(worker_conn, group_id, metadata, "", analysis)
+
+                if not metadata.get("duration"):
+                    metadata["duration"] = getattr(
+                        engine,
+                        "last_audio_duration_seconds",
+                        None,
+                    )
+
+                store_segment_transcript(
+                    worker_conn,
+                    ingestion_id,
+                    transcript,
+                    getattr(
+                        engine,
+                        "last_transcription_result",
+                        None,
+                    ),
+                )
+
+                group_id, reason = assign_recording_to_group(
+                    worker_conn,
+                    row,
+                    metadata,
+                )
+
                 update_ingestion_status(
-                    worker_conn, ingestion_id, "failed", error=metadata["processing_error"],
-                )
-                finish_group(worker_conn, group_id)
-                return recording_failure_result(
-                    ingestion_id, metadata["processing_error"], group_id=group_id,
+                    worker_conn,
+                    ingestion_id,
+                    "grading",
                 )
 
-            worker_conn.execute(
-                "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
-                (json.dumps(metadata), ingestion_id),
-            )
-            worker_conn.commit()
-
-            if not metadata.get("duration"):
-                metadata["duration"] = getattr(
-                    engine,
-                    "last_audio_duration_seconds",
-                    None,
+                print(
+                    f"Grouped recording_id="
+                    f"{row['record_id'] or ingestion_id} "
+                    f"into call_group_id={group_id}: {reason}",
+                    flush=True,
                 )
 
-            store_segment_transcript(
-                worker_conn,
-                ingestion_id,
-                transcript,
-                getattr(
-                    engine,
-                    "last_transcription_result",
-                    None,
-                ),
-            )
+                return {
+                    "success": True,
+                    "group_id": group_id,
+                    "ingestion_id": ingestion_id,
+                }
 
-            group_id, reason = assign_recording_to_group(
-                worker_conn,
-                row,
-                metadata,
-            )
+            except WhisperServiceUnavailable as exc:
+                print(
+                    f"Whisper unavailable; recording requeued ingestion_id={ingestion_id}",
+                    flush=True,
+                )
+                requeue_ingestion(
+                    worker_conn,
+                    ingestion_id,
+                    "Whisper worker unavailable; retry scheduled",
+                    WHISPER_RETRY_SECONDS,
+                )
+                return recording_failure_result(ingestion_id, str(exc), requeued=True)
 
-            update_ingestion_status(
-                worker_conn,
-                ingestion_id,
-                "grading",
-            )
+            except Exception as exc:
+                traceback.print_exc()
+                worker_conn.rollback()
+                print(
+                    f"Recording failed "
+                    f"ingestion_id={ingestion_id}: "
+                    f"{type(exc).__name__}: {exc}",
+                    flush=True,
+                )
 
-            print(
-                f"Grouped recording_id="
-                f"{row['record_id'] or ingestion_id} "
-                f"into call_group_id={group_id}: {reason}",
-                flush=True,
-            )
+                update_ingestion_status(
+                    worker_conn,
+                    ingestion_id,
+                    "failed",
+                    error=str(exc)[:1000],
+                )
 
-            return {
-                "success": True,
-                "group_id": group_id,
-                "ingestion_id": ingestion_id,
-            }
+                return recording_failure_result(ingestion_id, str(exc))
 
-        except WhisperServiceUnavailable as exc:
-            print(
-                f"Whisper unavailable; recording requeued ingestion_id={ingestion_id}",
-                flush=True,
-            )
-            requeue_ingestion(
-                worker_conn,
-                ingestion_id,
-                "Whisper worker unavailable; retry scheduled",
-                WHISPER_RETRY_SECONDS,
-            )
-            return recording_failure_result(ingestion_id, str(exc), requeued=True)
+            finally:
+                worker_conn.close()
 
-        except Exception as exc:
-            print(
-                f"Recording failed "
-                f"ingestion_id={ingestion_id}: "
-                f"{type(exc).__name__}: {exc}",
-                flush=True,
-            )
-
-            update_ingestion_status(
-                worker_conn,
-                ingestion_id,
-                "failed",
-                error=str(exc)[:1000],
-            )
-
-            return recording_failure_result(ingestion_id, str(exc))
-
-        finally:
-            worker_conn.close()
-
-    # this is where the multi-threading happens
-    try:
         # ---------------------------------------------------------
         # CONCURRENT TRANSCRIPTION / INGESTION
         # ---------------------------------------------------------
         #
-        # Three recordings can now be processed simultaneously.
+        # Preserve the uploaded worker limit of three recordings.
         #
-        from concurrent.futures import (
-            ThreadPoolExecutor,
-            as_completed,
-        )
-
-        max_workers = min(3, len(rows))
+        max_workers: int = min(3, len(rows))
 
         if max_workers > 0:
             with ThreadPoolExecutor(
@@ -390,7 +394,7 @@ def process_downloaded_batch(
                 thread_name_prefix="qa-worker",
             ) as executor:
 
-                futures = [
+                futures: list = [
                     executor.submit(
                         process_one_record,
                         row,
@@ -399,7 +403,7 @@ def process_downloaded_batch(
                 ]
 
                 for future in as_completed(futures):
-                    result = future.result()
+                    result: dict[str, Any] = future.result()
 
                     if result["success"]:
                         stats["completed"] += 1
@@ -422,8 +426,8 @@ def process_downloaded_batch(
         for group in claim_ready_groups(conn, limit):
             group_id: str = group["call_group_id"]
             transcript: str = ""
-            members: list = []
-            metadata: dict = {"call_group_id": group_id}
+            members: list[Any] = []
+            metadata: dict[str, Any] = {"call_group_id": group_id}
 
             try:
                 transcript, members, metadata = (
@@ -446,8 +450,10 @@ def process_downloaded_batch(
                 if analysis.get("script_resolution_status") == "pending_script_resolution":
                     for member in members:
                         try:
-                            member_metadata = json.loads(member["metadata_json"] or "{}")
+                            member_metadata: dict[str, Any] = json.loads(member["metadata_json"] or "{}")
                         except (TypeError, json.JSONDecodeError):
+                            member_metadata: dict[str, Any] = {}
+                        if not isinstance(member_metadata, dict):
                             member_metadata = {}
                         member_metadata.update({
                             "script_resolution_status": "pending_script_resolution",
@@ -478,7 +484,7 @@ def process_downloaded_batch(
                     metadata["client"] = client_name
                     metadata["client_resolution_method"] = client_method
                     if client_name == "Unmapped Client":
-                        analysis.setdefault("review_required", True)
+                        analysis["review_required"] = True
                         analysis["unmapped_client"] = True
 
                 save_evaluation(
@@ -513,7 +519,9 @@ def process_downloaded_batch(
                 stats["groups_graded"] += 1
 
             except Exception as exc:
-                error_result = grading_failure_result(
+                traceback.print_exc()
+                conn.rollback()
+                error_result: dict[str, Any] = grading_failure_result(
                     transcript, metadata, exc,
                 )
                 save_evaluation(
@@ -525,10 +533,10 @@ def process_downloaded_batch(
                     "grading_status": "REVIEW_REQUIRED",
                     "error_type": type(exc).__name__,
                 }), flush=True)
-                finish_group(conn, group_id)
+                finish_group(conn, group_id, error=f"{type(exc).__name__}: {exc}"[:1000])
                 stats["groups_failed"] += 1
 
-        backup_stats = backup_pending_recordings(conn, limit=max(1, limit * 3))
+        backup_stats: dict[str, int] = backup_pending_recordings(conn, limit=max(1, limit * 3))
         stats["backups_selected"] = backup_stats["selected"]
         stats["backed_up"] = backup_stats["backed_up"]
         stats["backups_failed"] = backup_stats["failed"]
