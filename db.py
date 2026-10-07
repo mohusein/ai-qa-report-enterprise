@@ -296,7 +296,8 @@ CREATE TABLE IF NOT EXISTS CallGroups (
     normalized_caller_phone TEXT, normalized_agent_id TEXT,
     conversation_date TEXT, first_segment_started_at TEXT,
     last_segment_ended_at TEXT, latest_segment_received_at TEXT NOT NULL,
-    expected_segment_count INTEGER, group_status TEXT NOT NULL DEFAULT 'accumulating',
+    expected_segment_count INTEGER, grading_attempts INTEGER NOT NULL DEFAULT 0,
+    group_status TEXT NOT NULL DEFAULT 'accumulating',
     ready_after TEXT NOT NULL, combined_transcript TEXT,
     last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
@@ -424,6 +425,24 @@ def init_db():
                    BEFORE INSERT OR UPDATE OF metadata_json, lead_id ON IngestedRecordings
                    FOR EACH ROW EXECUTE FUNCTION qa_fill_ingestion_lead_id()"""
             )
+        # Existing databases also need the group grading attempt counter.
+        if conn.backend == "postgres":
+            conn.execute(
+                "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
+                "grading_attempts INTEGER NOT NULL DEFAULT 0"
+            )
+        else:
+            group_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(CallGroups)")
+            }
+            if "grading_attempts" not in group_columns:
+                conn.execute(
+                    "ALTER TABLE CallGroups ADD COLUMN "
+                    "grading_attempts INTEGER NOT NULL DEFAULT 0"
+                )
+        conn.execute(
+            "UPDATE CallGroups SET grading_attempts=0 WHERE grading_attempts IS NULL"
+        )
         # Older releases made source_call_id unique. A shared conversation ID
         # must be allowed on every recording leg.
         conn.execute("DROP INDEX IF EXISTS idx_ingestion_source_call")
@@ -873,63 +892,67 @@ def observe_remote_recording(
 def enqueue_local_recording(
     conn, *, queue_id, filename, local_path, size, metadata, checksum=None
 ):
-    """Add an already-persisted upload to the same durable worker queue as SFTP."""
+    """Persist upload metadata and enqueue each upload identity at most once."""
     now = utc_now()
-
     metadata = dict(metadata or {})
-
     parent_call_id = metadata.get("parent_call_id")
     source_call_id = metadata.get("source_call_id") or queue_id
 
-    segment_number = metadata.get("segment_number")
-    if segment_number not in (None, ""):
-        segment_number = int(segment_number)
+    def optional_integer(key, minimum):
+        value = metadata.get(key)
+        if value in (None, ""):
+            return None
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{key} must be an integer") from exc
+        if parsed < minimum:
+            raise ValueError(f"{key} must be at least {minimum}")
+        return parsed
 
-    total_segments = metadata.get("total_segments")
-    if total_segments not in (None, ""):
-        total_segments = int(total_segments)
-
-    metadata["parent_call_id"] = parent_call_id
-    metadata["source_call_id"] = source_call_id
-    metadata["segment_number"] = segment_number
-    metadata["total_segments"] = total_segments
+    segment_number = optional_integer("segment_number", 0)
+    total_segments = optional_integer("total_segments", 1)
+    metadata.update({
+        "parent_call_id": parent_call_id,
+        "source_call_id": source_call_id,
+        "segment_number": segment_number,
+        "total_segments": total_segments,
+    })
+    # Treat an explicit parent as a conversation identifier, not a group FK.
+    # Group assignment still computes and persists the actual group ID.
+    if parent_call_id and not any(
+        metadata.get(key)
+        for key in ("linkedid", "interaction_id", "session_id", "conversation_id")
+    ):
+        metadata["conversation_id"] = str(parent_call_id)
 
     conn.execute(
         """INSERT INTO IngestedRecordings
            (source, remote_path, filename, source_call_id, record_id,
             agent_username, source_linkedid, source_interaction_id,
             source_session_id, source_uniqueid, source_conversation_id,
-            call_group_id, loan_type_hint, call_started_at, lead_phone,
+            parent_call_id, segment_number, total_segments, recording_scope,
+            loan_type_hint, call_started_at, lead_phone,
             remote_size, remote_modified_at, stable_observations, checksum_sha256,
             local_path, status, metadata_json, discovered_at, updated_at)
-           VALUES
-           ('dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, 2, ?, ?, 'queued', ?, ?, ?)""",
+           VALUES (
+               'dashboard_upload', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?, 'queued', ?, ?, ?
+           )
+           ON CONFLICT(source, remote_path) DO NOTHING""",
         (
-            f"upload://{queue_id}",
-            filename,
-            source_call_id,
-            metadata.get("record_id"),
-            metadata.get("agent_username"),
-            metadata.get("linkedid"),
-            metadata.get("interaction_id"),
-            metadata.get("session_id"),
-            metadata.get("uniqueid"),
-            metadata.get("conversation_id"),
-            parent_call_id,
-            metadata.get("loan_hint"),
-            metadata.get("call_started_at"),
-            metadata.get("lead_phone"),
-            size,
-            int(datetime.now(timezone.utc).timestamp()),
-            checksum,
-            str(local_path),
-            json.dumps(metadata),
-            now,
-            now,
+            f"upload://{queue_id}", filename, source_call_id,
+            metadata.get("record_id"), metadata.get("agent_username"),
+            metadata.get("linkedid"), metadata.get("interaction_id"),
+            metadata.get("session_id"), metadata.get("uniqueid"),
+            metadata.get("conversation_id"), parent_call_id,
+            segment_number, total_segments, metadata.get("recording_scope"),
+            metadata.get("loan_hint"), metadata.get("call_started_at"),
+            metadata.get("lead_phone"), size,
+            int(datetime.now(timezone.utc).timestamp()), checksum,
+            str(local_path), json.dumps(metadata), now, now,
         ),
     )
-
     conn.commit()
 
 
@@ -974,39 +997,43 @@ def recover_stale_processing(conn, stale_minutes: int):
 
 
 def claim_ingestion_batch(conn, limit: int, max_attempts: int):
-    """Atomically claim work; PostgreSQL uses SKIP LOCKED for multiple workers."""
-    if conn.backend == "postgres":
-        conn.execute("BEGIN")
+    """Atomically claim downloaded work on SQLite or PostgreSQL."""
+    if limit <= 0 or max_attempts <= 0:
+        return []
+    try:
+        if conn.backend == "postgres":
+            conn.execute("BEGIN")
+            lock = " FOR UPDATE SKIP LOCKED"
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+            lock = ""
+        now = utc_now()
         rows = conn.execute(
             """SELECT * FROM IngestedRecordings
                WHERE status IN ('queued','failed','downloaded','process_failed')
-                 AND processing_attempts < ?
+                 AND COALESCE(processing_attempts, 0) < ?
                  AND COALESCE(transcription_status, '')
-                 NOT IN ('completed', 'permanent_failed')
+                     NOT IN ('completed', 'permanent_failed')
+                 AND local_path IS NOT NULL AND TRIM(local_path) <> ''
                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-               ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC FOR UPDATE SKIP LOCKED LIMIT ?""",
-            (max_attempts, utc_now(), limit),
+               ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC
+               LIMIT ?""" + lock,
+            (max_attempts, now, limit),
         ).fetchall()
-    else:
-        conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute(
-            """SELECT * FROM IngestedRecordings
-               WHERE status IN ('queued','failed','downloaded','process_failed')
-                 AND processing_attempts < ?
-                 AND COALESCE(transcription_status, '') <> 'completed'
-                 AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-               ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC LIMIT ?""",
-            (max_attempts, utc_now(), limit),
-        ).fetchall()
-    for row in rows:
-        conn.execute(
-            """UPDATE IngestedRecordings SET status='transcribing',
-               processing_attempts=processing_attempts+1, attempts=attempts+1,
-               last_error=NULL, next_attempt_at=NULL, updated_at=? WHERE ingestion_id=?""",
-            (utc_now(), row["ingestion_id"]),
-        )
-    conn.commit()
-    return rows
+        for row in rows:
+            conn.execute(
+                """UPDATE IngestedRecordings SET status='transcribing',
+                   processing_attempts=COALESCE(processing_attempts, 0)+1,
+                   attempts=COALESCE(attempts, 0)+1,
+                   last_error=NULL, next_attempt_at=NULL, updated_at=?
+                   WHERE ingestion_id=?""",
+                (now, row["ingestion_id"]),
+            )
+        conn.commit()
+        return rows
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -> None:
@@ -1022,6 +1049,52 @@ def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -
 
 
 def save_evaluation(
+    conn: DatabaseConnection,
+    call_uuid: str,
+    metadata: dict,
+    transcript: str,
+    analysis: dict,
+) -> None:
+    """Save one evaluation per call/group while retaining existing review rules."""
+    call_uuid = str(call_uuid or "").strip()
+    if not call_uuid:
+        raise ValueError("A nonempty call UUID is required to save an evaluation")
+    metadata = dict(metadata or {})
+    group_id = str(metadata.get("call_group_id") or "").strip() or None
+    metadata["call_group_id"] = group_id
+    try:
+        if conn.backend == "postgres":
+            # Serialize saves sharing the same group identity, even when a
+            # caller supplies a different UUID for a previously saved group.
+            identity = group_id or call_uuid
+            digest = hashlib.sha256(("qa-evaluation:" + identity).encode()).digest()
+            lock_id = int.from_bytes(digest[:8], "big", signed=True)
+            conn.execute("SELECT pg_advisory_xact_lock(?)", (lock_id,))
+        elif not conn.raw.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+
+        if group_id:
+            existing = conn.execute(
+                "SELECT call_uuid FROM CallEvaluations WHERE call_group_id=?",
+                (group_id,),
+            ).fetchone()
+            if existing and existing["call_uuid"]:
+                call_uuid = existing["call_uuid"]
+        existing = conn.execute(
+            "SELECT call_group_id FROM CallEvaluations WHERE call_uuid=?",
+            (call_uuid,),
+        ).fetchone()
+        if (existing and existing["call_group_id"] and group_id
+                and existing["call_group_id"] != group_id):
+            raise ValueError("This call UUID already belongs to a different call group")
+
+        _save_evaluation(conn, call_uuid, metadata, transcript, analysis)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _save_evaluation(
     conn: DatabaseConnection,
     call_uuid: str,
     metadata: dict,
@@ -1096,7 +1169,7 @@ def save_evaluation(
             audio_duration_seconds, audio_validation_status, transcript_word_count)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(call_uuid) DO UPDATE SET
-            call_group_id=excluded.call_group_id,
+            call_group_id=COALESCE(excluded.call_group_id, CallEvaluations.call_group_id),
             agent_name=excluded.agent_name, agent_id=excluded.agent_id,
             lead_phone=excluded.lead_phone, call_date=excluded.call_date,
             duration_seconds=excluded.duration_seconds,
@@ -1294,3 +1367,4 @@ def fetch_rows(sql: str, params=()):
         return [dict(row) if isinstance(row, sqlite3.Row) else row.as_dict() for row in rows]
     finally:
         conn.close()
+

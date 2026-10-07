@@ -66,7 +66,23 @@ def build_transcription_prompt(metadata: dict | None=None) -> str:
     metadata = metadata or {}
     values = [config.TRANSCRIPTION_PROMPT]
     if config.WHISPER_NAME_HINTS_ENABLED:
-        values.extend((metadata.get(key) for key in ('metadata_agent_name', 'agent_name', 'agent_username', 'lead_first_name', 'lead_last_name', 'customer_name', 'primary_client_name', 'client', 'campaign_id')))
+        values.extend(
+            (
+                metadata.get(
+                    key
+                ) for key in (
+                    'metadata_agent_name',
+                     'agent_name',
+                     'agent_username',
+                     'lead_first_name',
+                     'lead_last_name',
+                     'customer_name',
+                     'primary_client_name',
+                     'client',
+                     'campaign_id'
+                )
+            )
+        )
         client_names = metadata.get('client_names') or []
         values.extend([client_names] if isinstance(client_names, str) else client_names)
     clean, seen = ([], set())
@@ -130,29 +146,90 @@ class XAITranscriptionProvider:
             raise TranscriptionPermanentError('xAI STT input must be an MP3 or WAV file')
         if path.stat().st_size > 500 * 1024 * 1024:
             raise TranscriptionPermanentError('xAI STT input exceeds the 500 MB limit')
-        mime = {'.mp3': 'audio/mpeg', '.wav': 'audio/wav'}.get(path.suffix.lower(), mimetypes.guess_type(path.name)[0] or 'application/octet-stream')
-        data = {'format': str(config.XAI_STT_FORMAT).lower(), 'language': config.XAI_STT_LANGUAGE or 'en', 'multichannel': str(config.XAI_STT_MULTICHANNEL).lower()}
-        timeout = httpx.Timeout(config.XAI_STT_TIMEOUT_SECONDS, connect=min(15.0, config.XAI_STT_TIMEOUT_SECONDS))
+        mime = {
+            '.mp3': 'audio/mpeg',
+             '.wav': 'audio/wav'
+        }.get(
+            path.suffix.lower(
+            ),
+             mimetypes.guess_type(
+                path.name
+            )[
+                0
+            ] or 'application/octet-stream'
+        )
+        data = {
+            'format': str(
+                config.XAI_STT_FORMAT
+            ).lower(
+            ),
+             'language': config.XAI_STT_LANGUAGE or 'en',
+             'multichannel': str(
+                config.XAI_STT_MULTICHANNEL
+            ).lower(
+            )
+        }
+        timeout = httpx.Timeout(
+            config.XAI_STT_TIMEOUT_SECONDS,
+             connect=min(
+                15.0,
+                 config.XAI_STT_TIMEOUT_SECONDS
+            )
+        )
         response = None
         attempt = 0
         transcription_pending = True
         while transcription_pending and attempt <= config.XAI_STT_MAX_RETRIES:
             try:
                 with path.open('rb') as audio:
-                    response = httpx.post(f'{config.XAI_STT_BASE_URL}/stt', headers={'Authorization': f'Bearer {config.XAI_API_KEY}'}, data=data, files={'file': (path.name, audio, mime)}, timeout=timeout)
+                    response = httpx.post(
+                        f'{
+                            config.XAI_STT_BASE_URL
+                        }/stt',
+                         headers={
+                            'Authorization': f'Bearer {
+                                config.XAI_API_KEY
+                            }'
+                        },
+                         data=data,
+                         files={
+                            'file': (
+                                path.name,
+                                 audio,
+                                 mime
+                            )
+                        },
+                         timeout=timeout
+                    )
                 if response.status_code < 400:
                     transcription_pending = False
                 else:
                     retryable = response.status_code == 429 or 500 <= response.status_code < 600
                     if not retryable:
-                        raise TranscriptionPermanentError(f'xAI STT rejected the request with status {response.status_code}')
+                        raise TranscriptionPermanentError(
+                            f'xAI STT rejected the request with status {
+                                response.status_code
+                            }'
+                        )
                     if attempt >= config.XAI_STT_MAX_RETRIES:
-                        raise TranscriptionRetryableError(f'xAI STT remained unavailable with status {response.status_code}')
+                        raise TranscriptionRetryableError(
+                            f'xAI STT remained unavailable with status {
+                                response.status_code
+                            }'
+                        )
                     delay = _retry_after_seconds(response.headers.get('Retry-After'))
-                    time.sleep(min(60.0, delay if delay is not None else 2 ** attempt + random.random()))
+                    time.sleep(
+                        min(
+                            60.0,
+                             delay if delay is not None else 2 ** attempt + random.random(
+                            )
+                        )
+                    )
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 if attempt >= config.XAI_STT_MAX_RETRIES:
-                    raise TranscriptionRetryableError('xAI STT timed out or was unreachable') from exc
+                    raise TranscriptionRetryableError(
+                        'xAI STT timed out or was unreachable'
+                    ) from exc
                 time.sleep(min(60.0, 2 ** attempt + random.random()))
             if transcription_pending:
                 attempt += 1
@@ -170,14 +247,56 @@ class XAITranscriptionProvider:
                 start = float(word['start'])
                 end = float(word['end'])
                 if word_text and start >= 0 and (end >= start):
-                    segments.append(TranscriptSegment(speaker=str(word.get('speaker') or 'UNKNOWN'), text=word_text, start=start, end=end, confidence=word.get('confidence')))
+                    segments.append(
+                        TranscriptSegment(
+                            speaker=str(
+                                word.get(
+                                    'speaker'
+                                ) or 'UNKNOWN'
+                            ),
+                             text=word_text,
+                             start=start,
+                             end=end,
+                             confidence=word.get(
+                                'confidence'
+                            )
+                        )
+                    )
             if words and (not segments):
                 raise ValueError('invalid word timestamps')
         except (KeyError, TypeError, ValueError) as exc:
             raise TranscriptionPermanentError('xAI STT returned a malformed response') from exc
-        request_id = next((response.headers.get(name) for name in ('x-request-id', 'request-id', 'xai-request-id') if response.headers.get(name)), None)
+        request_id = next(
+            (
+                response.headers.get(
+                    name
+                ) for name in (
+                    'x-request-id',
+                     'request-id',
+                     'xai-request-id'
+                ) if response.headers.get(
+                    name
+                )
+            ),
+             None
+        )
         zdr = response.headers.get('x-zero-data-retention')
-        return TranscriptionResult(text=text, provider=self.name, model=self.model, segments=segments, language=language, duration_seconds=max(0, round(duration)), request_id=request_id, zero_data_retention=zdr.lower() == 'true' if zdr else None)
+        return TranscriptionResult(
+            text=text,
+             provider=self.name,
+             model=self.model,
+             segments=segments,
+             language=language,
+             duration_seconds=max(
+                0,
+                 round(
+                    duration
+                )
+            ),
+             request_id=request_id,
+             zero_data_retention=zdr.lower(
+            ) == 'true' if zdr else None
+        )
 
 class OpenAITranscriptionProvider:
     name = 'openai'
@@ -190,14 +309,23 @@ class OpenAITranscriptionProvider:
             raise RuntimeError('OPENAI_API_KEY is required for OpenAI transcription.')
         path = Path(audio_path)
         if path.stat().st_size > 25 * 1024 * 1024:
-            raise ValueError('OpenAI transcription accepts files up to 25 MB; split this recording first.')
+            raise ValueError(
+                'OpenAI transcription accepts files up to 25 MB; split this recording first.'
+            )
         from openai import OpenAI
         client = OpenAI(api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL)
         request: dict[str, Any] = {'model': self.model}
         if config.TRANSCRIPTION_LANGUAGE:
             request['language'] = config.TRANSCRIPTION_LANGUAGE
         if self.model == 'whisper-1':
-            request.update({'response_format': 'verbose_json', 'timestamp_granularities': ['segment']})
+            request.update(
+                {
+                    'response_format': 'verbose_json',
+                     'timestamp_granularities': [
+                        'segment'
+                    ]
+                }
+            )
             if prompt:
                 request['prompt'] = prompt[:1000]
         elif self.model == 'gpt-4o-transcribe-diarize':
@@ -212,7 +340,27 @@ class OpenAITranscriptionProvider:
         segments: list[TranscriptSegment] = []
         for raw in _value(response, 'segments', []) or []:
             speaker = str(_value(raw, 'speaker', 'UNKNOWN') or 'UNKNOWN')
-            segments.append(TranscriptSegment(speaker=speaker, text=str(_value(raw, 'text', '') or '').strip(), start=_value(raw, 'start'), end=_value(raw, 'end')))
+            segments.append(
+                TranscriptSegment(
+                    speaker=speaker,
+                     text=str(
+                        _value(
+                            raw,
+                             'text',
+                             ''
+                        ) or ''
+                    ).strip(
+                    ),
+                     start=_value(
+                        raw,
+                         'start'
+                    ),
+                     end=_value(
+                        raw,
+                         'end'
+                    )
+                )
+            )
         duration = _value(response, 'duration')
         if duration is None and segments:
             duration = max((segment.end or 0 for segment in segments))
@@ -221,37 +369,131 @@ class OpenAITranscriptionProvider:
         except (TypeError, ValueError):
             duration_seconds = None
         language = _value(response, 'language')
-        return TranscriptionResult(text=_turn_text(segments, flat_text), provider=self.name, model=self.model, segments=segments, language=str(language) if language else None, duration_seconds=duration_seconds)
+        return TranscriptionResult(
+            text=_turn_text(
+                segments,
+                 flat_text
+            ),
+             provider=self.name,
+             model=self.model,
+             segments=segments,
+             language=str(
+                language
+            ) if language else None,
+             duration_seconds=duration_seconds
+        )
 _local_whisper_model = None
 _local_whisper_model_key = None
 _local_whisper_lock = Lock()
 
 class LocalWhisperTranscriptionProvider:
     """Run Faster-Whisper fully on the application host."""
-    name = 'local_whisper'
 
-    def __init__(self, model: str | None=None):
+    name = "local_whisper"
+
+    def __init__(self, model: str | None = None):
         self.model = model or config.LOCAL_WHISPER_MODEL
 
     def _load_model(self):
         global _local_whisper_model, _local_whisper_model_key
-        key = (self.model, config.LOCAL_WHISPER_DEVICE, config.LOCAL_WHISPER_COMPUTE_TYPE, config.LOCAL_WHISPER_CPU_THREADS, config.LOCAL_WHISPER_MODEL_DIR)
-        with _local_whisper_lock:
-            if _local_whisper_model is None or _local_whisper_model_key != key:
-                from faster_whisper import WhisperModel
-                _local_whisper_model = WhisperModel(self.model, device=config.LOCAL_WHISPER_DEVICE, compute_type=config.LOCAL_WHISPER_COMPUTE_TYPE, cpu_threads=config.LOCAL_WHISPER_CPU_THREADS, download_root=config.LOCAL_WHISPER_MODEL_DIR)
-                _local_whisper_model_key = key
-        return _local_whisper_model
 
-    def transcribe(self, audio_path: str, prompt: str | None=None) -> TranscriptionResult:
+        key = (
+            self.model,
+            config.LOCAL_WHISPER_DEVICE,
+            config.LOCAL_WHISPER_COMPUTE_TYPE,
+            config.LOCAL_WHISPER_CPU_THREADS,
+            config.LOCAL_WHISPER_MODEL_DIR,
+        )
+
+        with _local_whisper_lock:
+            if (
+                _local_whisper_model is None
+                or _local_whisper_model_key != key
+            ):
+                from faster_whisper import WhisperModel
+
+                _local_whisper_model = WhisperModel(
+                    self.model,
+                    device=config.LOCAL_WHISPER_DEVICE,
+                    compute_type=config.LOCAL_WHISPER_COMPUTE_TYPE,
+                    cpu_threads=config.LOCAL_WHISPER_CPU_THREADS,
+                    download_root=config.LOCAL_WHISPER_MODEL_DIR,
+                )
+                _local_whisper_model_key = key
+
+            return _local_whisper_model
+
+    def transcribe(
+        self,
+        audio_path: str,
+        prompt: str | None = None,
+    ) -> TranscriptionResult:
         model = self._load_model()
-        raw_segments, info = model.transcribe(audio_path, language=config.TRANSCRIPTION_LANGUAGE or None, beam_size=config.WHISPER_BEAM_SIZE, vad_filter=True, vad_parameters={'min_silence_duration_ms': config.WHISPER_VAD_MIN_SILENCE_MS}, condition_on_previous_text=False, initial_prompt=prompt or None)
-        segments = [TranscriptSegment(speaker='UNKNOWN', text=str(segment.text or '').strip(), start=float(segment.start), end=float(segment.end)) for segment in raw_segments if str(segment.text or '').strip()]
-        flat_text = ' '.join((segment.text for segment in segments))
-        duration = getattr(info, 'duration', None)
+
+        raw_segments, info = model.transcribe(
+            audio_path,
+            language=config.TRANSCRIPTION_LANGUAGE or None,
+            beam_size=config.WHISPER_BEAM_SIZE,
+            vad_filter=True,
+            vad_parameters={
+                "min_silence_duration_ms":
+                    config.WHISPER_VAD_MIN_SILENCE_MS,
+            },
+            condition_on_previous_text=False,
+            initial_prompt=prompt or None,
+        )
+
+        segments = []
+
+        for segment in raw_segments:
+            text = str(segment.text or "").strip()
+
+            if not text:
+                continue
+
+            segments.append(
+                TranscriptSegment(
+                    speaker="UNKNOWN",
+                    text=text,
+                    start=float(segment.start),
+                    end=float(segment.end),
+                    avg_logprob=getattr(
+                        segment, "avg_logprob", None
+                    ),
+                    no_speech_probability=getattr(
+                        segment, "no_speech_prob", None
+                    ),
+                )
+            )
+
+        flat_text = " ".join(segment.text for segment in segments)
+
+        duration = getattr(info, "duration", None)
+
         if duration is None and segments:
-            duration = max((segment.end or 0 for segment in segments))
-        return TranscriptionResult(text=_turn_text(segments, flat_text), provider=self.name, model=self.model, segments=segments, language=str(getattr(info, 'language', None) or config.TRANSCRIPTION_LANGUAGE or '') or None, duration_seconds=max(0, round(float(duration))) if duration is not None else None)
+            duration = max(segment.end or 0 for segment in segments)
+
+        duration_seconds = None
+        if duration is not None:
+            duration_seconds = max(0, round(float(duration)))
+
+        language = (
+            getattr(info, "language", None)
+            or config.TRANSCRIPTION_LANGUAGE
+            or None
+        )
+
+        return TranscriptionResult(
+            text=_turn_text(segments, flat_text),
+            provider=self.name,
+            model=self.model,
+            segments=segments,
+            language=str(language) if language else None,
+            duration_seconds=duration_seconds,
+        )
+
+
+
 
 class WhisperServiceUnavailable(RuntimeError):
     """The replaceable remote Whisper worker cannot currently accept work."""
@@ -270,7 +512,18 @@ class RemoteWhisperTranscriptionProvider:
             raise WhisperServiceUnavailable('Whisper service is not configured')
         import httpx
         try:
-            response = httpx.get(f'{config.WHISPER_API_URL}/health', headers={'X-API-Key': config.WHISPER_API_KEY}, timeout=min(config.WHISPER_TIMEOUT, 10))
+            response = httpx.get(
+                f'{
+                    config.WHISPER_API_URL
+                }/health',
+                 headers={
+                    'X-API-Key': config.WHISPER_API_KEY
+                },
+                 timeout=min(
+                    config.WHISPER_TIMEOUT,
+                     10
+                )
+            )
             response.raise_for_status()
             return response.json()
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
@@ -286,7 +539,36 @@ class RemoteWhisperTranscriptionProvider:
         recording_id = path.stem
         try:
             with path.open('rb') as audio:
-                response = httpx.post(f'{config.WHISPER_API_URL}/v1/transcriptions', headers={'X-API-Key': config.WHISPER_API_KEY, 'X-Recording-ID': recording_id}, files={'audio': (path.name, audio, 'application/octet-stream')}, data={'prompt': (prompt or '')[:config.WHISPER_MAX_HINT_CHARS]}, timeout=httpx.Timeout(config.WHISPER_TIMEOUT, connect=min(10, config.WHISPER_TIMEOUT)))
+                response = httpx.post(
+                    f'{
+                        config.WHISPER_API_URL
+                    }/v1/transcriptions',
+                     headers={
+                        'X-API-Key': config.WHISPER_API_KEY,
+                         'X-Recording-ID': recording_id
+                    },
+                     files={
+                        'audio': (
+                            path.name,
+                             audio,
+                             'application/octet-stream'
+                        )
+                    },
+                     data={
+                        'prompt': (
+                            prompt or ''
+                        )[
+                            :config.WHISPER_MAX_HINT_CHARS
+                        ]
+                    },
+                     timeout=httpx.Timeout(
+                        config.WHISPER_TIMEOUT,
+                         connect=min(
+                            10,
+                             config.WHISPER_TIMEOUT
+                        )
+                    )
+                )
             if response.status_code >= 500:
                 raise WhisperServiceUnavailable('Whisper service failed temporarily')
             response.raise_for_status()
@@ -295,16 +577,83 @@ class RemoteWhisperTranscriptionProvider:
         except WhisperServiceUnavailable:
             raise
         except httpx.HTTPStatusError as exc:
-            raise WhisperServiceError(f'Whisper service rejected the request with status {exc.response.status_code}') from exc
+            raise WhisperServiceError(
+                f'Whisper service rejected the request with status {
+                    exc.response.status_code
+                }'
+            ) from exc
         try:
             payload = response.json()
             if payload.get('processing_status') != 'completed':
                 raise ValueError('Remote job did not complete')
             if payload.get('recording_id') != recording_id:
                 raise ValueError('Remote recording ID mismatch')
-            segments = [TranscriptSegment(speaker='UNKNOWN', text=str(item.get('text') or '').strip(), start=item.get('start'), end=item.get('end'), confidence=item.get('confidence'), avg_logprob=item.get('avg_logprob'), no_speech_probability=item.get('no_speech_probability')) for item in payload.get('timestamps') or [] if str(item.get('text') or '').strip()]
+            segments = [
+                TranscriptSegment(
+                    speaker='UNKNOWN',
+                     text=str(
+                        item.get(
+                            'text'
+                        ) or ''
+                    ).strip(
+                    ),
+                     start=item.get(
+                        'start'
+                    ),
+                     end=item.get(
+                        'end'
+                    ),
+                     confidence=item.get(
+                        'confidence'
+                    ),
+                     avg_logprob=item.get(
+                        'avg_logprob'
+                    ),
+                     no_speech_probability=item.get(
+                        'no_speech_probability'
+                    )
+                ) for item in payload.get(
+                    'timestamps'
+                ) or [
+                ] if str(
+                    item.get(
+                        'text'
+                    ) or ''
+                ).strip(
+                )
+            ]
             transcript = str(payload.get('transcript') or '').strip()
-            return TranscriptionResult(text=_turn_text(segments, transcript), provider=self.name, model=str(payload.get('model') or self.model), segments=segments, language=payload.get('language'), duration_seconds=max(0, round(float(payload['duration_seconds']))) if payload.get('duration_seconds') is not None else None, confidence=payload.get('confidence'))
+            return TranscriptionResult(
+                text=_turn_text(
+                    segments,
+                     transcript
+                ),
+                 provider=self.name,
+                 model=str(
+                    payload.get(
+                        'model'
+                    ) or self.model
+                ),
+                 segments=segments,
+                 language=payload.get(
+                    'language'
+                ),
+                 duration_seconds=max(
+                    0,
+                     round(
+                        float(
+                            payload[
+                                'duration_seconds'
+                            ]
+                        )
+                    )
+                ) if payload.get(
+                    'duration_seconds'
+                ) is not None else None,
+                 confidence=payload.get(
+                    'confidence'
+                )
+            )
         except (TypeError, ValueError, KeyError) as exc:
             raise WhisperServiceError('Whisper service returned an invalid response') from exc
 
@@ -314,7 +663,9 @@ class DeepgramTranscriptionProvider:
     model = 'nova-2'
 
     def transcribe(self, audio_path: str, prompt: str | None=None) -> TranscriptionResult:
-        raise TranscriptionPermanentError('Restore the actual Deepgram adapter or configure another provider; the supplied adapter incorrectly called OpenAI with nova-2.')
+        raise TranscriptionPermanentError(
+            'Restore the actual Deepgram adapter or configure another provider; the supplied adapter incorrectly called OpenAI with nova-2.'
+        )
 
 def _provider(name: str) -> TranscriptionProvider:
     name = str(name or '').strip().lower()
@@ -328,7 +679,9 @@ def _provider(name: str) -> TranscriptionProvider:
         return LocalWhisperTranscriptionProvider()
     if name in {'whisper_api', 'remote_whisper'}:
         return RemoteWhisperTranscriptionProvider()
-    raise ValueError("TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', 'xai', or 'deepgram'.")
+    raise ValueError(
+        "TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', 'xai', or 'deepgram'."
+    )
 
 def transcribe_audio(audio_path: str, metadata: dict | None=None) -> TranscriptionResult:
     prompt = build_transcription_prompt(metadata)
@@ -336,9 +689,30 @@ def transcribe_audio(audio_path: str, metadata: dict | None=None) -> Transcripti
     try:
         return primary.transcribe(audio_path, prompt=prompt)
     except Exception as exc:
-        print(f"Primary transcription provider '{primary.name}' failed: {type(exc).__name__}: {exc}", flush=True)
-        fallback_name = 'local_whisper' if primary.name == 'xai' and getattr(config, 'LOCAL_WHISPER_FALLBACK_ENABLED', False) else config.TRANSCRIPTION_FALLBACK_PROVIDER
-        fallback_enabled = config.ENABLE_TRANSCRIPTION_FALLBACK or (primary.name == 'xai' and getattr(config, 'LOCAL_WHISPER_FALLBACK_ENABLED', False))
+        print(
+            f"Primary transcription provider '{
+                primary.name
+            }' failed: {
+                type(
+                    exc
+                ).__name__
+            }: {
+                exc
+            }",
+             flush=True
+        )
+        fallback_name = 'local_whisper' if primary.name == 'xai' and getattr(
+            config,
+             'LOCAL_WHISPER_FALLBACK_ENABLED',
+             False
+        ) else config.TRANSCRIPTION_FALLBACK_PROVIDER
+        fallback_enabled = config.ENABLE_TRANSCRIPTION_FALLBACK or (
+            primary.name == 'xai' and getattr(
+                config,
+                 'LOCAL_WHISPER_FALLBACK_ENABLED',
+                 False
+            )
+        )
         if not fallback_enabled:
             raise
         fallback = _provider(fallback_name)
@@ -347,3 +721,4 @@ def transcribe_audio(audio_path: str, metadata: dict | None=None) -> Transcripti
         result = fallback.transcribe(audio_path, prompt=prompt)
         result.fallback_used = True
         return result
+

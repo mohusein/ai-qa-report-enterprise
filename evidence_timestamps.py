@@ -7,8 +7,21 @@ import math
 
 def _spoken(value: object) -> str:
     text: str = str(value or "")
-    text = re.sub(r"^\s*(?:speaker\s+[^:]+|agent|customer|homeowner|banker|unknown speaker)\s*:\s*", "", text, flags=re.I)
-    return " ".join(re.findall(r"[a-z0-9']+", text.casefold()))
+
+    text = re.sub(
+        r"^\s*(?:speaker\s+[^:]+|agent|customer|homeowner|"
+        r"banker|unknown speaker)\s*:\s*",
+        "",
+        text,
+        flags=re.I,
+    )
+
+    tokens: list[str] = re.findall(
+        r"[0-9]+(?:[,.][0-9]+)*|[a-z']+",
+        text.casefold(),
+    )
+
+    return " ".join(tokens)
 
 
 def format_timestamp(start: float, end: float) -> str:
@@ -20,9 +33,15 @@ def format_timestamp(start: float, end: float) -> str:
     return f"{clock(start)}–{clock(end)}"
 
 
-def normalize_segments(raw_segments: Iterable[dict], duration: object = None) -> list[dict]:
+def normalize_segments(
+    raw_segments: Iterable[dict],
+    duration: object = None,
+) -> list[dict]:
+    maximum_duration: float | None = None
+
     try:
-        maximum_duration: float | None = float(duration) if duration not in (None, "") else None
+        if duration not in (None, "") and not isinstance(duration, bool):
+            maximum_duration = float(duration)
     except (TypeError, ValueError, OverflowError):
         maximum_duration = None
 
@@ -31,50 +50,79 @@ def normalize_segments(raw_segments: Iterable[dict], duration: object = None) ->
             maximum_duration = None
 
     normalized: list[dict] = []
+
     for source_index, raw in enumerate(raw_segments or []):
-        if not isinstance(raw, dict) or not str(raw.get("text") or "").strip():
-            continue
+        if isinstance(raw, dict):
+            text: str = str(raw.get("text") or "").strip()
 
-        try:
-            raw_start: Any = raw.get("start")
-            if raw_start is None:
-                raw_start = raw.get("start_seconds")
-            raw_end: Any = raw.get("end")
-            if raw_end is None:
-                raw_end = raw.get("end_seconds")
-            start: float = float(raw_start)
-            end: float = float(raw_end)
-        except (TypeError, ValueError, OverflowError):
-            continue
+            if text:
+                start: float | None = None
+                end: float | None = None
 
-        if not math.isfinite(start) or not math.isfinite(end):
-            continue
+                raw_start: Any = raw.get("start")
+                if raw_start is None:
+                    raw_start = raw.get("start_seconds")
 
-        if start < 0 or end < start or (
-            maximum_duration is not None
-            and end > maximum_duration + 0.5
-        ):
-            continue
+                raw_end: Any = raw.get("end")
+                if raw_end is None:
+                    raw_end = raw.get("end_seconds")
 
-        speaker: str = str(raw.get("speaker_label") or raw.get("speaker") or "").strip()
-        if not speaker or speaker.upper() in {"UNKNOWN", "NONE", "NULL"}:
-            speaker = "Unknown Speaker"
+                numeric_bounds: bool = (
+                    not isinstance(raw_start, bool)
+                    and not isinstance(raw_end, bool)
+                )
 
-        normalized.append({
-            "_source_index": source_index,
-            "start": start,
-            "end": end,
-            "text": str(raw["text"]).strip(),
-            "speaker": speaker,
-            "speaker_id": raw.get("speaker_id"),
-            "speaker_role": raw.get("speaker_role"),
-            "confidence": raw.get("confidence"),
-            "ingestion_id": raw.get("ingestion_id"),
-            "recording_id": raw.get("recording_id"),
-            "recording_start_seconds": raw.get("recording_start_seconds", start),
-        })
+                if numeric_bounds:
+                    try:
+                        start = float(raw_start)
+                        end = float(raw_end)
+                    except (TypeError, ValueError, OverflowError):
+                        start = None
+                        end = None
+
+                if start is not None and end is not None:
+                    valid_bounds: bool = (
+                        math.isfinite(start)
+                        and math.isfinite(end)
+                        and start >= 0
+                        and end > start
+                        and (
+                            maximum_duration is None
+                            or end <= maximum_duration + 0.5
+                        )
+                    )
+
+                    if valid_bounds:
+                        speaker: str = str(
+                            raw.get("speaker_label")
+                            or raw.get("speaker")
+                            or ""
+                        ).strip()
+
+                        if (
+                            not speaker
+                            or speaker.upper() in {"UNKNOWN", "NONE", "NULL"}
+                        ):
+                            speaker = "Unknown Speaker"
+
+                        normalized.append({
+                            "_source_index": source_index,
+                            "start": start,
+                            "end": end,
+                            "text": text,
+                            "speaker": speaker,
+                            "speaker_id": raw.get("speaker_id"),
+                            "speaker_role": raw.get("speaker_role"),
+                            "confidence": raw.get("confidence"),
+                            "ingestion_id": raw.get("ingestion_id"),
+                            "recording_id": raw.get("recording_id"),
+                            "recording_start_seconds": raw.get(
+                                "recording_start_seconds", start
+                            ),
+                        })
 
     return normalized
+
 
 def locate_excerpt(
     excerpt: object,
@@ -101,14 +149,24 @@ def locate_excerpt(
         return []
 
     usable: list[dict] = normalize_segments(segments, duration)
-    tokens: list[list[str]] = [_spoken(segment["text"]).split() for segment in usable]
-    matches: dict[tuple[tuple[int, int], tuple[int, int]], list[dict]] = {}
+    tokens: list[list[str]] = [
+        _spoken(segment["text"]).split()
+        for segment in usable
+    ]
+    matches: dict[
+        tuple[tuple[int, int], tuple[int, int]],
+        list[dict],
+    ] = {}
 
     for first in range(len(usable)):
         combined: list[str] = []
         owners: list[tuple[int, int]] = []
 
-        for last in range(first, min(first + 8, len(usable))):
+        last: int = first
+        window_limit: int = min(first + 8, len(usable))
+        window_valid: bool = True
+
+        while last < window_limit and window_valid:
             segment: dict = usable[last]
 
             if last > first:
@@ -122,46 +180,53 @@ def locate_excerpt(
                     previous.get("recording_id"),
                 )
 
-                # Joining segments requires a known, consistent source.
-                if source != previous_source or all(value in (None, "") for value in source):
-                    break
+                window_valid = (
+                    source == previous_source
+                    and any(value not in (None, "") for value in source)
+                    and (
+                        segment["_source_index"]
+                        == previous["_source_index"] + 1
+                    )
+                    and segment["start"] >= previous["start"]
+                )
 
-                # Never bridge a row discarded for invalid text or timestamps.
-                if segment["_source_index"] != previous["_source_index"] + 1:
-                    break
-                if segment["start"] < previous["start"]:
-                    break
+            if window_valid:
+                combined.extend(tokens[last])
+                owners.extend(
+                    (last, position)
+                    for position in range(len(tokens[last]))
+                )
 
-            combined.extend(tokens[last])
-            owners.extend(
-                (last, position)
-                for position in range(len(tokens[last]))
-            )
+                for position in range(len(combined) - len(words) + 1):
+                    if combined[position:position + len(words)] == words:
+                        first_token: tuple[int, int] = owners[position]
+                        last_token: tuple[int, int] = owners[
+                            position + len(words) - 1
+                        ]
+                        key: tuple[tuple[int, int], tuple[int, int]] = (
+                            first_token,
+                            last_token,
+                        )
 
-            for position in range(len(combined) - len(words) + 1):
-                if combined[position:position + len(words)] != words:
-                    continue
+                        # Larger windows can rediscover the same occurrence.
+                        if key not in matches:
+                            matches[key] = usable[
+                                first_token[0]:last_token[0] + 1
+                            ]
 
-                first_token: tuple[int, int] = owners[position]
-                last_token: tuple[int, int] = owners[position + len(words) - 1]
-                key: tuple[tuple[int, int], tuple[int, int]] = (first_token, last_token)
+                            if len(matches) > 1:
+                                return []
 
-                # Larger windows can rediscover the same occurrence.
-                if key in matches:
-                    continue
-
-                selected: list[dict] = usable[first_token[0]:last_token[0] + 1]
-                matches[key] = selected
-
-                if len(matches) > 1:
-                    return []
+            last += 1
 
     if not matches:
         return []
 
-    selected = next(iter(matches.values()))
+    selected: list[dict] = next(iter(matches.values()))
 
-    speakers: set[str] = {segment["speaker"] for segment in selected}
+    speakers: set[str] = {
+        segment["speaker"] for segment in selected
+    }
     speaker_ids: set[Any] = {
         segment.get("speaker_id") for segment in selected
     }
@@ -170,50 +235,53 @@ def locate_excerpt(
         for segment in selected
     }
 
-    confidences: list[float] = []
-    for segment in selected:
-        try:
-            confidence: float = float(segment.get("confidence"))
-        except (TypeError, ValueError, OverflowError):
-            continue
+    if (
+        len(speakers) > 1
+        or len(speaker_ids) > 1
+        or len(speaker_roles) > 1
+    ):
+        return []
 
-        if math.isfinite(confidence):
-            confidences.append(confidence)
+    confidences: list[float] = []
+
+    for segment in selected:
+        confidence: float | None = None
+
+        try:
+            confidence = float(segment.get("confidence"))
+        except (TypeError, ValueError, OverflowError):
+            confidence = None
+
+        if confidence is not None:
+            if math.isfinite(confidence):
+                confidences.append(confidence)
 
     start: float = min(segment["start"] for segment in selected)
     end: float = max(segment["end"] for segment in selected)
 
+    seek: float | None
     try:
-        seek: float | None = float(selected[0].get("recording_start_seconds"))
+        seek = float(selected[0].get("recording_start_seconds"))
     except (TypeError, ValueError, OverflowError):
         seek = None
 
-    if seek is not None and (not math.isfinite(seek) or seek < 0):
-        seek = None
+    if seek is not None:
+        if not math.isfinite(seek) or seek < 0:
+            seek = None
 
     return [{
         "start_seconds": start,
         "end_seconds": end,
         "timestamp": format_timestamp(start, end),
-        "speaker": (
-            next(iter(speakers))
-            if len(speakers) == 1 else "Unknown Speaker"
-        ),
-        "speaker_id": (
-            next(iter(speaker_ids))
-            if len(speaker_ids) == 1 else None
-        ),
-        "speaker_role": (
-            next(iter(speaker_roles))
-            if len(speaker_roles) == 1 else "unknown"
-        ),
+        "speaker": next(iter(speakers)),
+        "speaker_id": next(iter(speaker_ids)),
+        "speaker_role": next(iter(speaker_roles)),
         "confidence": min(confidences) if confidences else None,
         "excerpt": str(excerpt).strip(),
         "ingestion_id": selected[0].get("ingestion_id"),
         "recording_id": selected[0].get("recording_id"),
         "seek_seconds": seek,
     }]
-
 
 def _review_result(
     item: dict,
@@ -344,17 +412,25 @@ def validate_criteria(
     """Validate each criterion and collect actionable error codes."""
     validated: list[dict] = []
     errors: list[str] = []
+
     for item in criteria or []:
-        if not isinstance(item, dict):
-            errors.append("unknown:invalid_criterion_format")
-            continue
-        value: dict
-        error: str | None
-        value, error = validate_criterion_evidence(item, segments, duration)
-        validated.append(value)
-        if error:
-            identifier: str = str(
-                item.get("criterion_id") or item.get("key") or "unknown"
+        if isinstance(item, dict):
+            value: dict
+            error: str | None
+
+            value, error = validate_criterion_evidence(
+                item, segments, duration
             )
-            errors.append(f"{identifier}:{error}")
+            validated.append(value)
+
+            if error:
+                identifier: str = str(
+                    item.get("criterion_id")
+                    or item.get("key")
+                    or "unknown"
+                )
+                errors.append(f"{identifier}:{error}")
+        else:
+            errors.append("unknown:invalid_criterion_format")
+
     return validated, errors

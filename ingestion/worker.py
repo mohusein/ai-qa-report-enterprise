@@ -25,7 +25,7 @@ from db import (
     utc_now,
     update_ingestion_status,
 )
-from transcription import WhisperServiceUnavailable
+from transcription import TranscriptionRetryableError, WhisperServiceUnavailable
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
@@ -232,7 +232,7 @@ def process_downloaded_batch(
                 if not isinstance(metadata, dict):
                     raise ValueError("Recording metadata must be a JSON object")
 
-                metadata.update({
+                row_metadata = {
                     "uuid": row["source_call_id"] or row["filename"],
                     "filename": row["filename"],
                     "total_segments": row["total_segments"],
@@ -240,10 +240,11 @@ def process_downloaded_batch(
                     "agent_username": row["agent_username"],
                     "loan_hint": row["loan_type_hint"],
                     "lead_phone": row["lead_phone"],
-                    "call_date": (
-                        row["call_started_at"] or ""
-                    )[:10] or None,
-                })
+                    "call_date": (row["call_started_at"] or "")[:10] or None,
+                }
+                for key, value in row_metadata.items():
+                    if value is not None and value != "":
+                        metadata[key] = value
 
                 local_path: Path = Path(row["local_path"] or "")
 
@@ -262,7 +263,7 @@ def process_downloaded_batch(
                 try:
                     transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
                     metadata.update(validation)
-                except WhisperServiceUnavailable:
+                except (WhisperServiceUnavailable, TranscriptionRetryableError):
                     raise
                 except Exception as exc:
                     traceback.print_exc()
@@ -280,34 +281,30 @@ def process_downloaded_batch(
                     )
                     worker_conn.commit()
                     group_id, _ = assign_recording_to_group(worker_conn, row, metadata)
-                    metadata["call_group_id"] = group_id
-                    analysis = grading_failure_result("", metadata, exc)
-                    analysis.update({
-                        "is_gradable": True,
-                        "processing_error": metadata["processing_error"],
-                        "review_reason": "Transcription failed for audio that could not be graded.",
-                    })
-                    save_evaluation(worker_conn, group_id, metadata, "", analysis)
+                    # A recording failure must not write an empty call evaluation
+                    # or finalize a group whose other recordings are still running.
                     update_ingestion_status(
-                        worker_conn, ingestion_id, "failed", error=metadata["processing_error"],
+                        worker_conn,
+                        ingestion_id,
+                        "failed",
+                        error=metadata["processing_error"],
                     )
-                    finish_group(worker_conn, group_id, error=metadata["processing_error"])
                     return recording_failure_result(
                         ingestion_id, metadata["processing_error"], group_id=group_id,
                     )
+
+                # Persist the discovered duration with the rest of the metadata.
+                if not metadata.get("duration"):
+                    duration = metadata.get("audio_duration_seconds")
+                    if duration is None:
+                        duration = getattr(engine, "last_audio_duration_seconds", None)
+                    metadata["duration"] = duration
 
                 worker_conn.execute(
                     "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
                     (json.dumps(metadata), ingestion_id),
                 )
                 worker_conn.commit()
-
-                if not metadata.get("duration"):
-                    metadata["duration"] = getattr(
-                        engine,
-                        "last_audio_duration_seconds",
-                        None,
-                    )
 
                 store_segment_transcript(
                     worker_conn,
@@ -345,15 +342,17 @@ def process_downloaded_batch(
                     "ingestion_id": ingestion_id,
                 }
 
-            except WhisperServiceUnavailable as exc:
+            except (WhisperServiceUnavailable, TranscriptionRetryableError) as exc:
                 print(
-                    f"Whisper unavailable; recording requeued ingestion_id={ingestion_id}",
+                    f"Transcription temporarily unavailable; recording requeued "
+                    f"ingestion_id={ingestion_id}",
                     flush=True,
                 )
+                worker_conn.rollback()
                 requeue_ingestion(
                     worker_conn,
                     ingestion_id,
-                    "Whisper worker unavailable; retry scheduled",
+                    f"{type(exc).__name__}: {exc}"[:1000],
                     WHISPER_RETRY_SECONDS,
                 )
                 return recording_failure_result(ingestion_id, str(exc), requeued=True)
@@ -437,10 +436,37 @@ def process_downloaded_batch(
                     )
                 )
 
+                # Never grade or save a call with missing transcript text.
+                if metadata.get("transcript_segment_text_missing") or not transcript.strip():
+                    if not members:
+                        raise RuntimeError("Call group contains no recording members")
+                    reason = "TRANSCRIPT_SEGMENT_TEXT_MISSING"
+                    for member in members:
+                        requeue_ingestion(
+                            conn,
+                            member["ingestion_id"],
+                            reason,
+                            WHISPER_RETRY_SECONDS,
+                        )
+                        conn.execute(
+                            "UPDATE IngestedRecordings SET transcription_status=NULL "
+                            "WHERE ingestion_id=?",
+                            (member["ingestion_id"],),
+                        )
+                    conn.execute(
+                        "UPDATE CallGroups SET group_status='accumulating', "
+                        "last_error=?, ready_after=?, updated_at=? "
+                        "WHERE call_group_id=?",
+                        (reason, utc_now(), utc_now(), group_id),
+                    )
+                    conn.commit()
+                    stats["requeued"] += len(members)
+                    continue
+
                 print(
                     f"Grading call_group_id={group_id} "
                     f"with recording_ids="
-                    f"{metadata['recording_ids']}",
+                    f"{metadata.get('recording_ids', [])}",
                     flush=True,
                 )
                 analysis: dict = evaluate_routed_call(
@@ -501,21 +527,6 @@ def process_downloaded_batch(
                 )
 
 
-                if metadata.get("transcript_segment_text_missing"):
-                    for member in members:
-                        conn.execute(
-                            "UPDATE IngestedRecordings SET status='queued', "
-                            "transcription_status=NULL, last_error=?, updated_at=? "
-                            "WHERE ingestion_id=?",
-                            ("TRANSCRIPT_SEGMENT_TEXT_MISSING", utc_now(), member["ingestion_id"]),
-                        )
-                    conn.execute(
-                        "UPDATE CallGroups SET group_status='accumulating', last_error=?, "
-                        "ready_after=?, updated_at=? WHERE call_group_id=?",
-                        ("TRANSCRIPT_SEGMENT_TEXT_MISSING", utc_now(), utc_now(), group_id),
-                    )
-                    conn.commit()
-
                 stats["groups_graded"] += 1
 
             except Exception as exc:
@@ -545,3 +556,4 @@ def process_downloaded_batch(
 
     finally:
         conn.close()
+

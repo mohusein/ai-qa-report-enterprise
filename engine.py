@@ -1,5 +1,9 @@
 import json
 import re
+import shutil
+import wave
+import math
+
 from final_result import determine_final_result, pass_rate_credit
 
 from config import (
@@ -34,44 +38,92 @@ DEBT_TIMEFRAMES = {
 }
 
 
-def combine_transcription_results(results: list[TranscriptionResult]) -> TranscriptionResult:
-    """Combine chunk results without discarding provider/model audit metadata."""
+def combine_transcription_results(
+    results: list[TranscriptionResult],
+    chunk_durations: list[float] | None = None,
+) -> TranscriptionResult:
     if not results:
         raise ValueError("At least one transcription result is required")
 
+    if chunk_durations is not None:
+        if len(chunk_durations) != len(results) or any(
+            not math.isfinite(duration) or duration <= 0
+            for duration in chunk_durations
+        ):
+            raise ValueError(
+                "Each result needs a finite positive chunk duration"
+            )
+
     combined_segments = []
     elapsed = 0.0
-    for result in results:
+
+    for index, result in enumerate(results):
         for segment in result.segments:
-            combined_segments.append(TranscriptSegment(
-                speaker=segment.speaker,
-                text=segment.text,
-                start=None if segment.start is None else segment.start + elapsed,
-                end=None if segment.end is None else segment.end + elapsed,
-                confidence=segment.confidence,
-                avg_logprob=segment.avg_logprob,
-                no_speech_probability=segment.no_speech_probability,
-            ))
-        if result.duration_seconds is not None:
+            combined_segments.append(
+                TranscriptSegment(
+                    speaker=segment.speaker,
+                    text=segment.text,
+                    start=(
+                        None if segment.start is None
+                        else segment.start + elapsed
+                    ),
+                    end=(
+                        None if segment.end is None
+                        else segment.end + elapsed
+                    ),
+                    confidence=segment.confidence,
+                    avg_logprob=segment.avg_logprob,
+                    no_speech_probability=segment.no_speech_probability,
+                )
+            )
+
+        if chunk_durations is not None:
+            elapsed += chunk_durations[index]
+        elif result.duration_seconds is not None:
             elapsed += result.duration_seconds
         elif result.segments:
-            elapsed += max((segment.end or 0) for segment in result.segments)
+            elapsed += max(
+                (segment.end or 0) for segment in result.segments
+            )
 
-    providers = list(dict.fromkeys(result.provider for result in results if result.provider))
-    models = list(dict.fromkeys(result.model for result in results if result.model))
-    durations = [result.duration_seconds for result in results if result.duration_seconds is not None]
+    providers = list(dict.fromkeys(
+        result.provider for result in results if result.provider
+    ))
+    models = list(dict.fromkeys(
+        result.model for result in results if result.model
+    ))
+    durations = [
+        result.duration_seconds
+        for result in results
+        if result.duration_seconds is not None
+    ]
+    confidences = [
+        result.confidence
+        for result in results
+        if result.confidence is not None
+    ]
+
     return TranscriptionResult(
-        text="\n\n".join(result.text.strip() for result in results if result.text and result.text.strip()),
+        text="\n\n".join(
+            result.text.strip()
+            for result in results
+            if result.text and result.text.strip()
+        ),
         provider=" + ".join(providers) or "unknown",
         model=" + ".join(models) or "unknown",
         segments=combined_segments,
-        language=next((result.language for result in results if result.language), None),
-        duration_seconds=sum(durations) if durations else None,
+        language=next(
+            (result.language for result in results if result.language),
+            None,
+        ),
+        duration_seconds=(
+            round(sum(chunk_durations))
+            if chunk_durations is not None
+            else sum(durations) if len(durations) == len(results) else None
+        ),
         fallback_used=any(result.fallback_used for result in results),
         confidence=(
-            sum(result.confidence for result in results if result.confidence is not None)
-            / len([result for result in results if result.confidence is not None])
-            if any(result.confidence is not None for result in results) else None
+            sum(confidences) / len(confidences) if confidences else None
         ),
     )
 
@@ -480,31 +532,37 @@ class QAEngine:
 
         return "\n".join(lines)
 
-    # transcribes the audio, using the new audio chunker class
     def transcribe_audio(self, file_path, metadata=None):
-
-        # chunks it down to 5 minutes
-        chunker = Audio_Chunker(chunk_minutes=5)
+        self.last_transcription_result = None
+        self.last_audio_duration_seconds = None
 
         audio_path = Path(file_path)
         chunk_dir = audio_path.parent / f"{audio_path.stem}_chunks"
 
+        chunker = Audio_Chunker(chunk_minutes=5)
         chunks = chunker.chunk_file(audio_path, chunk_dir)
 
         if not chunks:
             raise RuntimeError(f"No audio chunks were created for {audio_path}")
 
-        results = []
+        try:
+            results = []
 
-        for chunk in chunks:
-            result = run_transcription(str(chunk), metadata)
-            results.append(result)
+            for index, chunk in enumerate(chunks, start=1):
+                print(
+                    f"Transcribing chunk {index}/{len(chunks)}",
+                    flush=True,
+                )
+                results.append(run_transcription(str(chunk), metadata))
 
-        combined_result = combine_transcription_results(results)
-        self.last_transcription_result = combined_result
-        self.last_audio_duration_seconds = combined_result.duration_seconds
+            combined_result = combine_transcription_results(results)
+            self.last_transcription_result = combined_result
+            self.last_audio_duration_seconds = combined_result.duration_seconds
 
-        return combined_result.text
+            return combined_result.text
+        finally:
+            # Remove only this run's isolated chunk directory.
+            shutil.rmtree(chunks[0].parent, ignore_errors=True)
 
     def _parse_llm_json(self, raw: str) -> dict:
         """Robustly parse JSON from an LLM response, stripping markdown fences."""

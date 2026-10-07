@@ -41,10 +41,18 @@ DEBT_OTHER_DATA = re.compile(
 
 def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
     lower: str = (transcript or "").casefold()
+    transcript_status = str(
+        metadata.get("transcript_status") or ""
+    ).strip().lower()
+
     if (
             metadata.get("audio_usable") is False
             or metadata.get("recording_incomplete") is True
             or metadata.get("transcript_complete") is False
+            or metadata.get("transcript_segment_text_missing")
+            or transcript_status in {
+        "incomplete", "missing", "failed", "error",
+    }
     ):
         return "INCOMPLETE_RECORDING"
     # System voicemail prompts occur at the opening. Searching the entire call
@@ -63,7 +71,12 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
         or metadata.get("transfer_completed") is True
         or str(metadata.get("transfer_status") or "").strip().upper() == "XFER"
     )
-    if re.search(r"\b(?:call me back|callback|call back later)\b", lower) and not transfer_completed:
+    callback_requested = re.search(
+        r"\b(?:call me back|call back later)\b",
+        lower,
+    )
+
+    if callback_requested and not transfer_completed:
         return "CALLBACK_REQUEST"
     reason: str = str(call_end.get("call_end_reason") or "").upper()
     party: str = str(call_end.get("hangup_party") or "").upper()
@@ -381,6 +394,33 @@ def _apply_magnolia_overrides(
         or ""
     ).strip().upper()
 
+    branch_dispositions: dict[str, str] = {
+        "MAG-XFER-HANDOFF": "XFRENA",
+        "MAG-XFRENA-ATTEMPT": "XFER",
+    }
+
+    for criterion_id, required_disposition in branch_dispositions.items():
+        branch_item: dict = supplied.get(criterion_id, {})
+        status: str = (
+            str(branch_item.get("status") or "")
+            .strip()
+            .lower()
+            .replace(" ", "_")
+        )
+
+        if (
+                status == "not_applicable"
+                and disposition != required_disposition
+        ):
+            branch_item.update(
+                status="review_required",
+                rationale=(
+                    f"Excluding {criterion_id} requires disposition "
+                    f"{required_disposition}. Recorded disposition: "
+                    f"{disposition or 'UNKNOWN'}."
+                ),
+            )
+
     excluded_id: str
     reason: str
 
@@ -437,7 +477,6 @@ def _apply_debt_overrides(
     if isinstance(timeline, dict):
         timeline.update(
             status="not_applicable",
-            evidence=[],
             rationale=(
                 "The 24-to-48-month wording is optional "
                 "and carries no deduction."
@@ -473,6 +512,36 @@ def _has_unresolved_uncertainty(
             return True
 
     return False
+
+def validate_criterion_ids(items: list, profile) -> None:
+    expected = {
+        criterion.criterion_id
+        for criterion in profile.criteria
+    }
+    seen = set()
+
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Grading contains an invalid criterion entry")
+
+        criterion_id = item.get("criterion_id")
+
+        if not isinstance(criterion_id, str):
+            raise ValueError("Grading contains a missing or invalid criterion ID")
+
+        if criterion_id not in expected:
+            raise ValueError(f"Unknown criterion: {criterion_id}")
+
+        if criterion_id in seen:
+            raise ValueError(f"Duplicate criterion: {criterion_id}")
+
+        seen.add(criterion_id)
+
+    missing = expected - seen
+    if missing:
+        raise ValueError(
+            "Missing criteria: " + ", ".join(sorted(missing))
+        )
 
 
 def grade_program_call(transcript: str, metadata: dict, forced_program: str | None = None) -> dict:
@@ -517,29 +586,70 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         options["response_format"] = {"type": "json_object"}
     raw: dict | None = None
     validation_errors: list[str] = []
+    raw = None
+
+    raw: dict[str, Any] | None = None
+
     for attempt in range(2):
         response: Any = get_openai_client().chat.completions.create(**options)
-        candidate: dict = QAEngine()._parse_llm_json(response.choices[0].message.content)
-        if not isinstance(candidate.get("criteria"), list):
-            if attempt == 0:
-                options["messages"].append({"role": "user", "content": "Retry once. Return a complete criteria array with literal evidence excerpts."})
-                continue
-            raise ValueError("Grading response did not contain a criteria array")
-        _, validation_errors = validate_criteria(
-            candidate["criteria"], metadata.get("timestamp_segments") or [],
-            metadata.get("combined_timeline_seconds", metadata.get("audio_duration_seconds")),
-        )
-        raw = candidate
-        if not validation_errors or attempt == 1:
-            break
-        options["messages"].append({"role": "assistant", "content": response.choices[0].message.content})
-        options["messages"].append({"role": "user", "content": (
-            "Evidence validation failed: " + "; ".join(validation_errors[:10]) +
-            ". Retry once using only exact excerpts from <timestamped_segments>."
-        )})
+        content: str = response.choices[0].message.content or ""
+
+        try:
+            candidate: dict[str, Any] = QAEngine()._parse_llm_json(content)
+            if not isinstance(candidate, dict):
+                raise ValueError("Grading response must be an object")
+            if not isinstance(candidate.get("criteria"), list):
+                raise ValueError("Grading response did not contain a criteria array")
+
+            validate_criterion_ids(candidate["criteria"], profile)
+        except ValueError as exc:
+            if attempt == 1:
+                raise
+
+            options["messages"].append({
+                "role": "user",
+                "content": (
+                    f"Invalid grading response: {exc}. "
+                    "Return a complete criteria array with every rubric "
+                    "criterion exactly once and literal evidence excerpts."
+                ),
+            })
+        else:
+            _, validation_errors = validate_criteria(
+                candidate["criteria"],
+                metadata.get("timestamp_segments") or [],
+                metadata.get(
+                    "combined_timeline_seconds",
+                    metadata.get("audio_duration_seconds"),
+                ),
+            )
+
+            raw = candidate
+            if not validation_errors or attempt == 1:
+                break
+
+            options["messages"].append({
+                "role": "assistant",
+                "content": content,
+            })
+            options["messages"].append({
+                "role": "user",
+                "content": (
+                        "Evidence validation failed: "
+                        + "; ".join(validation_errors[:10])
+                        + ". Retry once using only exact excerpts "
+                          "from <timestamped_segments>."
+                ),
+            })
+
     if raw is None:
         raise ValueError("Grading response did not contain usable criteria")
-    supplied: dict[str, dict] = {str(x.get("criterion_id")): x for x in raw.get("criteria", []) if isinstance(x, dict)}
+
+    validate_criterion_ids(raw["criteria"], profile)
+    supplied: dict[str, dict] = {
+        item["criterion_id"]: item
+        for item in raw["criteria"]
+    }
     if program in ("DEBT", "IDRDEBT"):
         _apply_debt_overrides(
             supplied,
@@ -561,7 +671,12 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
     reviews: list[dict] = []
     for criterion in profile.criteria:
         item: dict = supplied.get(criterion.criterion_id, {})
-        status: str = str(item.get("status") or "review_required").lower().replace(" ", "_")
+        status: str = (
+            str(item.get("status") or "review_required")
+            .strip()
+            .lower()
+            .replace(" ", "_")
+        )
         if status not in {"pass", "fail", "partial", "not_applicable", "review_required"}:
             status = "review_required"
         evidence: Any = item.get("evidence")
@@ -571,6 +686,29 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
             metadata.get("combined_timeline_seconds", metadata.get("audio_duration_seconds")),
         )
         validated_item: dict = validated[0]
+
+        optional_timeline: bool = (
+                program in {"DEBT", "IDRDEBT"}
+                and criterion.criterion_id == f"{program}_SAVINGS_TIMELINE"
+        )
+
+        if optional_timeline:
+            validated_item.update(
+                status="not_applicable",
+                result="NOT_APPLICABLE",
+                rationale=(
+                    "The 24-to-48-month wording is optional "
+                    "and carries no deduction."
+                ),
+            )
+
+            if item_errors:
+                validated_item.update(
+                    evidence=[],
+                    evidence_type="NONE",
+                    evidence_verified=False,
+                )
+
         status = validated_item["status"]
         if status == "review_required" and not str(validated_item.get("rationale") or validated_item.get("reason") or "").strip():
             validated_item["rationale"] = (
@@ -615,6 +753,17 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
         for item in applicable
     )
     available: float = sum(float(item.get("points", 1)) for item in applicable)
+
+    if available <= 0:
+        reviews.append({
+            "status": "review_required",
+            "description": "No applicable scoring criteria",
+            "rationale": (
+                "No applicable scoring points remain. "
+                "Manual review is required to verify the rubric exclusions."
+            ),
+        })
+
     score: float | None = None if reviews else (
         round(earned / available * 100, 2) if available else None
     )
@@ -629,8 +778,21 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
             approved_auto_fail=approved_auto_fail,
         )
 
+    summary: str = f"{program} calibration result: {overall}."
 
-    summary: str = str(raw.get("summary") or f"{program} calibration result: {overall}.")
+    if overall == REVIEW_REQUIRED:
+        summary += (
+            " No numeric score was issued. "
+            "One or more criteria require manual review."
+        )
+    elif score is not None:
+        summary += f" Weighted score: {score:.2f}%."
+
+    summary += (
+        f" Passed requirements: {len(passed)}."
+        f" Coaching issues: {len(coaching)}."
+        f" Critical failures: {len(critical_failures)}."
+    )
     return {
         "program": program, "call_type": call_type, "overall_status": overall,
         "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
@@ -667,15 +829,40 @@ def grade_program_call(transcript: str, metadata: dict, forced_program: str | No
 
 def grading_failure_result(transcript: str, metadata: dict, error: Exception) -> dict:
     """Create a visible result for a missing/invalid grading response."""
-    classification: dict = classify_program(transcript or "", metadata or {})
-    program: str = classification.get("primary_program") or "UNKNOWN"
-    program = "MAGNOLIA" if program == "MAGVA" else program
-    message: str = (
-        "The complete call exceeds the configured grading input limit. "
-        "Review is required; no partial-call grade was generated."
-        if isinstance(error, GradingInputTooLargeError)
-        else f"Grading failed: {type(error).__name__}"
-    )
+
+    program: str
+
+    try:
+        classification: dict = classify_program(
+            transcript or "",
+            metadata or {},
+        )
+        program = str(
+            classification.get("primary_program") or "UNKNOWN"
+        )
+    except Exception:
+        program = "UNKNOWN"
+
+    if program == "MAGVA":
+        program = "MAGNOLIA"
+
+    message: str
+
+    if isinstance(error, GradingInputTooLargeError):
+        message = (
+            "The complete call exceeds the configured grading input limit. "
+            "Review is required; no partial-call grade was generated."
+        )
+    elif isinstance(error, ValueError):
+        detail: str = str(error).strip()[:500]
+        message = (
+            f"Grading validation failed: {detail}"
+            if detail
+            else "Grading validation failed."
+        )
+    else:
+        message = f"Grading failed: {type(error).__name__}"
+
     result: dict = _terminal_result(program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED", message)
     result.update({
         "processing_error": message,
