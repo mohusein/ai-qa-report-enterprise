@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import traceback
+import math
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from pathlib import Path
@@ -172,6 +174,76 @@ def recording_failure_result(
         "error": error,
     }
 
+class RecordingHeartbeat:
+    """Refresh batch claims using a separate database connection."""
+
+    def __init__(
+        self,
+        rows: list[Any],
+        interval_seconds: float,
+    ) -> None:
+        self._claims: list[tuple[int, str]] = [
+            (
+                row["ingestion_id"],
+                str(row["processing_token"] or ""),
+            )
+            for row in rows
+        ]
+        self._interval_seconds: float = interval_seconds
+        self._stop_event: threading.Event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _refresh(self) -> None:
+        heartbeat_conn: Any = get_connection()
+        active_claims: list[tuple[int, str]] = []
+
+        try:
+            for ingestion_id, processing_token in self._claims:
+                is_refreshed: bool = refresh_ingestion_heartbeat(
+                    heartbeat_conn,
+                    ingestion_id,
+                    processing_token,
+                )
+
+                if is_refreshed:
+                    active_claims.append(
+                        (ingestion_id, processing_token)
+                    )
+
+            self._claims = active_claims
+        finally:
+            heartbeat_conn.close()
+
+    def _run(self) -> None:
+        is_active: bool = bool(self._claims)
+
+        while (
+            is_active
+            and not self._stop_event.wait(self._interval_seconds)
+        ):
+            try:
+                self._refresh()
+            except Exception:
+                traceback.print_exc()
+
+            is_active = bool(self._claims)
+
+    def start(self) -> None:
+        self._refresh()
+
+        self._thread = threading.Thread(
+            target=self._run,
+            name="qa-recording-heartbeat",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+        if self._thread is not None:
+            self._thread.join()
+
 
 # Uses concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
@@ -213,15 +285,40 @@ def process_downloaded_batch(
         }
 
         def process_one_record(row: Any) -> dict[str, Any]:
-            """
-            Process ONE recording in its own thread.
-
-            Each thread gets its own database connection and QAEngine.
-            This prevents SQLite/database connections and engine state from
-            being shared between threads.
-            """
-            worker_conn = get_connection()
+            """Process one recording with its own connection and engine."""
             ingestion_id: int = row["ingestion_id"]
+            processing_token: str = str(row["processing_token"] or "")
+
+            if not processing_token:
+                return recording_failure_result(
+                    ingestion_id,
+                    "Recording has no processing ownership token.",
+                )
+
+            worker_conn = get_connection()
+
+            def save_metadata(metadata: dict[str, Any]) -> bool:
+                cursor = worker_conn.execute(
+                    """UPDATE IngestedRecordings
+                       SET metadata_json=?
+                       WHERE ingestion_id=?
+                         AND processing_token=?
+                         AND status IN ('transcribing', 'processing')""",
+                    (
+                        json.dumps(metadata),
+                        ingestion_id,
+                        processing_token,
+                    ),
+                )
+
+                is_saved: bool = cursor.rowcount == 1
+
+                if is_saved:
+                    worker_conn.commit()
+                else:
+                    worker_conn.rollback()
+
+                return is_saved
 
             try:
                 engine: QAEngine = QAEngine()
@@ -232,7 +329,7 @@ def process_downloaded_batch(
                 if not isinstance(metadata, dict):
                     raise ValueError("Recording metadata must be a JSON object")
 
-                row_metadata = {
+                row_metadata: dict[str, Any] = {
                     "uuid": row["source_call_id"] or row["filename"],
                     "filename": row["filename"],
                     "total_segments": row["total_segments"],
@@ -242,6 +339,7 @@ def process_downloaded_batch(
                     "lead_phone": row["lead_phone"],
                     "call_date": (row["call_started_at"] or "")[:10] or None,
                 }
+
                 for key, value in row_metadata.items():
                     if value is not None and value != "":
                         metadata[key] = value
@@ -261,73 +359,87 @@ def process_downloaded_batch(
                 )
 
                 try:
-                    transcript, validation = transcribe_validated_audio(engine, local_path, metadata)
+                    transcript, validation = transcribe_validated_audio(
+                        engine,
+                        local_path,
+                        metadata,
+                    )
                     metadata.update(validation)
+
                 except (WhisperServiceUnavailable, TranscriptionRetryableError):
                     raise
-                except Exception as exc:
-                    traceback.print_exc()
 
+                except Exception as exc:
                     worker_conn.rollback()
+
                     metadata.update({
                         "audio_validation_status": "error",
                         "transcription_status": "error",
                         "transcript_word_count": 0,
-                        "processing_error": f"{type(exc).__name__}: {exc}"[:1000],
+                        "processing_error": (
+                            f"{type(exc).__name__}: {exc}"
+                        )[:1000],
                     })
-                    worker_conn.execute(
-                        "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
-                        (json.dumps(metadata), ingestion_id),
-                    )
-                    worker_conn.commit()
-                    group_id, _ = assign_recording_to_group(worker_conn, row, metadata)
-                    # A recording failure must not write an empty call evaluation
-                    # or finalize a group whose other recordings are still running.
-                    update_ingestion_status(
-                        worker_conn,
-                        ingestion_id,
-                        "failed",
-                        error=metadata["processing_error"],
-                    )
-                    return recording_failure_result(
-                        ingestion_id, metadata["processing_error"], group_id=group_id,
-                    )
 
-                # Persist the discovered duration with the rest of the metadata.
+                    if not save_metadata(metadata):
+                        return recording_failure_result(
+                            ingestion_id,
+                            "Processing ownership expired; metadata was not saved.",
+                        )
+
+                    raise
+
                 if not metadata.get("duration"):
-                    duration = metadata.get("audio_duration_seconds")
+                    duration: object = metadata.get("audio_duration_seconds")
+
                     if duration is None:
-                        duration = getattr(engine, "last_audio_duration_seconds", None)
+                        duration = getattr(
+                            engine,
+                            "last_audio_duration_seconds",
+                            None,
+                        )
+
                     metadata["duration"] = duration
 
-                worker_conn.execute(
-                    "UPDATE IngestedRecordings SET metadata_json=? WHERE ingestion_id=?",
-                    (json.dumps(metadata), ingestion_id),
-                )
-                worker_conn.commit()
+                if not save_metadata(metadata):
+                    return recording_failure_result(
+                        ingestion_id,
+                        "Processing ownership expired; metadata was not saved.",
+                    )
 
-                store_segment_transcript(
+                is_transcript_stored: bool = store_segment_transcript(
                     worker_conn,
                     ingestion_id,
                     transcript,
-                    getattr(
-                        engine,
-                        "last_transcription_result",
-                        None,
-                    ),
+                    getattr(engine, "last_transcription_result", None),
+                    processing_token=processing_token,
                 )
+
+                if not is_transcript_stored:
+                    return recording_failure_result(
+                        ingestion_id,
+                        "Processing ownership expired; transcript was not saved.",
+                    )
 
                 group_id, reason = assign_recording_to_group(
                     worker_conn,
                     row,
                     metadata,
+                    processing_token=processing_token,
                 )
 
-                update_ingestion_status(
+                is_status_updated: bool = update_ingestion_status(
                     worker_conn,
                     ingestion_id,
                     "grading",
+                    processing_token=processing_token,
                 )
+
+                if not is_status_updated:
+                    return recording_failure_result(
+                        ingestion_id,
+                        "Processing ownership expired; status was not updated.",
+                    )
 
                 print(
                     f"Grouped recording_id="
@@ -343,42 +455,53 @@ def process_downloaded_batch(
                 }
 
             except (WhisperServiceUnavailable, TranscriptionRetryableError) as exc:
-                print(
-                    f"Transcription temporarily unavailable; recording requeued "
-                    f"ingestion_id={ingestion_id}",
-                    flush=True,
-                )
                 worker_conn.rollback()
-                requeue_ingestion(
+
+                is_requeued: bool = requeue_ingestion(
                     worker_conn,
                     ingestion_id,
                     f"{type(exc).__name__}: {exc}"[:1000],
                     WHISPER_RETRY_SECONDS,
+                    processing_token=processing_token,
                 )
-                return recording_failure_result(ingestion_id, str(exc), requeued=True)
+
+                if is_requeued:
+                    return recording_failure_result(
+                        ingestion_id,
+                        str(exc),
+                        requeued=True,
+                    )
+                else:
+                    return recording_failure_result(
+                        ingestion_id,
+                        "Processing ownership expired; recording was not requeued.",
+                    )
 
             except Exception as exc:
                 traceback.print_exc()
                 worker_conn.rollback()
-                print(
-                    f"Recording failed "
-                    f"ingestion_id={ingestion_id}: "
-                    f"{type(exc).__name__}: {exc}",
-                    flush=True,
-                )
 
-                update_ingestion_status(
+                is_status_updated: bool = update_ingestion_status(
                     worker_conn,
                     ingestion_id,
                     "failed",
-                    error=str(exc)[:1000],
+                    error=f"{type(exc).__name__}: {exc}"[:1000],
+                    processing_token=processing_token,
                 )
 
-                return recording_failure_result(ingestion_id, str(exc))
+                if is_status_updated:
+                    return recording_failure_result(
+                        ingestion_id,
+                        str(exc),
+                    )
+                else:
+                    return recording_failure_result(
+                        ingestion_id,
+                        "Processing ownership expired; failure status was not saved.",
+                    )
 
             finally:
                 worker_conn.close()
-
         # ---------------------------------------------------------
         # CONCURRENT TRANSCRIPTION / INGESTION
         # ---------------------------------------------------------
@@ -402,13 +525,18 @@ def process_downloaded_batch(
                 ]
 
                 for future in as_completed(futures):
-                    result: dict[str, Any] = future.result()
+                    try:
+                        result: dict[str, Any] = future.result()
 
-                    if result["success"]:
-                        stats["completed"] += 1
-                    elif result.get("requeued"):
-                        stats["requeued"] += 1
-                    else:
+                        if result["success"]:
+                            stats["completed"] += 1
+                        elif result.get("requeued"):
+                            stats["requeued"] += 1
+                        else:
+                            stats["failed"] += 1
+
+                    except Exception:
+                        traceback.print_exc()
                         stats["failed"] += 1
 
         # ---------------------------------------------------------
@@ -426,75 +554,223 @@ def process_downloaded_batch(
             group_id: str = group["call_group_id"]
             transcript: str = ""
             members: list[Any] = []
-            metadata: dict[str, Any] = {"call_group_id": group_id}
+            metadata: dict[str, Any] = {
+                "call_group_id": group_id,
+            }
 
             try:
-                transcript, members, metadata = (
-                    combined_group_transcript(
-                        conn,
-                        group_id,
-                    )
+                transcript, members, metadata = combined_group_transcript(
+                    conn,
+                    group_id,
                 )
 
-                # Never grade or save a call with missing transcript text.
-                if metadata.get("transcript_segment_text_missing") or not transcript.strip():
+                is_transcript_missing: bool = bool(
+                    metadata.get("transcript_segment_text_missing")
+                    or not transcript.strip()
+                )
+
+                if is_transcript_missing:
                     if not members:
-                        raise RuntimeError("Call group contains no recording members")
-                    reason = "TRANSCRIPT_SEGMENT_TEXT_MISSING"
+                        raise RuntimeError(
+                            "Call group contains no recording members"
+                        )
+
+                    reason: str = "TRANSCRIPT_SEGMENT_TEXT_MISSING"
+                    requeued_count: int = 0
+
                     for member in members:
-                        requeue_ingestion(
-                            conn,
-                            member["ingestion_id"],
-                            reason,
-                            WHISPER_RETRY_SECONDS,
+                        cursor: Any = conn.execute(
+                            """UPDATE IngestedRecordings
+                               SET status='queued',
+                                   transcription_status=NULL,
+                                   transcription_segments_json=NULL,
+                                   last_error=?,
+                                   next_attempt_at=?,
+                                   updated_at=?
+                               WHERE ingestion_id=?
+                                 AND call_group_id=?
+                                 AND processing_token IS NULL
+                                 AND status='grading'
+                                 AND TRIM(
+                                     COALESCE(transcription_text, '')
+                                 )=''""",
+                            (
+                                reason,
+                                utc_now(),
+                                utc_now(),
+                                member["ingestion_id"],
+                                group_id,
+                            ),
                         )
-                        conn.execute(
-                            "UPDATE IngestedRecordings SET transcription_status=NULL "
-                            "WHERE ingestion_id=?",
-                            (member["ingestion_id"],),
+                        requeued_count += cursor.rowcount
+
+                    if requeued_count == 0:
+                        raise RuntimeError(
+                            "No unowned missing transcript could be requeued"
                         )
+
                     conn.execute(
-                        "UPDATE CallGroups SET group_status='accumulating', "
-                        "last_error=?, ready_after=?, updated_at=? "
-                        "WHERE call_group_id=?",
-                        (reason, utc_now(), utc_now(), group_id),
+                        """UPDATE CallGroups
+                           SET group_status='accumulating',
+                               last_error=?,
+                               ready_after=?,
+                               updated_at=?
+                           WHERE call_group_id=?
+                             AND group_status='grading'""",
+                        (
+                            reason,
+                            utc_now(),
+                            utc_now(),
+                            group_id,
+                        ),
                     )
                     conn.commit()
-                    stats["requeued"] += len(members)
-                    continue
+                    stats["requeued"] += requeued_count
+
+                else:
+                    print(
+                        f"Grading call_group_id={group_id} "
+                        f"with recording_ids="
+                        f"{metadata.get('recording_ids', [])}",
+                        flush=True,
+                    )
+
+                    analysis: dict[str, Any] = evaluate_routed_call(
+                        engine,
+                        transcript,
+                        metadata,
+                    )
+
+                    is_script_pending: bool = (
+                            analysis.get("script_resolution_status")
+                            == "pending_script_resolution"
+                    )
+
+                    if is_script_pending:
+                        for member in members:
+                            member_metadata: dict[str, Any]
+
+                            try:
+                                member_metadata = json.loads(
+                                    member["metadata_json"] or "{}"
+                                )
+                            except (TypeError, json.JSONDecodeError):
+                                member_metadata = {}
+
+                            if not isinstance(member_metadata, dict):
+                                member_metadata = {}
+
+                            member_metadata.update({
+                                "script_resolution_status":
+                                    "pending_script_resolution",
+                                "script_resolution_reason":
+                                    analysis.get(
+                                        "calibration_selection_reason"
+                                    ),
+                            })
+
+                            conn.execute(
+                                """UPDATE IngestedRecordings
+                                   SET metadata_json=?, updated_at=?
+                                   WHERE ingestion_id=?
+                                     AND call_group_id=?
+                                     AND processing_token IS NULL
+                                     AND status='grading'""",
+                                (
+                                    json.dumps(member_metadata),
+                                    utc_now(),
+                                    member["ingestion_id"],
+                                    group_id,
+                                ),
+                            )
+
+                        conn.execute(
+                            """UPDATE CallGroups
+                               SET group_status='pending_script_resolution',
+                                   last_error=?, updated_at=?
+                               WHERE call_group_id=?
+                                 AND group_status='grading'""",
+                            (
+                                analysis.get(
+                                    "calibration_selection_reason"
+                                ),
+                                utc_now(),
+                                group_id,
+                            ),
+                        )
+                        conn.commit()
+                        stats["requeued"] += 1
+
+                    else:
+                        if analysis.get("agent_name"):
+                            metadata["agent_name"] = analysis["agent_name"]
+
+                        if not metadata.get("client"):
+                            if analysis.get("selected_calibration"):
+                                metadata["selected_calibration"] = (
+                                    analysis["selected_calibration"]
+                                )
+
+                            client_name: str
+                            client_method: str
+                            client_name, client_method = resolve_client(
+                                metadata,
+                                transcript,
+                            )
+
+                            metadata["client"] = client_name
+                            metadata["client_resolution_method"] = (
+                                client_method
+                            )
+
+                            if client_name == "Unmapped Client":
+                                analysis["review_required"] = True
+                                analysis["unmapped_client"] = True
+
+                        save_evaluation(
+                            conn,
+                            group_id,
+                            metadata,
+                            transcript,
+                            analysis,
+                        )
+                        finish_group(conn, group_id)
+                        stats["groups_graded"] += 1
+
+            except Exception as exc:
+                traceback.print_exc()
+                conn.rollback()
+
+                error_result: dict[str, Any] = grading_failure_result(
+                    transcript,
+                    metadata,
+                    exc,
+                )
+
+                save_evaluation(
+                    conn,
+                    group_id,
+                    metadata,
+                    transcript,
+                    error_result,
+                )
 
                 print(
-                    f"Grading call_group_id={group_id} "
-                    f"with recording_ids="
-                    f"{metadata.get('recording_ids', [])}",
+                    json.dumps({
+                        "event": "grading_failed",
+                        "call_group_id": group_id,
+                        "grading_status": "REVIEW_REQUIRED",
+                        "error_type": type(exc).__name__,
+                    }),
                     flush=True,
                 )
-                analysis: dict = evaluate_routed_call(
-                    engine, transcript, metadata,
-                )
 
-                if analysis.get("script_resolution_status") == "pending_script_resolution":
-                    for member in members:
-                        try:
-                            member_metadata: dict[str, Any] = json.loads(member["metadata_json"] or "{}")
-                        except (TypeError, json.JSONDecodeError):
-                            member_metadata: dict[str, Any] = {}
-                        if not isinstance(member_metadata, dict):
-                            member_metadata = {}
-                        member_metadata.update({
-                            "script_resolution_status": "pending_script_resolution",
-                            "script_resolution_reason": analysis.get("calibration_selection_reason"),
-                        })
-                        conn.execute(
-                            "UPDATE IngestedRecordings SET metadata_json=?,updated_at=? WHERE ingestion_id=?",
-                            (json.dumps(member_metadata), utc_now(), member["ingestion_id"]),
-                        )
-                    conn.execute(
-                        "UPDATE CallGroups SET group_status='pending_script_resolution',last_error=?,updated_at=? WHERE call_group_id=?",
-                        (analysis.get("calibration_selection_reason"), utc_now(), group_id),
-                    )
-                    conn.commit()
-                    stats["requeued"] += 1
+                finish_group(
+                    conn,
+                    group_id,
+                    error=f"{type(exc).__name__}: {exc}"[:1000],
+                )
+                stats["groups_failed"] += 1
                     continue
 
                 if analysis.get("agent_name"):

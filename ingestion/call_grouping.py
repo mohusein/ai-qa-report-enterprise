@@ -7,6 +7,8 @@ import re
 import uuid
 import math
 from datetime import datetime, timedelta, timezone
+from typing import Any
+
 from config import CALL_GROUP_GAP_MINUTES, CALL_GROUP_QUIET_MINUTES, GRADING_MAX_ATTEMPTS
 from db import utc_now
 from transcript_segments import canonicalize_segments
@@ -49,7 +51,67 @@ def _recording_end(start: datetime | None, metadata: dict) -> datetime | None:
         duration = 0
     return start + timedelta(seconds=duration) if start else None
 
-def assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
+class ProcessingOwnershipExpired(RuntimeError):
+    pass
+
+def assign_recording_to_group(
+            conn,
+            row,
+            metadata: dict,
+            *,
+            processing_token: str,
+    ) -> tuple[str, str]:
+        """Check recording ownership and lock it while assigning its group."""
+        if not processing_token:
+            raise RuntimeError("Recording has no processing ownership token")
+
+        try:
+            row_lock: str = ""
+
+            if conn.backend == "postgres":
+                conn.execute("BEGIN")
+                row_lock = " FOR UPDATE"
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+
+            owned_recording = conn.execute(
+                """SELECT ingestion_id
+                   FROM IngestedRecordings
+                   WHERE ingestion_id=?
+                     AND processing_token=?
+                     AND status IN ('transcribing', 'processing')"""
+                + row_lock,
+                (
+                    row["ingestion_id"],
+                    processing_token,
+                ),
+            ).fetchone()
+
+            if owned_recording is None:
+                raise RuntimeError(
+                    "Processing ownership expired; recording was not grouped"
+                )
+
+            if conn.backend == "postgres":
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(?))",
+                    ("qa-grouping:" + str(row["source"]),),
+                )
+
+            result: tuple[str, str] = _assign_recording_to_group(
+                conn,
+                row,
+                metadata,
+            )
+
+            conn.commit()
+            return result
+
+        except Exception:
+            conn.rollback()
+            raise
+
+def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
     """Assign one persisted recording exactly once and return group ID/reason."""
     existing = conn.execute('SELECT call_group_id FROM CallGroupRecordings WHERE ingestion_id=?', (row['ingestion_id'],)).fetchone()
     if existing:
@@ -59,13 +121,24 @@ def assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
     end = _recording_end(start, metadata)
     phone = normalize_phone(metadata.get('lead_phone') or row['lead_phone'])
     agent = normalize_agent(metadata.get('agent_id') or metadata.get('agent_username') or row['agent_username'])
-    reliable_type = reliable_value = None
+    reliable_type: str | None = None
+    reliable_value: str | None = None
+    is_identifier_found: bool = False
+
     for identifier_type, column in RELIABLE_IDENTIFIERS:
-        value = metadata.get(identifier_type) or row[column]
-        if value not in (None, ''):
-            reliable_type, reliable_value = (identifier_type, str(value).strip())
-            break
+        if not is_identifier_found:
+            value: Any = metadata.get(identifier_type) or row[column]
+
+            if value is not None:
+                candidate_value: str = str(value).strip()
+
+                if candidate_value:
+                    reliable_type = identifier_type
+                    reliable_value = candidate_value
+                    is_identifier_found = True
+
     now = utc_now()
+
     expected = metadata.get('total_segments')
     try:
         expected = int(expected) if expected else None
@@ -104,17 +177,93 @@ def assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
     log.info('call_group_id=%s recording_id=%s reason=%s', group_id, row['record_id'], reason)
     return (group_id, reason)
 
-def store_segment_transcript(conn, ingestion_id: int, transcript: str, transcription_result=None) -> None:
-    provider = getattr(transcription_result, 'provider', None)
-    model = getattr(transcription_result, 'model', None)
-    language = getattr(transcription_result, 'language', None)
-    confidence = getattr(transcription_result, 'confidence', None)
-    fallback_used = bool(getattr(transcription_result, 'fallback_used', False))
-    raw_segments = transcription_result.segments_as_dicts() if transcription_result is not None else []
-    segments = canonicalize_segments(raw_segments)
-    log.info('transcript_segments ingestion_id=%s returned=%d stored_nonempty=%d', ingestion_id, len(raw_segments), len(segments))
-    conn.execute("UPDATE IngestedRecordings SET transcription_text=?,\n           transcription_status='completed', transcribed_at=?,\n           transcription_provider=?, transcription_model=?,\n           transcription_segments_json=?, transcription_language=?,\n           transcription_fallback_used=?, transcription_confidence=?, updated_at=?\n           WHERE ingestion_id=?", (transcript, utc_now(), provider, model, json.dumps(segments), language, int(fallback_used), confidence, utc_now(), ingestion_id))
-    conn.commit()
+def store_segment_transcript(
+    conn,
+    ingestion_id: int,
+    transcript: str,
+    transcription_result: Any = None,
+    *,
+    processing_token: str,
+) -> bool:
+    """Save the transcript only while this worker owns the recording."""
+    if not processing_token:
+        return False
+
+    provider: str | None = getattr(
+        transcription_result, "provider", None
+    )
+    model: str | None = getattr(
+        transcription_result, "model", None
+    )
+    language: str | None = getattr(
+        transcription_result, "language", None
+    )
+    confidence: float | None = getattr(
+        transcription_result, "confidence", None
+    )
+    is_fallback_used: bool = bool(
+        getattr(transcription_result, "fallback_used", False)
+    )
+
+    raw_segments: list[dict] = []
+
+    if transcription_result is not None:
+        raw_segments = transcription_result.segments_as_dicts()
+
+    segments: list[dict] = canonicalize_segments(raw_segments)
+    now: str = utc_now()
+
+    try:
+        cursor = conn.execute(
+            """UPDATE IngestedRecordings
+               SET transcription_text=?,
+                   transcription_status='completed',
+                   transcribed_at=?,
+                   transcription_provider=?,
+                   transcription_model=?,
+                   transcription_segments_json=?,
+                   transcription_language=?,
+                   transcription_fallback_used=?,
+                   transcription_confidence=?,
+                   updated_at=?
+               WHERE ingestion_id=?
+                 AND processing_token=?
+                 AND status IN ('transcribing', 'processing')""",
+            (
+                transcript,
+                now,
+                provider,
+                model,
+                json.dumps(segments),
+                language,
+                int(is_fallback_used),
+                confidence,
+                now,
+                ingestion_id,
+                processing_token,
+            ),
+        )
+
+        is_transcript_stored: bool = cursor.rowcount == 1
+
+        if is_transcript_stored:
+            conn.commit()
+            log.info(
+                "transcript_segments "
+                "ingestion_id=%s returned=%d stored_nonempty=%d",
+                ingestion_id,
+                len(raw_segments),
+                len(segments),
+            )
+        else:
+            conn.rollback()
+
+        return is_transcript_stored
+
+    except Exception:
+        conn.rollback()
+        raise
+
 
 def _clock(seconds) -> str:
     try:

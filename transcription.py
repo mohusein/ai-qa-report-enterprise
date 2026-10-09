@@ -6,6 +6,7 @@ import email.utils
 import math
 import mimetypes
 import random
+import wave
 import time
 from pathlib import Path
 from typing import Any, Protocol
@@ -35,7 +36,7 @@ class TranscriptionResult:
     model: str
     segments: list[TranscriptSegment] = field(default_factory=list)
     language: str | None = None
-    duration_seconds: int | None = None
+    duration_seconds: float | None = None
     fallback_used: bool = False
     confidence: float | None = None
     request_id: str | None = None
@@ -241,7 +242,7 @@ class XAITranscriptionProvider:
             words = payload.get('words') or []
             if not text or not isinstance(words, list):
                 raise ValueError('missing transcript or words')
-            segments = []
+            segments: list[TranscriptSegment] = []
             for word in words:
                 word_text = str(word.get('text') or word.get('word') or '').strip()
                 start = float(word['start'])
@@ -301,6 +302,7 @@ class XAITranscriptionProvider:
 class OpenAITranscriptionProvider:
     name = 'openai'
 
+    # -- constuctor
     def __init__(self, model: str | None=None):
         self.model = model or config.TRANSCRIPTION_MODEL
 
@@ -367,7 +369,18 @@ class OpenAITranscriptionProvider:
         try:
             duration_seconds = max(0, round(float(duration))) if duration is not None else None
         except (TypeError, ValueError):
-            duration_seconds = None
+
+            duration_seconds: float | None = None
+
+            if duration is not None:
+                duration_seconds = float(duration)
+
+                if (
+                        not math.isfinite(duration_seconds)
+                        or duration_seconds < 0
+                ):
+                    raise ValueError("Invalid transcription duration")
+
         language = _value(response, 'language')
         return TranscriptionResult(
             text=_turn_text(
@@ -391,6 +404,7 @@ class LocalWhisperTranscriptionProvider:
 
     name = "local_whisper"
 
+    # -- constuctor
     def __init__(self, model: str | None = None):
         self.model = model or config.LOCAL_WHISPER_MODEL
 
@@ -446,41 +460,50 @@ class LocalWhisperTranscriptionProvider:
         segments = []
 
         for segment in raw_segments:
-            text = str(segment.text or "").strip()
+            text: str = str(segment.text or "").strip()
 
-            if not text:
-                continue
-
-            segments.append(
-                TranscriptSegment(
-                    speaker="UNKNOWN",
-                    text=text,
-                    start=float(segment.start),
-                    end=float(segment.end),
-                    avg_logprob=getattr(
-                        segment, "avg_logprob", None
-                    ),
-                    no_speech_probability=getattr(
-                        segment, "no_speech_prob", None
-                    ),
+            if text:
+                segments.append(
+                    TranscriptSegment(
+                        speaker="UNKNOWN",
+                        text=text,
+                        start=float(segment.start),
+                        end=float(segment.end),
+                        avg_logprob=getattr(
+                            segment, "avg_logprob", None
+                        ),
+                        no_speech_probability=getattr(
+                            segment, "no_speech_prob", None
+                        ),
+                    )
                 )
-            )
 
         flat_text = " ".join(segment.text for segment in segments)
 
-        duration = getattr(info, "duration", None)
+        duration: object = getattr(info, "duration", None)
 
-        if duration is None and segments:
-            duration = max(segment.end or 0 for segment in segments)
+        if duration is None:
+            if Path(audio_path).suffix.lower() == ".wav":
+                with wave.open(audio_path, "rb") as audio:
+                    duration = (
+                            audio.getnframes() / audio.getframerate()
+                    )
 
-        duration_seconds = None
+        duration_seconds: float | None = None
+
         if duration is not None:
-            duration_seconds = max(0, round(float(duration)))
+            duration_seconds = float(duration)
 
-        language = (
-            getattr(info, "language", None)
-            or config.TRANSCRIPTION_LANGUAGE
-            or None
+            if (
+                    not math.isfinite(duration_seconds)
+                    or duration_seconds < 0
+            ):
+                raise ValueError("Invalid transcription duration")
+
+        language: str | None = (
+                getattr(info, "language", None)
+                or config.TRANSCRIPTION_LANGUAGE
+                or None
         )
 
         return TranscriptionResult(
@@ -493,8 +516,6 @@ class LocalWhisperTranscriptionProvider:
         )
 
 
-
-
 class WhisperServiceUnavailable(RuntimeError):
     """The replaceable remote Whisper worker cannot currently accept work."""
 
@@ -504,6 +525,7 @@ class WhisperServiceError(RuntimeError):
 class RemoteWhisperTranscriptionProvider:
     name = 'whisper_api'
 
+    # -- constuctor
     def __init__(self, model: str | None=None):
         self.model = model or config.TRANSCRIPTION_MODEL or 'remote'
 
@@ -683,8 +705,22 @@ def _provider(name: str) -> TranscriptionProvider:
         "TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', 'xai', or 'deepgram'."
     )
 
-def transcribe_audio(audio_path: str, metadata: dict | None=None) -> TranscriptionResult:
-    prompt = build_transcription_prompt(metadata)
+def transcribe_audio(
+    audio_path: str,
+    metadata: dict | None = None,
+) -> TranscriptionResult:
+
+    source: Path = Path(audio_path).expanduser().resolve()
+
+    if not source.is_file():
+        raise FileNotFoundError(f"Audio file not found: {source}")
+
+    if source.stat().st_size == 0:
+        raise ValueError(f"Audio file is empty: {source}")
+
+    audio_path = str(source)
+    prompt: str = build_transcription_prompt(metadata)
+
     primary = _provider(config.TRANSCRIPTION_PROVIDER)
     try:
         return primary.transcribe(audio_path, prompt=prompt)

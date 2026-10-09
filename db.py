@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import sqlite3
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 
 import config
@@ -59,6 +60,9 @@ _INGESTION_GROUP_COLUMNS = {
     "agent_correlation_method": "TEXT",
     "agent_correlation_reason": "TEXT",
     "agent_correlated_at": "TEXT",
+    "next_attempt_at": "TEXT",
+    "processing_token": "TEXT",
+    "backup_status": "TEXT NOT NULL DEFAULT 'pending'",
 }
 
 
@@ -168,7 +172,7 @@ class DatabaseConnection:
     def rollback(self):
         self.raw.rollback()
 
-    def close(self):
+    def close(self) -> None:
         self.raw.close()
 
 
@@ -965,27 +969,82 @@ ALLOWED_STATUSES = {
 }
 
 
-def update_ingestion_status(conn, ingestion_id, status, *, checksum=None,
-                            local_path=None, error=None):
+def update_ingestion_status(
+    conn,
+    ingestion_id,
+    status,
+    *,
+    checksum=None,
+    local_path=None,
+    error=None,
+    processing_token: str | None = None,
+) -> bool:
     if status not in ALLOWED_STATUSES:
         raise ValueError(f"Invalid ingestion status: {status}")
-    conn.execute(
-        """UPDATE IngestedRecordings SET status=?,
-           checksum_sha256=COALESCE(?, checksum_sha256),
-           local_path=COALESCE(?, local_path), last_error=?,
-           attempts=attempts + CASE WHEN ? IN ('downloading','transcribing','processing') THEN 1 ELSE 0 END,
-           download_attempts=download_attempts + CASE WHEN ?='downloading' THEN 1 ELSE 0 END,
-           processing_attempts=processing_attempts + CASE WHEN ? IN ('transcribing','processing') THEN 1 ELSE 0 END,
-           next_attempt_at=NULL, updated_at=? WHERE ingestion_id=?""",
-        (status, checksum, local_path, error, status, status, status, utc_now(), ingestion_id),
+
+    ownership_condition: str
+    ownership_parameters: tuple
+
+    if processing_token is None:
+        ownership_condition = "processing_token IS NULL"
+        ownership_parameters = ()
+    elif processing_token:
+        ownership_condition = "processing_token=?"
+        ownership_parameters = (processing_token,)
+    else:
+        return False
+
+    cursor = conn.execute(
+        """UPDATE IngestedRecordings
+           SET status=?,
+               checksum_sha256=COALESCE(?, checksum_sha256),
+               local_path=COALESCE(?, local_path),
+               last_error=?,
+               attempts=COALESCE(attempts, 0)
+                   + CASE WHEN ? IN ('downloading','transcribing','processing')
+                          THEN 1 ELSE 0 END,
+               download_attempts=COALESCE(download_attempts, 0)
+                   + CASE WHEN ?='downloading' THEN 1 ELSE 0 END,
+               processing_attempts=COALESCE(processing_attempts, 0)
+                   + CASE WHEN ? IN ('transcribing','processing')
+                          THEN 1 ELSE 0 END,
+               processing_token=CASE
+                   WHEN ? IN ('transcribing','processing')
+                   THEN processing_token
+                   ELSE NULL
+               END,
+               next_attempt_at=NULL,
+               updated_at=?
+           WHERE ingestion_id=? AND """ + ownership_condition,
+        (
+            status,
+            checksum,
+            local_path,
+            error,
+            status,
+            status,
+            status,
+            status,
+            utc_now(),
+            ingestion_id,
+        ) + ownership_parameters,
     )
-    conn.commit()
+
+    updated: bool = cursor.rowcount == 1
+
+    if updated:
+        conn.commit()
+    else:
+        conn.rollback()
+
+    return updated
 
 
 def recover_stale_processing(conn, stale_minutes: int):
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
     cursor = conn.execute(
         """UPDATE IngestedRecordings SET status='queued',
+           processing_token=NULL,
            last_error='Worker lease expired; returned to queue',
            processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
            next_attempt_at=?, updated_at=?
@@ -997,17 +1056,19 @@ def recover_stale_processing(conn, stale_minutes: int):
 
 
 def claim_ingestion_batch(conn, limit: int, max_attempts: int):
-    """Atomically claim downloaded work on SQLite or PostgreSQL."""
+    """Atomically claim work and return its ownership token."""
     if limit <= 0 or max_attempts <= 0:
         return []
+
     try:
         if conn.backend == "postgres":
             conn.execute("BEGIN")
-            lock = " FOR UPDATE SKIP LOCKED"
+            lock: str = " FOR UPDATE SKIP LOCKED"
         else:
             conn.execute("BEGIN IMMEDIATE")
             lock = ""
-        now = utc_now()
+
+        now: str = utc_now()
         rows = conn.execute(
             """SELECT * FROM IngestedRecordings
                WHERE status IN ('queued','failed','downloaded','process_failed')
@@ -1020,32 +1081,88 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
                LIMIT ?""" + lock,
             (max_attempts, now, limit),
         ).fetchall()
+
+        claimed_rows: list = []
+
         for row in rows:
+            processing_token: str = uuid4().hex
+
             conn.execute(
-                """UPDATE IngestedRecordings SET status='transcribing',
-                   processing_attempts=COALESCE(processing_attempts, 0)+1,
-                   attempts=COALESCE(attempts, 0)+1,
-                   last_error=NULL, next_attempt_at=NULL, updated_at=?
+                """UPDATE IngestedRecordings
+                   SET status='transcribing',
+                       processing_token=?,
+                       processing_attempts=COALESCE(processing_attempts, 0)+1,
+                       attempts=COALESCE(attempts, 0)+1,
+                       last_error=NULL,
+                       next_attempt_at=NULL,
+                       updated_at=?
                    WHERE ingestion_id=?""",
-                (now, row["ingestion_id"]),
+                (processing_token, now, row["ingestion_id"]),
             )
+
+            claimed_row = conn.execute(
+                """SELECT * FROM IngestedRecordings
+                   WHERE ingestion_id=? AND processing_token=?""",
+                (row["ingestion_id"], processing_token),
+            ).fetchone()
+
+            if claimed_row is None:
+                raise RuntimeError("Claimed recording could not be retrieved")
+
+            claimed_rows.append(claimed_row)
+
         conn.commit()
-        return rows
+        return claimed_rows
+
     except Exception:
         conn.rollback()
         raise
 
 
-def requeue_ingestion(conn, ingestion_id: int, error: str, retry_seconds: int) -> None:
-    """Return transient transcription failures to the queue without exhausting attempts."""
-    retry_at = (datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)).isoformat()
-    conn.execute(
-        """UPDATE IngestedRecordings SET status='queued', last_error=?,
-           processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
-           next_attempt_at=?, updated_at=? WHERE ingestion_id=?""",
-        (error[:1000], retry_at, utc_now(), ingestion_id),
+def requeue_ingestion(
+    conn,
+    ingestion_id: int,
+    error: str,
+    retry_seconds: int,
+    *,
+    processing_token: str,
+) -> bool:
+    """Requeue a transient failure only while the worker owns it."""
+    if not processing_token:
+        return False
+
+    retry_at: str = (
+        datetime.now(timezone.utc)
+        + timedelta(seconds=retry_seconds)
+    ).isoformat()
+
+    cursor = conn.execute(
+        """UPDATE IngestedRecordings
+           SET status='queued',
+               processing_token=NULL,
+               last_error=?,
+               next_attempt_at=?,
+               updated_at=?
+           WHERE ingestion_id=?
+             AND processing_token=?
+             AND status IN ('transcribing', 'processing')""",
+        (
+            error[:1000],
+            retry_at,
+            utc_now(),
+            ingestion_id,
+            processing_token,
+        ),
     )
-    conn.commit()
+
+    is_requeued: bool = cursor.rowcount == 1
+
+    if is_requeued:
+        conn.commit()
+    else:
+        conn.rollback()
+
+    return is_requeued
 
 
 def save_evaluation(
@@ -1119,12 +1236,26 @@ def _save_evaluation(
     if needs_review:
         score = None
 
-    is_gradable: bool = (
-        analysis.get("is_gradable") is not False
-        and call_type not in {
-            "VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CALLBACK_REQUEST",
-        }
+    is_requeued: bool = requeue_ingestion(
+        worker_conn,
+        ingestion_id,
+        f"{type(exc).__name__}: {exc}"[:1000],
+        WHISPER_RETRY_SECONDS,
+        processing_token=processing_token,
     )
+
+    if is_requeued:
+        return recording_failure_result(
+            ingestion_id,
+            str(exc),
+            requeued=True,
+        )
+    else:
+        return recording_failure_result(
+            ingestion_id,
+            "Processing ownership expired; recording was not requeued.",
+        )
+
     final_status: str = (
         "REVIEW_REQUIRED" if needs_review else determine_final_result(
             score,

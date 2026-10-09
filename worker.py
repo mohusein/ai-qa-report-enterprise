@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
+import traceback
 from pathlib import Path
+from typing import Any
 
 from engine import QAEngine
 from client_resolution import resolve_client
@@ -21,6 +24,7 @@ from db import (
     save_evaluation,
     update_ingestion_status,
 )
+from ingestion.worker import recording_failure_result, RecordingHeartbeat
 from transcription import WhisperServiceUnavailable
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
@@ -164,16 +168,19 @@ def process_downloaded_batch(
                     None,
                 )
 
-            store_segment_transcript(
+            transcript_stored: bool = store_segment_transcript(
                 worker_conn,
                 ingestion_id,
                 transcript,
-                getattr(
-                    engine,
-                    "last_transcription_result",
-                    None,
-                ),
+                getattr(engine, "last_transcription_result", None),
+                processing_token=row["processing_token"],
             )
+
+            if not transcript_stored:
+                return recording_failure_result(
+                    ingestion_id,
+                    "Processing ownership expired; transcript was not saved.",
+                )
 
             group_id, reason = assign_recording_to_group(
                 worker_conn,
@@ -258,31 +265,58 @@ def process_downloaded_batch(
             as_completed,
         )
 
-        max_workers = min(3, len(rows))
+        max_workers: int = min(3, len(rows))
 
         if max_workers > 0:
-            with ThreadPoolExecutor(
-                max_workers=max_workers,
-                thread_name_prefix="qa-worker",
-            ) as executor:
+            stale_seconds: float = (
+                    float(INGESTION_WORKER_STALE_MINUTES) * 60.0
+            )
 
-                futures = [
-                    executor.submit(
-                        process_one_record,
-                        row,
-                    )
-                    for row in rows
-                ]
+            if (
+                    not math.isfinite(stale_seconds)
+                    or stale_seconds <= 0
+            ):
+                raise ValueError(
+                    "INGESTION_WORKER_STALE_MINUTES must be positive"
+                )
 
-                for future in as_completed(futures):
-                    result = future.result()
+            heartbeat_interval: float = min(
+                30.0,
+                stale_seconds / 3.0,
+            )
+            heartbeat: RecordingHeartbeat = RecordingHeartbeat(
+                rows,
+                heartbeat_interval,
+            )
 
-                    if result["success"]:
-                        stats["completed"] += 1
-                    elif result.get("requeued"):
-                        stats["requeued"] += 1
-                    else:
-                        stats["failed"] += 1
+            heartbeat.start()
+
+            try:
+                with ThreadPoolExecutor(
+                        max_workers=max_workers,
+                        thread_name_prefix="qa-worker",
+                ) as executor:
+                    futures: list = [
+                        executor.submit(process_one_record, row)
+                        for row in rows
+                    ]
+
+                    for future in as_completed(futures):
+                        try:
+                            result: dict[str, Any] = future.result()
+
+                            if result["success"]:
+                                stats["completed"] += 1
+                            elif result.get("requeued"):
+                                stats["requeued"] += 1
+                            else:
+                                stats["failed"] += 1
+
+                        except Exception:
+                            traceback.print_exc()
+                            stats["failed"] += 1
+            finally:
+                heartbeat.stop()
 
         # ---------------------------------------------------------
         # GROUP GRADING

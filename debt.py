@@ -1,4 +1,4 @@
-from .base import Profile, coaching, critical
+from base import Profile, coaching, critical
 
 PROFILE = Profile("DEBT", "Debt Relief Handout 8.6.26", "DEBT-RELIEF-2026-08-06-v1", (
     critical("DEBT_RECORDED_LINE", "Recorded-line disclosure at the beginning", "Agent must give the recorded-line disclosure at the beginning."),
