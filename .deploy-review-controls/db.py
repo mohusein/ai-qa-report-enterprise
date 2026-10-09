@@ -283,7 +283,7 @@ CREATE TABLE IF NOT EXISTS CallGroups (
     conversation_date TEXT, first_segment_started_at TEXT,
     last_segment_ended_at TEXT, latest_segment_received_at TEXT NOT NULL,
     expected_segment_count INTEGER, group_status TEXT NOT NULL DEFAULT 'accumulating',
-    ready_after TEXT NOT NULL, combined_transcript TEXT,
+    ready_after TEXT NOT NULL, combined_transcript TEXT, grading_token TEXT,
     last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS CallGroupRecordings (

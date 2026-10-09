@@ -139,11 +139,18 @@ def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
 
     now = utc_now()
 
-    expected = metadata.get('total_segments')
-    try:
-        expected = int(expected) if expected else None
-    except (TypeError, ValueError):
-        expected = None
+    expected: int | None = None
+    raw_expected: Any = metadata.get("total_segments")
+
+    if raw_expected is not None and not isinstance(raw_expected, bool):
+        try:
+            candidate_expected: int = int(str(raw_expected).strip())
+
+            if candidate_expected > 0:
+                expected = candidate_expected
+        except (TypeError, ValueError, OverflowError):
+            expected = None
+
     quiet_minutes = 0 if source == 'dashboard_upload' else CALL_GROUP_QUIET_MINUTES
     quiet_until = (datetime.now(timezone.utc) + timedelta(minutes=quiet_minutes)).isoformat()
     segment_number = metadata.get('segment_number')
@@ -170,8 +177,18 @@ def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
         missing = [name for name, value in (('caller', phone), ('agent', agent), ('timestamp', start)) if not value]
         reason = 'Recording isolated because fallback metadata is missing: ' + ', '.join(missing)
     conversation_date = start.date().isoformat() if start else None
-    conn.execute("INSERT INTO CallGroups\n           (call_group_id, source, source_conversation_id, source_identifier_type,\n            grouping_method, grouping_reason, normalized_caller_phone,\n            normalized_agent_id, conversation_date, first_segment_started_at,\n            last_segment_ended_at, latest_segment_received_at,\n            expected_segment_count, group_status, ready_after, created_at, updated_at)\n           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'accumulating',?,?,?)\n           ON CONFLICT(call_group_id) DO UPDATE SET\n            first_segment_started_at=CASE\n              WHEN excluded.first_segment_started_at < CallGroups.first_segment_started_at\n                OR CallGroups.first_segment_started_at IS NULL\n              THEN excluded.first_segment_started_at ELSE CallGroups.first_segment_started_at END,\n            last_segment_ended_at=CASE\n              WHEN excluded.last_segment_ended_at > CallGroups.last_segment_ended_at\n                OR CallGroups.last_segment_ended_at IS NULL\n              THEN excluded.last_segment_ended_at ELSE CallGroups.last_segment_ended_at END,\n            latest_segment_received_at=excluded.latest_segment_received_at,\n            expected_segment_count=COALESCE(excluded.expected_segment_count, CallGroups.expected_segment_count),\n            group_status='accumulating', ready_after=excluded.ready_after,\n            grouping_reason=excluded.grouping_reason, updated_at=excluded.updated_at", (group_id, source, reliable_value, reliable_type, method, reason, phone, agent, conversation_date, start.isoformat() if start else None, end.isoformat() if end else None, now, expected, quiet_until, now, now))
-    conn.execute('INSERT INTO CallGroupRecordings(call_group_id, ingestion_id, created_at) VALUES (?,?,?)', (group_id, row['ingestion_id'], now))
+    conn.execute("INSERT INTO CallGroups\n           (call_group_id, source, source_conversation_id, source_identifier_type,\n            grouping_method, grouping_reason, normalized_caller_phone,\n            normalized_agent_id, conversation_date, first_segment_started_at,\n            last_segment_ended_at, latest_segment_received_at,\n            expected_segment_count, group_status, ready_after, created_at, updated_at)\n           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'accumulating',?,?,?)\n           ON CONFLICT(call_group_id) DO UPDATE SET\n            first_segment_started_at=CASE\n              WHEN excluded.first_segment_started_at < CallGroups.first_segment_started_at\n                OR CallGroups.first_segment_started_at IS NULL\n              THEN excluded.first_segment_started_at ELSE CallGroups.first_segment_started_at END,\n            last_segment_ended_at=CASE\n              WHEN excluded.last_segment_ended_at > CallGroups.last_segment_ended_at\n                OR CallGroups.last_segment_ended_at IS NULL\n              THEN excluded.last_segment_ended_at ELSE CallGroups.last_segment_ended_at END,\n            latest_segment_received_at=excluded.latest_segment_received_at,\n          expected_segment_count=CASE WHEN CallGroups.expected_segment_count IS NULL OR excluded.expected_segment_count > CallGroups.expected_segment_count THEN excluded.expected_segment_count ELSE CallGroups.expected_segment_count END, \n            group_status='accumulating', ready_after=excluded.ready_after,\n            grouping_reason=excluded.grouping_reason, updated_at=excluded.updated_at", (group_id, source, reliable_value, reliable_type, method, reason, phone, agent, conversation_date, start.isoformat() if start else None, end.isoformat() if end else None, now, expected, quiet_until, now, now))
+    conn.execute(
+        """INSERT INTO CallGroupRecordings
+           (call_group_id, ingestion_id, segment_order, created_at)
+           VALUES (?, ?, ?, ?)""",
+        (
+            group_id,
+            row["ingestion_id"],
+            segment_number,
+            now,
+        ),
+    )
     conn.execute('UPDATE IngestedRecordings SET call_group_id=?, call_ended_at=?,\n           normalized_caller_phone=?, normalized_agent_id=?, updated_at=?\n           WHERE ingestion_id=?', (group_id, end.isoformat() if end else None, phone, agent, now, row['ingestion_id']))
     conn.commit()
     log.info('call_group_id=%s recording_id=%s reason=%s', group_id, row['record_id'], reason)
@@ -274,66 +291,273 @@ def _clock(seconds) -> str:
     minutes, secs = divmod(remainder, 60)
     return f'{hours:02d}:{minutes:02d}:{secs:02d}'
 
-def _timestamped_transcript(row, offset_seconds: float) -> tuple[str, float]:
-    """Render stored Whisper segments in readable 30-second evidence windows."""
+def _timestamped_transcript(
+    row: Any,
+    offset_seconds: float,
+) -> tuple[str, float]:
+    """Render valid stored segments in 30-second evidence windows."""
+    if not math.isfinite(offset_seconds) or offset_seconds < 0:
+        raise ValueError("Invalid recording timestamp offset")
+
     try:
-        segments = json.loads(row['transcription_segments_json'] or '[]')
-    except (TypeError, json.JSONDecodeError):
+        segments: Any = json.loads(
+            row["transcription_segments_json"] or "[]"
+        )
+    except (TypeError, ValueError):
         segments = []
-    usable = canonicalize_segments(segments)
-    if not usable:
-        return (row['transcription_text'] or '', 0)
-    lines, words = ([], [])
-    window_start = None
-    active_speaker = None
-    maximum_end = 0.0
 
-    def flush():
-        if words:
-            speaker = f'{active_speaker}: ' if active_speaker else ''
-            lines.append(f"[{_clock(offset_seconds + (window_start or 0))}] {speaker}{' '.join(words)}")
+    if not isinstance(segments, list):
+        segments = []
+
+    usable: list[dict] = canonicalize_segments(segments)
+    lines: list[str] = []
+    words: list[str] = []
+    window_start: float | None = None
+    active_speaker: str | None = None
+    maximum_end: float = 0.0
+
+    def flush() -> None:
+        if words and window_start is not None:
+            speaker_prefix: str = (
+                f"{active_speaker}: " if active_speaker else ""
+            )
+            lines.append(
+                f"[{_clock(offset_seconds + window_start)}] "
+                f"{speaker_prefix}{' '.join(words)}"
+            )
+
     for item in usable:
-        try:
-            start = max(0.0, float(item.get('start_seconds') or 0))
-            end = max(start, float(item.get('end_seconds') or start))
-        except (TypeError, ValueError):
-            start, end = (0.0, 0.0)
-        maximum_end = max(maximum_end, end)
-        speaker = str(item.get('speaker_label') or 'Unknown speaker').strip()
-        if words and (speaker != active_speaker or start - (window_start or 0) >= 30):
-            flush()
-            words = []
-            window_start = None
-        if window_start is None:
-            window_start = start
-            active_speaker = speaker
-        words.append(str(item['text']).strip())
-    flush()
-    return ('\n'.join(lines), maximum_end)
+        start: float | None = None
+        end: float | None = None
 
-def claim_ready_groups(conn, limit: int) -> list:
-    now = utc_now()
-    if conn.backend == 'postgres':
-        conn.execute('BEGIN')
-        lock = ' FOR UPDATE SKIP LOCKED'
-    else:
-        conn.execute('BEGIN IMMEDIATE')
-        lock = ''
-    rows = conn.execute("\n        SELECT g.*\n        FROM CallGroups g\n        WHERE g.group_status IN ('accumulating', 'grade_failed')\n          AND g.grading_attempts < ?\n          AND (\n                (\n                    g.expected_segment_count IS NOT NULL\n                    AND g.expected_segment_count > 0\n                    AND g.expected_segment_count <= (\n                        SELECT COUNT(*)\n                        FROM CallGroupRecordings m\n                        WHERE m.call_group_id = g.call_group_id\n                    )\n                    AND NOT EXISTS (\n                        SELECT 1\n                        FROM CallGroupRecordings m\n                        JOIN IngestedRecordings r\n                          ON r.ingestion_id = m.ingestion_id\n                        WHERE m.call_group_id = g.call_group_id\n                         AND COALESCE(r.transcription_status, '') <> 'completed'\n                        )\n                )\n                OR\n                (\n                    g.expected_segment_count IS NULL\n                    AND g.ready_after <= ?\n                    AND NOT EXISTS (\n                        SELECT 1\n                        FROM CallGroupRecordings m\n                        JOIN IngestedRecordings r\n                          ON r.ingestion_id = m.ingestion_id\n                        WHERE m.call_group_id = g.call_group_id\n                          AND COALESCE(\n                              r.transcription_status,\n                              ''\n                          ) <> 'completed'\n                    )\n                )\n          )\n        ORDER BY g.ready_after\n        LIMIT ?\n        " + lock, (GRADING_MAX_ATTEMPTS, now, limit)).fetchall()
-    for row in rows:
-        conn.execute("\n            UPDATE CallGroups\n            SET group_status='grading',\n                grading_attempts=grading_attempts+1,\n                updated_at=?\n            WHERE call_group_id=?\n            ", (now, row['call_group_id']))
-    conn.commit()
-    return rows
+        raw_start: Any = item.get("start_seconds")
+        raw_end: Any = item.get("end_seconds")
+
+        if (
+            not isinstance(raw_start, bool)
+            and not isinstance(raw_end, bool)
+        ):
+            try:
+                start = float(raw_start)
+                end = float(raw_end)
+            except (TypeError, ValueError, OverflowError):
+                start = None
+                end = None
+
+        is_valid_segment: bool = (
+            start is not None
+            and end is not None
+            and math.isfinite(start)
+            and math.isfinite(end)
+            and start >= 0
+            and end > start
+        )
+
+        if is_valid_segment:
+            text: str = str(item.get("text") or "").strip()
+
+            if text:
+                maximum_end = max(maximum_end, end)
+                speaker: str = str(
+                    item.get("speaker_label") or "Unknown speaker"
+                ).strip()
+
+                is_new_window: bool = (
+                    bool(words)
+                    and (
+                        speaker != active_speaker
+                        or (
+                            window_start is not None
+                            and start - window_start >= 30
+                        )
+                    )
+                )
+
+                if is_new_window:
+                    flush()
+                    words = []
+                    window_start = None
+
+                if window_start is None:
+                    window_start = start
+                    active_speaker = speaker
+
+                words.append(text)
+
+    flush()
+
+    if lines:
+        return "\n".join(lines), maximum_end
+
+    return str(row["transcription_text"] or ""), 0.0
+
+
+def claim_ready_groups(conn, limit: int) -> list[Any]:
+    """Atomically claim complete groups and return their grading tokens."""
+    if limit <= 0:
+        return []
+
+    now: str = utc_now()
+    claimed_rows: list[Any] = []
+
+    try:
+        lock: str = ""
+
+        if conn.backend == "postgres":
+            conn.execute("BEGIN")
+            lock = " FOR UPDATE SKIP LOCKED"
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+
+        rows: list[Any] = conn.execute(
+            """SELECT g.*
+               FROM CallGroups g
+               WHERE g.group_status IN ('accumulating', 'grade_failed')
+                 AND COALESCE(g.grading_attempts, 0) < ?
+                 AND EXISTS (
+                     SELECT 1
+                     FROM CallGroupRecordings m
+                     WHERE m.call_group_id = g.call_group_id
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM CallGroupRecordings m
+                     JOIN IngestedRecordings r
+                       ON r.ingestion_id = m.ingestion_id
+                     WHERE m.call_group_id = g.call_group_id
+                       AND (
+                           COALESCE(r.transcription_status, '') <> 'completed'
+                           OR r.processing_token IS NOT NULL
+                       )
+                 )
+                 AND (
+                     (
+                         g.expected_segment_count > 0
+                         AND g.expected_segment_count <= (
+                             SELECT COUNT(*)
+                             FROM CallGroupRecordings m
+                             WHERE m.call_group_id = g.call_group_id
+                         )
+                     )
+                     OR (
+                         g.expected_segment_count IS NULL
+                         AND g.ready_after <= ?
+                     )
+                 )
+               ORDER BY g.ready_after
+               LIMIT ?"""
+            + lock,
+            (
+                GRADING_MAX_ATTEMPTS,
+                now,
+                limit,
+            ),
+        ).fetchall()
+
+        for row in rows:
+            group_id: str = row["call_group_id"]
+            grading_token: str = uuid.uuid4().hex
+
+            cursor = conn.execute(
+                """UPDATE CallGroups
+                   SET group_status='grading',
+                       grading_attempts=COALESCE(grading_attempts, 0)+1,
+                       grading_token=?,
+                       updated_at=?
+                   WHERE call_group_id=?
+                     AND group_status IN ('accumulating', 'grade_failed')""",
+                (
+                    grading_token,
+                    now,
+                    group_id,
+                ),
+            )
+
+            if cursor.rowcount != 1:
+                raise RuntimeError(
+                    f"Could not claim grading group: {group_id}"
+                )
+
+            claimed_row = conn.execute(
+                """SELECT *
+                   FROM CallGroups
+                   WHERE call_group_id=?
+                     AND grading_token=?
+                     AND group_status='grading'""",
+                (
+                    group_id,
+                    grading_token,
+                ),
+            ).fetchone()
+
+            if claimed_row is None:
+                raise RuntimeError(
+                    f"Claimed grading group could not be retrieved: {group_id}"
+                )
+
+            claimed_rows.append(claimed_row)
+
+        conn.commit()
+        return claimed_rows
+
+    except Exception:
+        conn.rollback()
+        raise
 
 def recover_stale_grading(conn, stale_minutes: int) -> int:
-    """Return grading leases abandoned by an interrupted worker to retry state."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
-    cursor = conn.execute("UPDATE CallGroups SET group_status='grade_failed',\n           last_error='Grading lease expired; returned to queue', updated_at=?\n           WHERE group_status='grading' AND updated_at < ?", (utc_now(), cutoff))
-    conn.commit()
-    return cursor.rowcount
+    """Release expired grading claims while preserving attempt counts."""
+    if stale_minutes <= 0:
+        raise ValueError("stale_minutes must be positive")
+
+    now: datetime = datetime.now(timezone.utc)
+    cutoff: str = (
+        now - timedelta(minutes=stale_minutes)
+    ).isoformat()
+
+    try:
+        cursor = conn.execute(
+            """UPDATE CallGroups
+               SET group_status='grade_failed',
+                   grading_token=NULL,
+                   last_error='Grading lease expired; retry required',
+                   updated_at=?
+               WHERE group_status='grading'
+                 AND updated_at < ?""",
+            (
+                now.isoformat(),
+                cutoff,
+            ),
+        )
+
+        recovered_count: int = cursor.rowcount
+        conn.commit()
+        return recovered_count
+
+    except Exception:
+        conn.rollback()
+        raise
 
 def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict]:
-    rows = conn.execute('SELECT r.*, m.segment_order FROM CallGroupRecordings m\n           JOIN IngestedRecordings r ON r.ingestion_id=m.ingestion_id\n           WHERE m.call_group_id=?\n           ORDER BY CASE WHEN r.segment_number IS NULL THEN 1 ELSE 0 END,\n                    r.segment_number,\n                    CASE WHEN r.call_started_at IS NULL THEN 1 ELSE 0 END,\n                    r.call_started_at, r.ingestion_id', (call_group_id,)).fetchall()
+    rows = conn.execute(
+        """SELECT r.*, m.segment_order
+           FROM CallGroupRecordings m
+           JOIN IngestedRecordings r
+             ON r.ingestion_id=m.ingestion_id
+           WHERE m.call_group_id=?
+           ORDER BY
+               CASE
+                   WHEN COALESCE(m.segment_order, r.segment_number)
+                        IS NULL THEN 1
+                   ELSE 0
+               END,
+               COALESCE(m.segment_order, r.segment_number),
+               CASE WHEN r.call_started_at IS NULL THEN 1 ELSE 0 END,
+               r.call_started_at,
+               r.ingestion_id""",
+        (call_group_id,),
+    ).fetchall()
+
+
     sections = []
     combined_segments = []
     recording_offset = 0.0
@@ -341,7 +565,9 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
     total_audio_duration = 0.0
     for index, row in enumerate(rows, 1):
         recording_id = row['record_id'] or row['ingestion_id']
-        segment_number = row['segment_number'] or index
+        segment_number: int = (
+                row["segment_order"] or row["segment_number"] or index
+        )
         rendered, segment_duration = _timestamped_transcript(row, recording_offset)
         try:
             stored_segments = json.loads(row['transcription_segments_json'] or '[]')
@@ -349,17 +575,64 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
             stored_segments = []
         canonical_stored = canonicalize_segments(stored_segments)
         for stored in canonical_stored:
-            try:
-                start = recording_offset + float(stored.get('start_seconds') or 0)
-                end = recording_offset + float(stored.get('end_seconds') or stored.get('start_seconds') or 0)
-            except (TypeError, ValueError):
-                valid_segment = False
-            else:
-                valid_segment = True
-            if valid_segment:
-                combined_segments.append({'ingestion_id': row['ingestion_id'], 'recording_id': recording_id, 'start': start, 'end': max(start, end), 'recording_start_seconds': float(stored.get('start_seconds') or 0), 'text': str(stored.get('text') or '').strip(), 'speaker': stored.get('speaker_label') or 'Unknown speaker', 'speaker_id': stored.get('speaker_id'), 'speaker_role': stored.get('speaker_role'), 'speaker_label': stored.get('speaker_label'), 'confidence': stored.get('confidence'), 'words': stored.get('words') if isinstance(stored.get('words'), list) else []})
-        sections.append(f"--- Segment {segment_number} | recording_id={recording_id} | agent={row['agent_username'] or 'unknown'} | started={row['call_started_at'] or 'unknown'} ---\n{rendered}")
-        conn.execute('UPDATE CallGroupRecordings SET segment_order=? WHERE ingestion_id=?', (index, row['ingestion_id']))
+            local_start: float | None = None
+            local_end: float | None = None
+            raw_start: Any = stored.get("start_seconds")
+            raw_end: Any = stored.get("end_seconds")
+
+            if (
+                    not isinstance(raw_start, bool)
+                    and not isinstance(raw_end, bool)
+            ):
+                try:
+                    local_start = float(raw_start)
+                    local_end = float(raw_end)
+                except (TypeError, ValueError, OverflowError):
+                    local_start = None
+                    local_end = None
+
+            is_valid_segment: bool = (
+                    local_start is not None
+                    and local_end is not None
+                    and math.isfinite(local_start)
+                    and math.isfinite(local_end)
+                    and local_start >= 0
+                    and local_end > local_start
+            )
+
+            if is_valid_segment:
+                text: str = str(stored.get("text") or "").strip()
+
+                if text:
+                    combined_segments.append({
+                        "ingestion_id": row["ingestion_id"],
+                        "recording_id": recording_id,
+                        "start": recording_offset + local_start,
+                        "end": recording_offset + local_end,
+                        "recording_start_seconds": local_start,
+                        "text": text,
+                        "speaker": (
+                                stored.get("speaker_label")
+                                or "Unknown speaker"
+                        ),
+                        "speaker_id": stored.get("speaker_id"),
+                        "speaker_role": stored.get("speaker_role"),
+                        "speaker_label": stored.get("speaker_label"),
+                        "confidence": stored.get("confidence"),
+                        "words": (
+                            stored["words"]
+                            if isinstance(stored.get("words"), list)
+                            else []
+                        ),
+                    })
+
+                    sections.append(
+                        f"--- Segment {segment_number} "
+                        f"| recording_id={recording_id} "
+                        f"| agent={row['agent_username'] or 'unknown'} "
+                        f"| started={row['call_started_at'] or 'unknown'} ---\n"
+                        f"{rendered}"
+                    )
 
 
         # Prefer the full recording duration, including trailing silence.
@@ -384,24 +657,79 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         else:
             audio_durations_complete = False
 
-        recording_offset += segment_duration
-
-    def row_duration(row) -> int:
-        started = parse_timestamp(row['call_started_at'])
-        ended = parse_timestamp(row['call_ended_at'])
-        if started and ended:
-            return max(0, round((ended - started).total_seconds()))
         try:
-            return max(0, int(json.loads(row['metadata_json'] or '{}').get('duration') or 0))
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return 0
+            source_metadata: Any = json.loads(
+                row["metadata_json"] or "{}"
+            )
 
-    def row_metadata(row) -> dict:
+            if not isinstance(source_metadata, dict):
+                raise ValueError("Recording metadata must be an object")
+
+            raw_duration: Any = source_metadata.get(
+                "audio_duration_seconds"
+            )
+
+            if isinstance(raw_duration, bool):
+                raise ValueError("Recording duration cannot be boolean")
+
+            audio_duration: float = float(raw_duration)
+
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"Full audio duration is unavailable for "
+                f"recording {recording_id}; timestamps cannot be combined."
+            ) from exc
+
+        if not math.isfinite(audio_duration) or audio_duration <= 0:
+            raise ValueError(
+                f"Invalid audio duration for recording {recording_id}"
+            )
+
+        if segment_duration > audio_duration + 0.5:
+            raise ValueError(
+                f"Transcript timestamps exceed the audio duration "
+                f"for recording {recording_id}"
+            )
+
+        total_audio_duration += audio_duration
+        recording_offset += audio_duration
+
+# -- helper method to get the metadata from the recording
+    def row_duration(row: Any) -> float:
+        source_metadata: dict[str, Any] = row_metadata(row)
+        raw_duration: Any = source_metadata.get("audio_duration_seconds")
+
+        if raw_duration is None:
+            raw_duration = source_metadata.get("duration")
+
+        if raw_duration is not None and not isinstance(raw_duration, bool):
+            try:
+                duration: float = float(raw_duration)
+
+                if math.isfinite(duration) and duration >= 0:
+                    return duration
+            except (TypeError, ValueError, OverflowError):
+                pass
+
+        started = parse_timestamp(row["call_started_at"])
+        ended = parse_timestamp(row["call_ended_at"])
+
+        if started is not None and ended is not None:
+            return max(0.0, (ended - started).total_seconds())
+
+        return 0.0
+
+    def row_metadata(row: Any) -> dict[str, Any]:
         try:
-            value = json.loads(row['metadata_json'] or '{}')
-            return value if isinstance(value, dict) else {}
-        except json.JSONDecodeError:
+            value: Any = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, ValueError):
             return {}
+
+        if isinstance(value, dict):
+            return value
+
+        return {}
+
     final_segment_metadata = row_metadata(rows[-1]) if rows else {}
     agent_usernames = list(dict.fromkeys((str(row['agent_username']).strip() for row in rows if row['agent_username'])))
     transfer_destinations = list(dict.fromkeys((str(value).strip() for row in rows for value in (row_metadata(row).get('transfer_ext'),) if value not in (None, ''))))
@@ -466,26 +794,87 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
     elif audio_flags and all(value is True for value in audio_flags):
         metadata["audio_usable"] = True
 
-    duplicate_flags = [
+    duplicate_flags: list[Any] = [
         item.get("duplicate_recording")
         for item in segment_metadata
     ]
+
     if any(value is True for value in duplicate_flags):
         metadata["duplicate_recording"] = True
-    elif duplicate_flags and all(value is False for value in duplicate_flags):
+    elif duplicate_flags and all(
+            value is False for value in duplicate_flags
+    ):
         metadata["duplicate_recording"] = False
-        # Use the same combined timeline as the timestamp offsets.
-        metadata["combined_timeline_seconds"] = recording_offset
-        metadata["audio_duration_seconds"] = (
-            total_audio_duration if audio_durations_complete else None
+
+    metadata["combined_timeline_seconds"] = recording_offset
+    metadata["audio_duration_seconds"] = (
+        total_audio_duration if audio_durations_complete else None
+    )
+
+    transcript: str = "\n\n".join(sections)
+
+    return transcript, rows, metadata
+
+def finish_group(
+    conn,
+    call_group_id: str,
+    error: str | None = None,
+    *,
+    grading_token: str,
+) -> bool:
+    """Finish a group only while this worker owns its grading claim."""
+    if not grading_token:
+        return False
+
+    now: str = utc_now()
+    group_status: str = "grade_failed" if error else "completed"
+    recording_status: str = "failed" if error else "completed"
+
+    try:
+        cursor = conn.execute(
+            """UPDATE CallGroups
+               SET group_status=?,
+                   last_error=?,
+                   grading_token=NULL,
+                   updated_at=?
+               WHERE call_group_id=?
+                 AND grading_token=?
+                 AND group_status='grading'""",
+            (
+                group_status,
+                error,
+                now,
+                call_group_id,
+                grading_token,
+            ),
         )
 
-        transcript = '\n\n'.join(sections)
-    conn.execute('UPDATE CallGroups SET combined_transcript=?, updated_at=? WHERE call_group_id=?', (transcript, utc_now(), call_group_id))
-    conn.commit()
-    return (transcript, rows, metadata)
+        is_group_finished: bool = cursor.rowcount == 1
 
-def finish_group(conn, call_group_id: str, error: str | None=None) -> None:
-    conn.execute('UPDATE CallGroups SET group_status=?, last_error=?, updated_at=? WHERE call_group_id=?', ('grade_failed' if error else 'completed', error, utc_now(), call_group_id))
-    conn.execute('UPDATE IngestedRecordings SET status=?, last_error=?, updated_at=?\n           WHERE ingestion_id IN (\n               SELECT ingestion_id FROM CallGroupRecordings WHERE call_group_id=?\n           )', ('failed' if error else 'completed', error, utc_now(), call_group_id))
-    conn.commit()
+        if is_group_finished:
+            conn.execute(
+                """UPDATE IngestedRecordings
+                   SET status=?, last_error=?, updated_at=?
+                   WHERE ingestion_id IN (
+                       SELECT ingestion_id
+                       FROM CallGroupRecordings
+                       WHERE call_group_id=?
+                   )
+                     AND processing_token IS NULL
+                     AND status='grading'""",
+                (
+                    recording_status,
+                    error,
+                    now,
+                    call_group_id,
+                ),
+            )
+            conn.commit()
+        else:
+            conn.rollback()
+
+        return is_group_finished
+
+    except Exception:
+        conn.rollback()
+        raise

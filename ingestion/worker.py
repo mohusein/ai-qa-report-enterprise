@@ -22,6 +22,7 @@ from db import (
     get_connection,
     init_db,
     recover_stale_processing,
+    refresh_ingestion_heartbeat,
     requeue_ingestion,
     save_evaluation,
     utc_now,
@@ -245,10 +246,85 @@ class RecordingHeartbeat:
             self._thread.join()
 
 
+
+class GradingOwnershipExpired(RuntimeError):
+    """The grading claim no longer belongs to this worker."""
+
+
+def save_owned_evaluation(
+    conn: Any,
+    group_id: str,
+    metadata: dict[str, Any],
+    transcript: str,
+    analysis: dict[str, Any],
+    grading_token: str,
+) -> None:
+    """Lock the current claim before calling the existing evaluation writer."""
+    try:
+        row_lock: str = ""
+
+        if conn.backend == "postgres":
+            row_lock = " FOR UPDATE"
+        elif not conn.raw.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        owned = conn.execute(
+            "SELECT call_group_id FROM CallGroups "
+            "WHERE call_group_id=? AND grading_token=? "
+            "AND group_status='grading'" + row_lock,
+            (group_id, grading_token),
+        ).fetchone()
+        if not grading_token or owned is None:
+            raise GradingOwnershipExpired("Grading ownership expired")
+        save_evaluation(conn, group_id, metadata, transcript, analysis)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+class GroupHeartbeat(RecordingHeartbeat):
+    """Refresh all claimed groups, including groups waiting to be graded."""
+
+    def __init__(self, rows: list[Any], interval_seconds: float) -> None:
+        self._claims: list[tuple[str, str]] = [
+            (row["call_group_id"], str(row["grading_token"] or ""))
+            for row in rows
+        ]
+        self._interval_seconds = interval_seconds
+        self._stop_event = threading.Event()
+        self._thread = None
+
+    def _refresh(self) -> None:
+        heartbeat_conn: Any = get_connection()
+        active_claims: list[tuple[str, str]] = []
+        try:
+            for group_id, grading_token in self._claims:
+                cursor = heartbeat_conn.execute(
+                    "UPDATE CallGroups SET updated_at=? "
+                    "WHERE call_group_id=? AND grading_token=? "
+                    "AND group_status='grading'",
+                    (utc_now(), group_id, grading_token),
+                )
+                is_refreshed: bool = cursor.rowcount == 1
+                heartbeat_conn.commit()
+                if is_refreshed:
+                    active_claims.append((group_id, grading_token))
+            self._claims = active_claims
+        except Exception:
+            heartbeat_conn.rollback()
+            raise
+        finally:
+            heartbeat_conn.close()
+
+
 # Uses concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
     limit: int = INGESTION_WORKER_BATCH_SIZE,
 ) -> dict[str, Any]:
+    stale_seconds: float = float(INGESTION_WORKER_STALE_MINUTES) * 60
+    if not math.isfinite(stale_seconds) or stale_seconds <= 0:
+        raise ValueError("INGESTION_WORKER_STALE_MINUTES must be positive")
+    heartbeat_interval: float = min(30.0, stale_seconds / 3.0)
     init_db()
 
     # Main connection is used for claiming the batch and later group grading.
@@ -511,33 +587,38 @@ def process_downloaded_batch(
         max_workers: int = min(3, len(rows))
 
         if max_workers > 0:
-            with ThreadPoolExecutor(
-                max_workers=max_workers,
-                thread_name_prefix="qa-worker",
-            ) as executor:
+            recording_heartbeat = RecordingHeartbeat(rows, heartbeat_interval)
+            recording_heartbeat.start()
+            try:
+                with ThreadPoolExecutor(
+                    max_workers=max_workers,
+                    thread_name_prefix="qa-worker",
+                ) as executor:
 
-                futures: list = [
-                    executor.submit(
-                        process_one_record,
-                        row,
-                    )
-                    for row in rows
-                ]
+                    futures: list = [
+                        executor.submit(
+                            process_one_record,
+                            row,
+                        )
+                        for row in rows
+                    ]
 
-                for future in as_completed(futures):
-                    try:
-                        result: dict[str, Any] = future.result()
+                    for future in as_completed(futures):
+                        try:
+                            result: dict[str, Any] = future.result()
 
-                        if result["success"]:
-                            stats["completed"] += 1
-                        elif result.get("requeued"):
-                            stats["requeued"] += 1
-                        else:
+                            if result["success"]:
+                                stats["completed"] += 1
+                            elif result.get("requeued"):
+                                stats["requeued"] += 1
+                            else:
+                                stats["failed"] += 1
+
+                        except Exception:
+                            traceback.print_exc()
                             stats["failed"] += 1
-
-                    except Exception:
-                        traceback.print_exc()
-                        stats["failed"] += 1
+            finally:
+                recording_heartbeat.stop()
 
         # ---------------------------------------------------------
         # GROUP GRADING
@@ -550,278 +631,275 @@ def process_downloaded_batch(
 
         engine = QAEngine()
 
-        for group in claim_ready_groups(conn, limit):
-            group_id: str = group["call_group_id"]
-            transcript: str = ""
-            members: list[Any] = []
-            metadata: dict[str, Any] = {
-                "call_group_id": group_id,
-            }
+        groups: list[Any] = claim_ready_groups(conn, limit)
+        group_heartbeat = GroupHeartbeat(groups, heartbeat_interval)
+        group_heartbeat.start()
+        try:
+            for group in groups:
+                group_id: str = group["call_group_id"]
+                transcript: str = ""
+                members: list[Any] = []
+                metadata: dict[str, Any] = {
+                    "call_group_id": group_id,
+                }
 
-            try:
-                transcript, members, metadata = combined_group_transcript(
-                    conn,
-                    group_id,
-                )
-
-                is_transcript_missing: bool = bool(
-                    metadata.get("transcript_segment_text_missing")
-                    or not transcript.strip()
-                )
-
-                if is_transcript_missing:
-                    if not members:
-                        raise RuntimeError(
-                            "Call group contains no recording members"
-                        )
-
-                    reason: str = "TRANSCRIPT_SEGMENT_TEXT_MISSING"
-                    requeued_count: int = 0
-
-                    for member in members:
-                        cursor: Any = conn.execute(
-                            """UPDATE IngestedRecordings
-                               SET status='queued',
-                                   transcription_status=NULL,
-                                   transcription_segments_json=NULL,
-                                   last_error=?,
-                                   next_attempt_at=?,
-                                   updated_at=?
-                               WHERE ingestion_id=?
-                                 AND call_group_id=?
-                                 AND processing_token IS NULL
-                                 AND status='grading'
-                                 AND TRIM(
-                                     COALESCE(transcription_text, '')
-                                 )=''""",
-                            (
-                                reason,
-                                utc_now(),
-                                utc_now(),
-                                member["ingestion_id"],
-                                group_id,
-                            ),
-                        )
-                        requeued_count += cursor.rowcount
-
-                    if requeued_count == 0:
-                        raise RuntimeError(
-                            "No unowned missing transcript could be requeued"
-                        )
-
-                    conn.execute(
-                        """UPDATE CallGroups
-                           SET group_status='accumulating',
-                               last_error=?,
-                               ready_after=?,
-                               updated_at=?
-                           WHERE call_group_id=?
-                             AND group_status='grading'""",
-                        (
-                            reason,
-                            utc_now(),
-                            utc_now(),
-                            group_id,
-                        ),
-                    )
-                    conn.commit()
-                    stats["requeued"] += requeued_count
-
-                else:
-                    print(
-                        f"Grading call_group_id={group_id} "
-                        f"with recording_ids="
-                        f"{metadata.get('recording_ids', [])}",
-                        flush=True,
+                try:
+                    transcript, members, metadata = combined_group_transcript(
+                        conn,
+                        group_id,
                     )
 
-                    analysis: dict[str, Any] = evaluate_routed_call(
-                        engine,
-                        transcript,
-                        metadata,
+                    is_transcript_missing: bool = bool(
+                        metadata.get("transcript_segment_text_missing")
+                        or not transcript.strip()
                     )
 
-                    is_script_pending: bool = (
-                            analysis.get("script_resolution_status")
-                            == "pending_script_resolution"
-                    )
+                    if is_transcript_missing:
+                        if not members:
+                            raise RuntimeError(
+                                "Call group contains no recording members"
+                            )
 
-                    if is_script_pending:
+                        row_lock: str = ""
+                        if conn.backend == "postgres":
+                            conn.execute("BEGIN")
+                            row_lock = " FOR UPDATE"
+                        else:
+                            conn.execute("BEGIN IMMEDIATE")
+                        owned = conn.execute(
+                            "SELECT call_group_id FROM CallGroups "
+                            "WHERE call_group_id=? AND grading_token=? "
+                            "AND group_status='grading'" + row_lock,
+                            (group_id, group["grading_token"]),
+                        ).fetchone()
+                        if owned is None:
+                            raise GradingOwnershipExpired("Grading ownership expired")
+
+                        reason: str = "TRANSCRIPT_SEGMENT_TEXT_MISSING"
+                        requeued_count: int = 0
+
                         for member in members:
-                            member_metadata: dict[str, Any]
-
-                            try:
-                                member_metadata = json.loads(
-                                    member["metadata_json"] or "{}"
-                                )
-                            except (TypeError, json.JSONDecodeError):
-                                member_metadata = {}
-
-                            if not isinstance(member_metadata, dict):
-                                member_metadata = {}
-
-                            member_metadata.update({
-                                "script_resolution_status":
-                                    "pending_script_resolution",
-                                "script_resolution_reason":
-                                    analysis.get(
-                                        "calibration_selection_reason"
-                                    ),
-                            })
-
-                            conn.execute(
+                            cursor: Any = conn.execute(
                                 """UPDATE IngestedRecordings
-                                   SET metadata_json=?, updated_at=?
+                                   SET status='queued',
+                                       transcription_status=NULL,
+                                       transcription_segments_json=NULL,
+                                       last_error=?,
+                                       next_attempt_at=?,
+                                       updated_at=?
                                    WHERE ingestion_id=?
                                      AND call_group_id=?
                                      AND processing_token IS NULL
-                                     AND status='grading'""",
+                                     AND status='grading'
+                                     AND TRIM(
+                                         COALESCE(transcription_text, '')
+                                     )=''""",
                                 (
-                                    json.dumps(member_metadata),
+                                    reason,
+                                    utc_now(),
                                     utc_now(),
                                     member["ingestion_id"],
                                     group_id,
                                 ),
                             )
+                            requeued_count += cursor.rowcount
+
+                        if requeued_count == 0:
+                            raise RuntimeError(
+                                "No unowned missing transcript could be requeued"
+                            )
 
                         conn.execute(
                             """UPDATE CallGroups
-                               SET group_status='pending_script_resolution',
-                                   last_error=?, updated_at=?
+                               SET group_status='accumulating',
+                                   grading_token=NULL,
+                                   last_error=?,
+                                   ready_after=?,
+                                   updated_at=?
                                WHERE call_group_id=?
                                  AND group_status='grading'""",
                             (
-                                analysis.get(
-                                    "calibration_selection_reason"
-                                ),
+                                reason,
+                                utc_now(),
                                 utc_now(),
                                 group_id,
                             ),
                         )
                         conn.commit()
-                        stats["requeued"] += 1
+                        stats["requeued"] += requeued_count
 
                     else:
-                        if analysis.get("agent_name"):
-                            metadata["agent_name"] = analysis["agent_name"]
+                        print(
+                            f"Grading call_group_id={group_id} "
+                            f"with recording_ids="
+                            f"{metadata.get('recording_ids', [])}",
+                            flush=True,
+                        )
 
-                        if not metadata.get("client"):
-                            if analysis.get("selected_calibration"):
-                                metadata["selected_calibration"] = (
-                                    analysis["selected_calibration"]
+                        analysis: dict[str, Any] = evaluate_routed_call(
+                            engine,
+                            transcript,
+                            metadata,
+                        )
+
+                        is_script_pending: bool = (
+                                analysis.get("script_resolution_status")
+                                == "pending_script_resolution"
+                        )
+
+                        if is_script_pending:
+                            row_lock: str = ""
+                            if conn.backend == "postgres":
+                                conn.execute("BEGIN")
+                                row_lock = " FOR UPDATE"
+                            else:
+                                conn.execute("BEGIN IMMEDIATE")
+                            owned = conn.execute(
+                                "SELECT call_group_id FROM CallGroups "
+                                "WHERE call_group_id=? AND grading_token=? "
+                                "AND group_status='grading'" + row_lock,
+                                (group_id, group["grading_token"]),
+                            ).fetchone()
+                            if owned is None:
+                                raise GradingOwnershipExpired("Grading ownership expired")
+
+                            for member in members:
+                                member_metadata: dict[str, Any]
+
+                                try:
+                                    member_metadata = json.loads(
+                                        member["metadata_json"] or "{}"
+                                    )
+                                except (TypeError, json.JSONDecodeError):
+                                    member_metadata = {}
+
+                                if not isinstance(member_metadata, dict):
+                                    member_metadata = {}
+
+                                member_metadata.update({
+                                    "script_resolution_status":
+                                        "pending_script_resolution",
+                                    "script_resolution_reason":
+                                        analysis.get(
+                                            "calibration_selection_reason"
+                                        ),
+                                })
+
+                                conn.execute(
+                                    """UPDATE IngestedRecordings
+                                       SET metadata_json=?, updated_at=?
+                                       WHERE ingestion_id=?
+                                         AND call_group_id=?
+                                         AND processing_token IS NULL
+                                         AND status='grading'""",
+                                    (
+                                        json.dumps(member_metadata),
+                                        utc_now(),
+                                        member["ingestion_id"],
+                                        group_id,
+                                    ),
                                 )
 
-                            client_name: str
-                            client_method: str
-                            client_name, client_method = resolve_client(
-                                metadata,
-                                transcript,
+                            conn.execute(
+                                """UPDATE CallGroups
+                                   SET group_status='pending_script_resolution',
+                                       grading_token=NULL,
+                                       last_error=?, updated_at=?
+                                   WHERE call_group_id=?
+                                     AND group_status='grading'""",
+                                (
+                                    analysis.get(
+                                        "calibration_selection_reason"
+                                    ),
+                                    utc_now(),
+                                    group_id,
+                                ),
                             )
+                            conn.commit()
+                            stats["requeued"] += 1
 
-                            metadata["client"] = client_name
-                            metadata["client_resolution_method"] = (
-                                client_method
+                        else:
+                            if analysis.get("agent_name"):
+                                metadata["agent_name"] = analysis["agent_name"]
+
+                            if not metadata.get("client"):
+                                if analysis.get("selected_calibration"):
+                                    metadata["selected_calibration"] = (
+                                        analysis["selected_calibration"]
+                                    )
+
+                                client_name: str
+                                client_method: str
+                                client_name, client_method = resolve_client(
+                                    metadata,
+                                    transcript,
+                                )
+
+                                metadata["client"] = client_name
+                                metadata["client_resolution_method"] = (
+                                    client_method
+                                )
+
+                                if client_name == "Unmapped Client":
+                                    analysis["review_required"] = True
+                                    analysis["unmapped_client"] = True
+
+                            save_owned_evaluation(
+                                conn, group_id, metadata, transcript, analysis,
+                                group["grading_token"],
                             )
+                            is_group_finished: bool = finish_group(
+                                conn, group_id,
+                                grading_token=group["grading_token"],
+                            )
+                            if is_group_finished:
+                                stats["groups_graded"] += 1
+                            else:
+                                stats["groups_failed"] += 1
 
-                            if client_name == "Unmapped Client":
-                                analysis["review_required"] = True
-                                analysis["unmapped_client"] = True
+                except GradingOwnershipExpired:
+                    conn.rollback()
+                    stats["groups_failed"] += 1
 
-                        save_evaluation(
+                except Exception as exc:
+                    traceback.print_exc()
+                    conn.rollback()
+
+                    try:
+                        error_result: dict[str, Any] = grading_failure_result(
+                            transcript,
+                            metadata,
+                            exc,
+                        )
+
+                        save_owned_evaluation(
+                            conn, group_id, metadata, transcript, error_result,
+                            group["grading_token"],
+                        )
+
+                        print(
+                            json.dumps({
+                                "event": "grading_failed",
+                                "call_group_id": group_id,
+                                "grading_status": "REVIEW_REQUIRED",
+                                "error_type": type(exc).__name__,
+                            }),
+                            flush=True,
+                        )
+
+                        finish_group(
                             conn,
                             group_id,
-                            metadata,
-                            transcript,
-                            analysis,
+                            error=f"{type(exc).__name__}: {exc}"[:1000],
+                            grading_token=group["grading_token"],
                         )
-                        finish_group(conn, group_id)
-                        stats["groups_graded"] += 1
+                    except Exception:
+                        conn.rollback()
+                        traceback.print_exc()
 
-            except Exception as exc:
-                traceback.print_exc()
-                conn.rollback()
-
-                error_result: dict[str, Any] = grading_failure_result(
-                    transcript,
-                    metadata,
-                    exc,
-                )
-
-                save_evaluation(
-                    conn,
-                    group_id,
-                    metadata,
-                    transcript,
-                    error_result,
-                )
-
-                print(
-                    json.dumps({
-                        "event": "grading_failed",
-                        "call_group_id": group_id,
-                        "grading_status": "REVIEW_REQUIRED",
-                        "error_type": type(exc).__name__,
-                    }),
-                    flush=True,
-                )
-
-                finish_group(
-                    conn,
-                    group_id,
-                    error=f"{type(exc).__name__}: {exc}"[:1000],
-                )
-                stats["groups_failed"] += 1
-                    continue
-
-                if analysis.get("agent_name"):
-                    metadata["agent_name"] = (
-                        analysis["agent_name"]
-                    )
-
-                # Resolve client from metadata + transcript before persisting.
-                if not metadata.get("client"):
-                    if analysis.get("selected_calibration"):
-                        metadata["selected_calibration"] = analysis["selected_calibration"]
-                    client_name, client_method = resolve_client(metadata, transcript)
-                    metadata["client"] = client_name
-                    metadata["client_resolution_method"] = client_method
-                    if client_name == "Unmapped Client":
-                        analysis["review_required"] = True
-                        analysis["unmapped_client"] = True
-
-                save_evaluation(
-                    conn,
-                    group_id,
-                    metadata,
-                    transcript,
-                    analysis,
-                )
-
-                finish_group(
-                    conn,
-                    group_id,
-                )
-
-
-                stats["groups_graded"] += 1
-
-            except Exception as exc:
-                traceback.print_exc()
-                conn.rollback()
-                error_result: dict[str, Any] = grading_failure_result(
-                    transcript, metadata, exc,
-                )
-                save_evaluation(
-                    conn, group_id, metadata,
-                    transcript, error_result,
-                )
-                print(json.dumps({
-                    "event": "grading_failed", "call_group_id": group_id,
-                    "grading_status": "REVIEW_REQUIRED",
-                    "error_type": type(exc).__name__,
-                }), flush=True)
-                finish_group(conn, group_id, error=f"{type(exc).__name__}: {exc}"[:1000])
-                stats["groups_failed"] += 1
+                    stats["groups_failed"] += 1
+        finally:
+            group_heartbeat.stop()
 
         backup_stats: dict[str, int] = backup_pending_recordings(conn, limit=max(1, limit * 3))
         stats["backups_selected"] = backup_stats["selected"]
@@ -832,4 +910,3 @@ def process_downloaded_batch(
 
     finally:
         conn.close()
-

@@ -308,6 +308,9 @@ CREATE TABLE IF NOT EXISTS CallGroups (
 CREATE TABLE IF NOT EXISTS CallGroupRecordings (
     call_group_id TEXT NOT NULL, ingestion_id BIGINT NOT NULL UNIQUE,
     segment_order INTEGER, created_at TEXT NOT NULL,
+    ready_after TEXT NOT NULL, combined_transcript TEXT,
+    grading_token TEXT,
+    last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     PRIMARY KEY (call_group_id, ingestion_id),
     FOREIGN KEY (call_group_id) REFERENCES CallGroups(call_group_id),
     FOREIGN KEY (ingestion_id) REFERENCES IngestedRecordings(ingestion_id)
@@ -430,23 +433,37 @@ def init_db():
                    FOR EACH ROW EXECUTE FUNCTION qa_fill_ingestion_lead_id()"""
             )
         # Existing databases also need the group grading attempt counter.
-        if conn.backend == "postgres":
-            conn.execute(
-                "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
-                "grading_attempts INTEGER NOT NULL DEFAULT 0"
-            )
-        else:
-            group_columns = {
-                row[1] for row in conn.execute("PRAGMA table_info(CallGroups)")
-            }
-            if "grading_attempts" not in group_columns:
+            # Add group grading columns to existing databases.
+            if conn.backend == "postgres":
                 conn.execute(
-                    "ALTER TABLE CallGroups ADD COLUMN "
+                    "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
                     "grading_attempts INTEGER NOT NULL DEFAULT 0"
                 )
-        conn.execute(
-            "UPDATE CallGroups SET grading_attempts=0 WHERE grading_attempts IS NULL"
-        )
+                conn.execute(
+                    "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
+                    "grading_token TEXT"
+                )
+            else:
+                group_columns: set[str] = {
+                    row[1]
+                    for row in conn.execute("PRAGMA table_info(CallGroups)")
+                }
+
+                if "grading_attempts" not in group_columns:
+                    conn.execute(
+                        "ALTER TABLE CallGroups ADD COLUMN "
+                        "grading_attempts INTEGER NOT NULL DEFAULT 0"
+                    )
+
+                if "grading_token" not in group_columns:
+                    conn.execute(
+                        "ALTER TABLE CallGroups ADD COLUMN grading_token TEXT"
+                    )
+
+            conn.execute(
+                "UPDATE CallGroups SET grading_attempts=0 "
+                "WHERE grading_attempts IS NULL"
+            )
         # Older releases made source_call_id unique. A shared conversation ID
         # must be allowed on every recording leg.
         conn.execute("DROP INDEX IF EXISTS idx_ingestion_source_call")
@@ -1244,19 +1261,8 @@ def _save_evaluation(
         processing_token=processing_token,
     )
 
-    if is_requeued:
-        return recording_failure_result(
-            ingestion_id,
-            str(exc),
-            requeued=True,
-        )
-    else:
-        return recording_failure_result(
-            ingestion_id,
-            "Processing ownership expired; recording was not requeued.",
-        )
+    is_gradable: bool = analysis.get("is_gradable") is not False
 
-    final_status: str = (
         "REVIEW_REQUIRED" if needs_review else determine_final_result(
             score,
             is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
