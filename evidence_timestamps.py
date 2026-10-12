@@ -5,6 +5,9 @@ import re
 from typing import Any, Iterable
 import math
 
+from tests.test_debt_range_calibration import metadata
+
+
 def _spoken(value: object) -> str:
     text: str = str(value or "")
 
@@ -222,6 +225,7 @@ def locate_excerpt(
     if not matches:
         return []
 
+    metadata["timestamp_segments"] = segments
     selected: list[dict] = next(iter(matches.values()))
 
     speakers: set[str] = {

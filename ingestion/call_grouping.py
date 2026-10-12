@@ -41,18 +41,39 @@ def deterministic_group_id(source: str, identifier_type: str, value: str) -> str
     digest = hashlib.sha256(f'{source}\x1f{identifier_type}\x1f{value}'.encode('utf-8')).hexdigest()[:32]
     return f'cg-{digest}'
 
-def _recording_end(start: datetime | None, metadata: dict) -> datetime | None:
-    explicit = parse_timestamp(metadata.get('call_ended_at'))
-    if explicit:
-        return explicit
-    try:
-        duration = max(0, int(metadata.get('duration') or 0))
-    except (TypeError, ValueError):
-        duration = 0
-    return start + timedelta(seconds=duration) if start else None
+def _recording_end(
+    start: datetime | None,
+    metadata: dict,
+) -> datetime | None:
+    explicit: datetime | None = parse_timestamp(
+        metadata.get("call_ended_at")
+    )
 
-class ProcessingOwnershipExpired(RuntimeError):
-    pass
+    if explicit is not None:
+        if start is None or explicit >= start:
+            return explicit
+
+    raw_duration: Any = metadata.get("audio_duration_seconds")
+
+    if raw_duration is None:
+        raw_duration = metadata.get("duration")
+
+    duration: float | None = None
+
+    if not isinstance(raw_duration, bool):
+        try:
+            candidate: float = float(raw_duration)
+
+            if math.isfinite(candidate) and candidate >= 0:
+                duration = candidate
+        except (TypeError, ValueError, OverflowError):
+            duration = None
+
+    if start is not None and duration is not None:
+        return start + timedelta(seconds=duration)
+
+    return None
+
 
 def assign_recording_to_group(
             conn,
@@ -139,17 +160,23 @@ def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
 
     now = utc_now()
 
-    expected: int | None = None
-    raw_expected: Any = metadata.get("total_segments")
 
-    if raw_expected is not None and not isinstance(raw_expected, bool):
+# -- rejects boolean, fractional, and negative numbers
+    segment_number: int | None = None
+    raw_segment_number: Any = metadata.get("segment_number")
+
+    if (
+            raw_segment_number is not None
+            and not isinstance(raw_segment_number, bool)
+    ):
         try:
-            candidate_expected: int = int(str(raw_expected).strip())
+            candidate_number: int = int(str(raw_segment_number).strip())
 
-            if candidate_expected > 0:
-                expected = candidate_expected
+            if candidate_number > 0:
+                segment_number = candidate_number
         except (TypeError, ValueError, OverflowError):
-            expected = None
+            segment_number = None
+
 
     quiet_minutes = 0 if source == 'dashboard_upload' else CALL_GROUP_QUIET_MINUTES
     quiet_until = (datetime.now(timezone.utc) + timedelta(minutes=quiet_minutes)).isoformat()

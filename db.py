@@ -8,6 +8,8 @@ import re
 import sqlite3
 from uuid import uuid4
 from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import config
 
@@ -305,6 +307,13 @@ CREATE TABLE IF NOT EXISTS CallGroups (
     ready_after TEXT NOT NULL, combined_transcript TEXT,
     last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS RegradeClaims (
+    call_group_id TEXT PRIMARY KEY,
+    claim_token TEXT NOT NULL,
+    heartbeat_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS CallGroupRecordings (
     call_group_id TEXT NOT NULL, ingestion_id BIGINT NOT NULL UNIQUE,
     segment_order INTEGER, created_at TEXT NOT NULL,
@@ -329,11 +338,24 @@ CREATE INDEX IF NOT EXISTS idx_group_ready ON CallGroups(group_status, ready_aft
 CREATE INDEX IF NOT EXISTS idx_group_source_conversation
     ON CallGroups(source, source_identifier_type, source_conversation_id);
 CREATE INDEX IF NOT EXISTS idx_group_membership ON CallGroupRecordings(call_group_id, segment_order);
+SELECT expected_segment_count, group_status, grading_token, updated_at
+FROM CallGroups
+WHERE call_group_id=?
 """
 
 POSTGRES_SCHEMA = SQLITE_SCHEMA.replace(
     "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
 ).replace("call_timestamp TEXT DEFAULT (datetime('now'))", "call_timestamp TEXT")
+
+if evaluation_id is not None:
+        is_evaluation_id_valid: bool = (
+            isinstance(evaluation_id, int)
+            and not isinstance(evaluation_id, bool)
+            and evaluation_id > 0
+        )
+
+        if not is_evaluation_id_valid:
+            raise ValueError("evaluation_id must be a positive integer")
 
 
 def init_db():
