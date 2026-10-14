@@ -15,6 +15,15 @@ import type {
   AssistantSource,
 } from "./types";
 
+type TokenCostSummary = {
+  total_cost: string;
+  request_count: number;
+  uncached_input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  by_provider: Record<string, string>;
+};
+
 type Page = "overview" | "evaluations" | "review" | "agents" | "teams" | "campaigns" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade";
 type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
 type TrendRange = "daily" | "weekly" | "monthly";
@@ -999,6 +1008,8 @@ function App() {
       agents_by_team: {},
     }),
     [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
+    [tokenCosts, setTokenCosts] = useState<TokenCostSummary | null>(null),
+    [costError, setCostError] = useState(""),
     [calls, setCalls] = useState<Call[]>([]),
     [page, setPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
@@ -1054,6 +1065,39 @@ function App() {
       )
       .finally(() => setLoading(false));
   }, [user, filters, refreshKey]);
+  useEffect(() => {
+  if (!user) return;
+
+  let active = true;
+
+  const loadTokenCosts = async () => {
+    try {
+      const result = await api<TokenCostSummary>(
+        "/api/v1/costs/summary"
+      );
+
+      if (active) {
+        setTokenCosts(result);
+        setCostError("");
+      }
+    } catch {
+      if (active) {
+        setCostError("Cost data unavailable");
+      }
+    }
+  };
+
+  void loadTokenCosts();
+
+  const intervalId = window.setInterval(() => {
+    void loadTokenCosts();
+  }, 10000);
+
+  return () => {
+    active = false;
+    window.clearInterval(intervalId);
+  };
+}, [user, refreshKey]);
   if (checking) return <div className="app-loading">Loading...</div>;
   if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;
@@ -1103,6 +1147,21 @@ function App() {
             tone="purple"
           />
           <Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" />
+        </section>
+        <section className="calibration-section" aria-label="AI token costs">
+          <div className="analytics-heading"><div><h2>AI token costs</h2><p>All recorded requests across providers (not filtered by dashboard selections)</p></div></div>
+          {tokenCosts ? <>
+            <div className="metrics overview-metrics">
+              <Metric label="Recorded API cost" value={`$${Number(tokenCosts.total_cost).toFixed(4)}`} detail="USD" tone="blue" />
+              <Metric label="Billed requests" value={tokenCosts.request_count.toLocaleString()} detail="" tone="purple" />
+              <Metric label="Input tokens" value={tokenCosts.uncached_input_tokens.toLocaleString()} detail="Uncached" tone="blue" />
+              <Metric label="Cached input tokens" value={tokenCosts.cached_input_tokens.toLocaleString()} detail="" tone="positive" />
+              <Metric label="Output tokens" value={tokenCosts.output_tokens.toLocaleString()} detail="" tone="coral" />
+            </div>
+            <p>Provider totals: {Object.entries(tokenCosts.by_provider).length
+              ? Object.entries(tokenCosts.by_provider).map(([provider, cost]) => `${provider}: $${Number(cost).toFixed(4)}`).join(" · ")
+              : "No recorded requests yet"}</p>
+          </> : <p>{costError || "Loading token costs…"}</p>}
         </section>
         <section className="analytics-tabs" aria-label="Analytics sections">
           {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}

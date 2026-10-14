@@ -355,6 +355,24 @@ CREATE TABLE IF NOT EXISTS DevelopmentCallDecisions (
     PRIMARY KEY (ingestion_id, category)
 );
 
+CREATE TABLE IF NOT EXISTS TokenCostRecords (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL UNIQUE,
+    call_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    uncached_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    uncached_input_rate TEXT NOT NULL,
+    cached_input_rate TEXT NOT NULL,
+    output_rate TEXT NOT NULL,
+    request_cost TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_token_cost_call_id
+ON TokenCostRecords(call_id);
 CREATE INDEX IF NOT EXISTS idx_agent_score ON CallEvaluations(agent_name, qa_score);
 CREATE INDEX IF NOT EXISTS idx_call_date ON CallEvaluations(call_date);
 CREATE INDEX IF NOT EXISTS idx_evaluation_timestamp ON CallEvaluations(call_timestamp DESC);

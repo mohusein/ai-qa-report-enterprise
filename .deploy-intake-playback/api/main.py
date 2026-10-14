@@ -9,6 +9,7 @@ import logging
 import re
 import secrets
 import uuid
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from config import DIALER_SERVERS
@@ -565,6 +566,69 @@ def dashboard(
         "by_calibration": counts("calibration"),
         "calibrations": _dialer_calibration_summary(rows),
     }
+
+@app.get(
+    "/api/v1/costs/summary",
+    dependencies=[Depends(require_dashboard_access)],
+)
+def token_cost_summary():
+    conn = get_connection()
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                provider,
+                uncached_input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                request_cost
+            FROM TokenCostRecords
+            """
+        ).fetchall()
+
+        total_cost = Decimal("0")
+        by_provider = {}
+
+        uncached_tokens = 0
+        cached_tokens = 0
+        output_tokens = 0
+
+        for row in rows:
+            provider = row["provider"]
+            cost = Decimal(str(row["request_cost"]))
+
+            total_cost += cost
+
+            uncached_tokens += int(
+                row["uncached_input_tokens"]
+            )
+            cached_tokens += int(
+                row["cached_input_tokens"]
+            )
+            output_tokens += int(
+                row["output_tokens"]
+            )
+
+            by_provider[provider] = (
+                by_provider.get(provider, Decimal("0"))
+                + cost
+            )
+
+        return {
+            "total_cost": str(total_cost),
+            "request_count": len(rows),
+            "uncached_input_tokens": uncached_tokens,
+            "cached_input_tokens": cached_tokens,
+            "output_tokens": output_tokens,
+            "by_provider": {
+                provider: str(cost)
+                for provider, cost in by_provider.items()
+            },
+        }
+
+    finally:
+        conn.close()
 
 
 @app.get("/api/v1/ingestions", dependencies=[Depends(require_api_key)])

@@ -3,6 +3,12 @@ import re
 import shutil
 import wave
 import math
+import logging
+import os
+from decimal import Decimal
+
+from grading_cost_recorder import record_grading_cost
+from token_cost_tracker import TokenRates
 
 from final_result import determine_final_result, pass_rate_credit
 
@@ -26,6 +32,8 @@ def transcript_confirms_inbound_transfer(result: object, transcript: str) -> tup
 from transcription import TranscriptSegment, TranscriptionResult, transcribe_audio as run_transcription
 from pathlib import Path
 from ingestion.Audio_Chunker import Audio_Chunker
+
+
 
 # Clients are loaded lazily so importing this file does not immediately read
 # API key files. Tests can also monkeypatch these globals.
@@ -812,6 +820,33 @@ Return ONLY a JSON object:
         else:
             request_options["response_format"] = {"type": "json_object"}
         response = get_openai_client().chat.completions.create(**request_options)
+
+        # Record the usage for every completed OpenAI grading request.
+        if QA_PROVIDER == "openai":
+            call_id = str(
+                metadata.get("call_group_id")
+                or metadata.get("call_uuid")
+                or metadata.get("interaction_id")
+                or ""
+            )
+            if not call_id:
+                logging.warning("Skipping grading cost: missing call ID")
+            else:
+                try:
+                    rates = TokenRates(
+                        uncached_input=Decimal(os.environ["QA_UNCACHED_INPUT_RATE_PER_MILLION"]),
+                        cached_input=Decimal(os.environ["QA_CACHED_INPUT_RATE_PER_MILLION"]),
+                        output=Decimal(os.environ["QA_OUTPUT_RATE_PER_MILLION"]),
+                    )
+                    record_grading_cost(
+                        response=response,
+                        call_id=call_id,
+                        provider="openai",
+                        rates=rates,
+                        model=QA_MODEL,
+                    )
+                except Exception:
+                    logging.exception("Failed to record grading cost for call %s", call_id)
 
         # Parse and validate model output
         try:
