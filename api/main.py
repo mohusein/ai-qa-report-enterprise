@@ -10,6 +10,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from config import DIALER_SERVERS
 from ingestion.sftp_connector import SFTPRecordingConnector
@@ -83,24 +84,16 @@ ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav"}
 def require_dashboard_access(
     x_api_key: str = Header(default=""),
     qa_session: str = Cookie(default=""),
-):
-    if API_KEY and x_api_key and secrets.compare_digest(x_api_key, API_KEY):
-        return "service"
-    username = verify_session_token(qa_session, QA_SESSION_SECRET)
+) -> str:
+    if API_KEY and x_api_key:
+        if secrets.compare_digest(x_api_key, API_KEY):
+            return "service"
+    username: str | None = verify_session_token(qa_session, QA_SESSION_SECRET)
     if username:
         return username
-    raise HTTPException(status_code=401, detail="Authentication required")
-
-
-def require_dashboard_access(
-    x_api_key: str = Header(default=""),
-    qa_session: str = Cookie(default=""),
-):
-    """Allow internal read-only dashboard access when explicitly configured."""
     if not DASHBOARD_AUTH_ENABLED:
-        username = verify_session_token(qa_session, QA_SESSION_SECRET)
-        return username or "anonymous"
-    return require_dashboard_access(x_api_key=x_api_key, qa_session=qa_session)
+        return "anonymous"
+    raise HTTPException(status_code=401, detail="Authentication required")
 
 
 def require_audio_access(
@@ -261,6 +254,39 @@ def whisper_health():
         return RemoteWhisperTranscriptionProvider().health()
     except (WhisperServiceUnavailable, WhisperServiceError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/costs/summary", dependencies=[Depends(require_dashboard_access)])
+def token_cost_summary():
+    """Return recorded token usage and exact cost totals."""
+    rows = fetch_rows(
+        """SELECT provider, request_cost, uncached_input_tokens,
+                  cached_input_tokens, output_tokens
+           FROM TokenCostRecords"""
+    )
+    total_cost = Decimal("0")
+    by_provider = {}
+    uncached_input_tokens = 0
+    cached_input_tokens = 0
+    output_tokens = 0
+
+    for row in rows:
+        cost = Decimal(row["request_cost"])
+        total_cost += cost
+        provider = row["provider"]
+        by_provider[provider] = by_provider.get(provider, Decimal("0")) + cost
+        uncached_input_tokens += row["uncached_input_tokens"]
+        cached_input_tokens += row["cached_input_tokens"]
+        output_tokens += row["output_tokens"]
+
+    return {
+        "total_cost": str(total_cost),
+        "request_count": len(rows),
+        "uncached_input_tokens": uncached_input_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "output_tokens": output_tokens,
+        "by_provider": {name: str(cost) for name, cost in by_provider.items()},
+    }
 
 
 @app.get("/api/v1/metrics", dependencies=[Depends(require_dashboard_access)])
@@ -1518,8 +1544,14 @@ def review(
         conn.close()
 
 
+# Register development routes before mounting the React frontend.
+from api.development_api import create_development_router
+app.include_router(create_development_router(require_dashboard_access))
+
+
 # Keep this mount last so the API routes above take precedence. This lets the
 # production React build and API run from one origin without a separate proxy.
 frontend_dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 if frontend_dist.is_dir():
     app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")
+

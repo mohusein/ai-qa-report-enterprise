@@ -6,6 +6,7 @@ import json
 import math
 import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -157,7 +158,9 @@ def regrade_reports(
     include_reviewed: bool = False,
     evaluation_id: int | None = None,
 ) -> dict[str, int]:
-    from calibration_routing import select_calibration
+    import math
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from config import INGESTION_WORKER_STALE_MINUTES
     from evidence_timestamps import normalize_segments
 
     if evaluation_id is not None:
@@ -170,8 +173,14 @@ def regrade_reports(
         if not is_evaluation_id_valid:
             raise ValueError("evaluation_id must be a positive integer")
 
+    stale_minutes: int = INGESTION_WORKER_STALE_MINUTES
+
+    if stale_minutes <= 0:
+        raise ValueError(
+            "INGESTION_WORKER_STALE_MINUTES must be positive"
+        )
+
     init_db()
-    conn = get_connection()
 
     stats: dict[str, int] = {
         "selected": 0,
@@ -179,7 +188,9 @@ def regrade_reports(
         "skipped": 0,
         "failed": 0,
     }
-    engine: QAEngine | None = None
+
+    # This connection only selects work.
+    selection_conn = get_connection()
 
     try:
         review_filter: str = ""
@@ -198,7 +209,7 @@ def regrade_reports(
             evaluation_filter = "AND evaluation_id=?"
             parameters = (evaluation_id,)
 
-        rows = conn.execute(
+        saved_rows = selection_conn.execute(
             f"""
             SELECT *
             FROM CallEvaluations
@@ -211,329 +222,380 @@ def regrade_reports(
             parameters,
         ).fetchall()
 
-        conn.commit()
-        stats["selected"] = len(rows)
+        rows: list[dict[str, Any]] = [
+            dict(saved_row) for saved_row in saved_rows
+        ]
+        selection_conn.commit()
 
-        for saved_row in rows:
-            row: dict[str, Any] = dict(saved_row)
-            current_id: int = row["evaluation_id"]
-
-            try:
-                group_id: str = str(
-                    row.get("call_group_id") or ""
-                ).strip()
-
-                skip_reason: str | None = None
-                transcript: str = ""
-                metadata: dict[str, Any] = {}
-                route: dict[str, Any] = {}
-                group_snapshot: dict[str, Any] | None = None
-
-                if not group_id:
-                    skip_reason = (
-                        "no recording group available to recover "
-                        "timestamp evidence."
-                    )
-                else:
-                    group_row = conn.execute(
-                        """SELECT expected_segment_count,
-                                  group_status,
-                                  grading_token,
-                                  updated_at
-                           FROM CallGroups
-                           WHERE call_group_id=?""",
-                        (group_id,),
-                    ).fetchone()
-                    conn.commit()
-
-                    if group_row is None:
-                        skip_reason = "recording group no longer exists."
-                    else:
-                        group_snapshot = dict(group_row)
-
-                        is_group_busy: bool = (
-                            group_snapshot["group_status"]
-                            in {"accumulating", "grading"}
-                            or group_snapshot["grading_token"] is not None
-                        )
-
-                        if is_group_busy:
-                            skip_reason = (
-                                "recording group is still being processed."
-                            )
-
-                if skip_reason is None:
-                    metadata = {
-                        "call_group_id": group_id,
-                        "agent_name": row.get("agent_name"),
-                        "agent_id": row.get("agent_id"),
-                        "lead_phone": row.get("lead_phone"),
-                        "call_date": row.get("call_date"),
-                        "duration": row.get("duration_seconds"),
-                        "hangup": row.get("hangup_source"),
-                        "transfer_ext": row.get("transfer_destination"),
-                    }
-
-                    for key in (
-                        "source_dialer",
-                        "campaign_id",
-                        "list_id",
-                        "recording_id",
-                        "disposition",
-                        "audio_format",
-                        "audio_duration_seconds",
-                        "audio_validation_status",
-                    ):
-                        value: Any = row.get(key)
-
-                        if value is not None and value != "":
-                            metadata[key] = value
-
-                    transcript, recordings, group_metadata = (
-                        combined_group_transcript(conn, group_id)
-                    )
-                    metadata.update(group_metadata)
-                    conn.commit()
-
-                    expected_count: int | None = (
-                        group_snapshot["expected_segment_count"]
-                    )
-
-                    if expected_count is not None:
-                        is_count_valid: bool = expected_count > 0
-                        is_count_sufficient: bool = (
-                            len(recordings) >= expected_count
-                        )
-
-                        if not is_count_valid:
-                            skip_reason = (
-                                "invalid expected recording count."
-                            )
-                        elif not is_count_sufficient:
-                            skip_reason = (
-                                f"missing recordings: expected "
-                                f"{expected_count}, found {len(recordings)}."
-                            )
-
-                    is_transcript_incomplete: bool = (
-                        not recordings
-                        or not transcript.strip()
-                        or metadata.get("transcript_status") != "completed"
-                    )
-
-                    if (
-                        skip_reason is None
-                        and is_transcript_incomplete
-                    ):
-                        skip_reason = (
-                            "group transcript is missing or incomplete."
-                        )
-
-                if skip_reason is None:
-                    raw_duration: Any = metadata.get(
-                        "combined_timeline_seconds"
-                    )
-
-                    if raw_duration is None:
-                        raw_duration = metadata.get(
-                            "audio_duration_seconds"
-                        )
-
-                    duration: float | None = None
-                    is_duration_valid: bool = False
-
-                    if (
-                        raw_duration is not None
-                        and not isinstance(raw_duration, bool)
-                    ):
-                        try:
-                            duration = float(raw_duration)
-                            is_duration_valid = (
-                                math.isfinite(duration)
-                                and duration > 0
-                            )
-                        except (TypeError, ValueError, OverflowError):
-                            is_duration_valid = False
-
-                    if not is_duration_valid:
-                        skip_reason = (
-                            "recording timeline duration is invalid."
-                        )
-
-                    if skip_reason is None:
-                        raw_segments: Any = metadata.get(
-                            "timestamp_segments"
-                        )
-
-                        if not isinstance(raw_segments, list):
-                            skip_reason = (
-                                "timestamp segments must be a list."
-                            )
-                        else:
-                            segments: list[dict] = normalize_segments(
-                                raw_segments,
-                                duration,
-                            )
-
-                            metadata["timestamp_segments"] = segments
-
-                            is_evidence_missing: bool = (
-                                not segments
-                                or len(segments) != len(raw_segments)
-                                or bool(
-                                    metadata.get(
-                                        "transcript_segment_text_missing"
-                                    )
-                                )
-                            )
-
-                            if is_evidence_missing:
-                                skip_reason = (
-                                    "usable timestamp evidence is missing."
-                                )
-
-                if skip_reason is None:
-                    route = select_calibration(metadata, transcript)
-                    metadata.update(route)
-
-                    if not route.get("selected_calibration"):
-                        skip_reason = str(
-                            route.get("calibration_selection_reason")
-                            or "calibration could not be resolved."
-                        )
-
-                if skip_reason is None:
-                    if engine is None:
-                        engine = QAEngine()
-
-                    analysis: dict[str, Any] = evaluate_routed_call(
-                        engine,
-                        transcript,
-                        metadata,
-                    )
-
-                    for key, value in route.items():
-                        analysis.setdefault(
-                            key,
-                            metadata.get(key, value),
-                        )
-
-                    row_lock: str = ""
-
-                    if conn.backend == "postgres":
-                        row_lock = " FOR UPDATE"
-                    elif not conn.raw.in_transaction:
-                        conn.execute("BEGIN IMMEDIATE")
-
-                    current_group = conn.execute(
-                        """SELECT group_status, grading_token, updated_at
-                           FROM CallGroups
-                           WHERE call_group_id=?"""
-                        + row_lock,
-                        (group_id,),
-                    ).fetchone()
-
-                    is_group_unchanged: bool = (
-                        current_group is not None
-                        and group_snapshot is not None
-                        and current_group["updated_at"]
-                        == group_snapshot["updated_at"]
-                        and current_group["group_status"]
-                        == group_snapshot["group_status"]
-                        and current_group["grading_token"] is None
-                    )
-
-                    if not is_group_unchanged:
-                        skip_reason = (
-                            "recording group changed during regrading; "
-                            "evaluation was not saved."
-                        )
-
-                    if skip_reason is None:
-                        current_evaluation = conn.execute(
-                            """SELECT review_status, reviewed, decision_source
-                               FROM CallEvaluations
-                               WHERE evaluation_id=?"""
-                            + row_lock,
-                            (current_id,),
-                        ).fetchone()
-
-                        current_evaluation = conn.execute(
-                            """SELECT review_status, reviewed,
-                                      decision_source, grading_json
-                               FROM CallEvaluations
-                               WHERE evaluation_id=?"""
-                            + row_lock,
-                            (current_id,),
-                        ).fetchone()
-
-                        if current_evaluation is None:
-                            skip_reason = "evaluation no longer exists."
-                        elif not include_reviewed:
-                            is_review_eligible: bool = (
-                                current_evaluation["review_status"]
-                                in {"pending", "needs_review"}
-                                and not current_evaluation["reviewed"]
-                                and current_evaluation["decision_source"]
-                                != "manual"
-                            )
-
-                            if not is_review_eligible:
-                                skip_reason = (
-                                    "evaluation was reviewed during regrading; "
-                                    "evaluation was not saved."
-                                )
-
-                                if skip_reason is None:
-                                    is_result_unchanged: bool = (
-                                            current_evaluation["grading_json"]
-                                            == row.get("grading_json")
-                                    )
-
-                                    if not is_result_unchanged:
-                                        skip_reason = (
-                                            "another process updated the grading result; "
-                                            "evaluation was not saved."
-                                        )
-
-                    if skip_reason is None:
-                        save_evaluation(
-                            conn,
-                            row["call_uuid"],
-                            metadata,
-                            transcript,
-                            analysis,
-                        )
-                        conn.commit()
-
-                        stats["completed"] += 1
-                        print(
-                            f"Regraded {current_id}: "
-                            f"program={analysis.get('program')}, "
-                            f"score={analysis.get('score')}, "
-                            f"status={analysis.get('overall_status')}",
-                            flush=True,
-                        )
-
-                if skip_reason is not None:
-                    conn.rollback()
-                    stats["skipped"] += 1
-                    print(
-                        f"Skipped {current_id}: {skip_reason}",
-                        flush=True,
-                    )
-
-            except Exception as exc:
-                conn.rollback()
-                stats["failed"] += 1
-                print(
-                    f"Failed {current_id}: "
-                    f"{type(exc).__name__}: {str(exc)[:500]}",
-                    flush=True,
-                )
+    except Exception:
+        selection_conn.rollback()
+        raise
 
     finally:
-        conn.close()
+        selection_conn.close()
+
+    stats["selected"] = len(rows)
+
+    class RegradeSkipped(Exception):
+        """A report cannot safely be regraded right now."""
+
+    def process_one_regrade(row: dict[str, Any]) -> str:
+        """Return completed, skipped, or failed for one report."""
+        current_id: int = row["evaluation_id"]
+        group_id: str = str(row.get("call_group_id") or "").strip()
+
+        worker_conn: Any = None
+        claim_token: str | None = None
+        heartbeat: RegradeHeartbeat | None = None
+
+        try:
+            if not group_id:
+                raise RegradeSkipped(
+                    "No recording group is available."
+                )
+
+            worker_conn = get_connection()
+
+            claim_token = claim_regrade(
+                worker_conn,
+                group_id,
+                stale_minutes,
+            )
+
+            if claim_token is None:
+                raise RegradeSkipped(
+                    "Another worker owns this regrade."
+                )
+
+            heartbeat = RegradeHeartbeat(
+                group_id,
+                claim_token,
+                min(30.0, stale_minutes * 60.0 / 3.0),
+            )
+            heartbeat.start()
+
+            group_row = worker_conn.execute(
+                """SELECT expected_segment_count,
+                          group_status,
+                          grading_token,
+                          updated_at
+                   FROM CallGroups
+                   WHERE call_group_id=?""",
+                (group_id,),
+            ).fetchone()
+            worker_conn.commit()
+
+            if group_row is None:
+                raise RegradeSkipped(
+                    "Recording group no longer exists."
+                )
+
+            group_snapshot: dict[str, Any] = dict(group_row)
+
+            is_group_busy: bool = (
+                group_snapshot["group_status"]
+                in {"accumulating", "grading"}
+                or group_snapshot["grading_token"] is not None
+            )
+
+            if is_group_busy:
+                raise RegradeSkipped(
+                    "Recording group is still being processed."
+                )
+
+            metadata: dict[str, Any] = {
+                "call_group_id": group_id,
+                "agent_name": row.get("agent_name"),
+                "agent_id": row.get("agent_id"),
+                "lead_phone": row.get("lead_phone"),
+                "call_date": row.get("call_date"),
+                "duration": row.get("duration_seconds"),
+                "hangup": row.get("hangup_source"),
+                "transfer_ext": row.get("transfer_destination"),
+            }
+
+            for key in (
+                "source_dialer",
+                "campaign_id",
+                "list_id",
+                "recording_id",
+                "disposition",
+                "audio_format",
+                "audio_duration_seconds",
+                "audio_validation_status",
+            ):
+                value: Any = row.get(key)
+
+                if value is not None and value != "":
+                    metadata[key] = value
+
+            transcript, recordings, group_metadata = (
+                combined_group_transcript(worker_conn, group_id)
+            )
+            metadata.update(group_metadata)
+            worker_conn.commit()
+
+            expected_count: int | None = (
+                group_snapshot["expected_segment_count"]
+            )
+
+            if expected_count is not None:
+                is_count_valid: bool = expected_count > 0
+                is_count_sufficient: bool = (
+                    len(recordings) >= expected_count
+                )
+
+                if not is_count_valid:
+                    raise RegradeSkipped(
+                        "Expected recording count is invalid."
+                    )
+
+                if not is_count_sufficient:
+                    raise RegradeSkipped(
+                        f"Expected {expected_count} recordings; "
+                        f"found {len(recordings)}."
+                    )
+
+            is_transcript_complete: bool = (
+                bool(recordings)
+                and bool(transcript.strip())
+                and metadata.get("transcript_status") == "completed"
+            )
+
+            if not is_transcript_complete:
+                raise RegradeSkipped(
+                    "Group transcript is missing or incomplete."
+                )
+
+            raw_duration: Any = metadata.get(
+                "combined_timeline_seconds"
+            )
+
+            if raw_duration is None:
+                raw_duration = metadata.get("audio_duration_seconds")
+
+            duration: float | None = None
+
+            if not isinstance(raw_duration, bool):
+                try:
+                    duration = float(raw_duration)
+                except (TypeError, ValueError, OverflowError):
+                    duration = None
+
+            is_duration_valid: bool = (
+                duration is not None
+                and math.isfinite(duration)
+                and duration > 0
+            )
+
+            if not is_duration_valid:
+                raise RegradeSkipped(
+                    "Recording timeline duration is invalid."
+                )
+
+            raw_segments: Any = metadata.get("timestamp_segments")
+
+            if not isinstance(raw_segments, list):
+                raise RegradeSkipped(
+                    "Timestamp segments must be a list."
+                )
+
+            segments: list[dict] = normalize_segments(
+                raw_segments,
+                duration,
+            )
+
+            is_evidence_usable: bool = (
+                bool(segments)
+                and len(segments) == len(raw_segments)
+                and not metadata.get("transcript_segment_text_missing")
+            )
+
+            if not is_evidence_usable:
+                raise RegradeSkipped(
+                    "Usable timestamp evidence is missing."
+                )
+
+            metadata["timestamp_segments"] = segments
+
+            # Each task owns its engine.
+            engine: QAEngine = QAEngine()
+            analysis: dict[str, Any] = evaluate_routed_call(
+                engine,
+                transcript,
+                metadata,
+            )
+
+            is_calibration_resolved: bool = bool(
+                metadata.get("selected_calibration")
+            )
+
+            if not is_calibration_resolved:
+                raise RegradeSkipped(
+                    str(
+                        metadata.get("calibration_selection_reason")
+                        or "Calibration could not be resolved."
+                    )
+                )
+
+            # Stop before locking rows; the heartbeat uses another connection.
+            heartbeat.stop()
+
+            if heartbeat.is_ownership_lost.is_set():
+                raise RegradeSkipped(
+                    "Regrade ownership could not be maintained."
+                )
+
+            row_lock: str = ""
+
+            if worker_conn.backend == "postgres":
+                row_lock = " FOR UPDATE"
+            elif not worker_conn.raw.in_transaction:
+                worker_conn.execute("BEGIN IMMEDIATE")
+
+            current_group = worker_conn.execute(
+                """SELECT group_status, grading_token, updated_at
+                   FROM CallGroups
+                   WHERE call_group_id=?"""
+                + row_lock,
+                (group_id,),
+            ).fetchone()
+
+            is_group_unchanged: bool = (
+                current_group is not None
+                and current_group["updated_at"]
+                == group_snapshot["updated_at"]
+                and current_group["group_status"]
+                == group_snapshot["group_status"]
+                and current_group["grading_token"] is None
+            )
+
+            if not is_group_unchanged:
+                raise RegradeSkipped(
+                    "Recording group changed during regrading."
+                )
+
+            owned_claim = worker_conn.execute(
+                """SELECT claim_token
+                   FROM RegradeClaims
+                   WHERE call_group_id=? AND claim_token=?"""
+                + row_lock,
+                (group_id, claim_token),
+            ).fetchone()
+
+            if owned_claim is None:
+                raise RegradeSkipped(
+                    "Regrade ownership expired."
+                )
+
+            current_evaluation = worker_conn.execute(
+                """SELECT review_status, reviewed,
+                          decision_source, grading_json
+                   FROM CallEvaluations
+                   WHERE evaluation_id=?"""
+                + row_lock,
+                (current_id,),
+            ).fetchone()
+
+            if current_evaluation is None:
+                raise RegradeSkipped(
+                    "Evaluation no longer exists."
+                )
+
+            is_result_unchanged: bool = (
+                current_evaluation["grading_json"]
+                == row.get("grading_json")
+            )
+
+            if not is_result_unchanged:
+                raise RegradeSkipped(
+                    "Another process updated the grading result."
+                )
+
+            is_review_eligible: bool = (
+                include_reviewed
+                or (
+                    current_evaluation["review_status"]
+                    in {"pending", "needs_review"}
+                    and not current_evaluation["reviewed"]
+                    and current_evaluation["decision_source"] != "manual"
+                )
+            )
+
+            if not is_review_eligible:
+                raise RegradeSkipped(
+                    "Evaluation was reviewed during regrading."
+                )
+
+            save_evaluation(
+                worker_conn,
+                row["call_uuid"],
+                metadata,
+                transcript,
+                analysis,
+            )
+            worker_conn.commit()
+
+            print(
+                f"Regraded {current_id}: "
+                f"program={analysis.get('program')}, "
+                f"score={analysis.get('score')}, "
+                f"status={analysis.get('overall_status')}",
+                flush=True,
+            )
+            return "completed"
+
+        except RegradeSkipped as exc:
+            print(
+                f"Skipped {current_id}: {exc}",
+                flush=True,
+            )
+            return "skipped"
+
+        except Exception as exc:
+            print(
+                f"Failed {current_id}: "
+                f"{type(exc).__name__}: {str(exc)[:500]}",
+                flush=True,
+            )
+            return "failed"
+
+        finally:
+            if heartbeat is not None:
+                heartbeat.stop()
+
+            if worker_conn is not None:
+                try:
+                    worker_conn.rollback()
+
+                    if claim_token is not None:
+                        release_regrade(
+                            worker_conn,
+                            group_id,
+                            claim_token,
+                        )
+                except Exception:
+                    traceback.print_exc()
+                finally:
+                    worker_conn.close()
+
+    # Only the main thread updates stats.
+    with ThreadPoolExecutor(
+        max_workers=10,
+        thread_name_prefix="qa-regrade",
+    ) as executor:
+        futures = [
+            executor.submit(process_one_regrade, row)
+            for row in rows
+        ]
+
+        for future in as_completed(futures):
+            try:
+                outcome: str = future.result()
+                stats[outcome] += 1
+            except Exception:
+                traceback.print_exc()
+                stats["failed"] += 1
 
     return stats
 

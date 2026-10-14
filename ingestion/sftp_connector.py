@@ -6,8 +6,14 @@ import os
 import stat
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 from pathlib import Path, PurePosixPath
+
+from development_mode import DevelopmentMode
+from download_heartbeat import DownloadHeartbeat
+from config import INGESTION_WORKER_STALE_MINUTES
 
 from config import (
     INGEST_DIR, SFTP_HOST, SFTP_KNOWN_HOSTS_FILE, SFTP_LOOKBACK_DAYS,
@@ -210,72 +216,252 @@ class SFTPRecordingConnector:
 
         return found
 
-    def sync_once(self, now: datetime | None = None) -> dict:
+    def _download_recording(
+        self,
+        remote: RemoteRecording,
+        ingestion_id: int,
+    ) -> tuple[Path, str]:
         if self.sftp is None:
-            raise RuntimeError("SFTP connection is not open.")
-        init_db()
+            raise RuntimeError("SFTP connection is not open")
+
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
+
+        safe_filename: str = PurePosixPath(remote.filename).name
+        destination: Path = (
+            INGEST_DIR / f"{ingestion_id}-{safe_filename}"
+        )
+
+        from uuid import uuid4
+
+        temporary: Path = destination.with_name(
+            f"{destination.name}.{uuid4().hex}.part"
+        )
+
+        try:
+            before = self.sftp.stat(remote.path)
+
+            is_source_unchanged: bool = (
+                int(before.st_size) == remote.size
+                and int(before.st_mtime) == remote.modified_at
+            )
+
+            if not is_source_unchanged:
+                raise IOError("Recording changed since discovery")
+
+            self.sftp.get(remote.path, str(temporary))
+
+            after = self.sftp.stat(remote.path)
+
+            is_download_valid: bool = (
+                temporary.stat().st_size == remote.size
+                and int(after.st_size) == remote.size
+                and int(after.st_mtime) == remote.modified_at
+            )
+
+            if not is_download_valid:
+                raise IOError("Recording changed during download")
+
+            checksum: str = sha256_file(temporary)
+            os.replace(temporary, destination)
+
+            return destination, checksum
+
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def sync_once(
+            self,
+            now: datetime | None = None,
+            *,
+            development_mode: DevelopmentMode | None = None,
+            category: str = "continuous",
+    ) -> dict[str, int]:
+        if self.sftp is None:
+            raise RuntimeError("SFTP connection is not open")
+
+        init_db()
         conn = get_connection()
-        stats = {"observed": 0, "downloaded": 0, "skipped": 0, "failed": 0}
+
+        stats: dict[str, int] = {
+            "observed": 0,
+            "downloaded": 0,
+            "skipped": 0,
+            "failed": 0,
+        }
+
         try:
             for remote in self.discover(now):
                 stats["observed"] += 1
-                parsed = parse_filename(remote.filename)
-                api_metadata = self.metadata_client.lookup(
-                    source_call_id=parsed.get("source_call_id"),
-                    record_id=parsed.get("record_id"),
-                )
+                ingestion_id: int | None = None
+                download_token: str | None = None
 
-                metadata = {
-                    **parsed,
-                    **api_metadata,
-
-                    "vicidial_system": self.dialer,
-                    "dialer_source": self.dialer,
-                    "dialer": self.dialer,
-
-                    "program": self.program,
-                    "calibration_program": self.program,
-                }
-
-                row = observe_remote_recording(
-                    conn, source=self.source_name, remote_path=remote.path,
-                    filename=remote.filename, remote_size=remote.size,
-                    remote_modified_at=remote.modified_at, metadata=metadata,
-                )
-                age = int((now or datetime.now(timezone.utc)).timestamp()) - remote.modified_at
-                eligible = (
-                    row["status"] in {"discovered", "download_failed"}
-                    and row["stable_observations"] >= 2
-                    and age >= SFTP_MIN_FILE_AGE_SECONDS
-                    and row["download_attempts"] < SFTP_MAX_ATTEMPTS
-                    and stats["downloaded"] < SFTP_MAX_DOWNLOADS_PER_RUN
-                )
-                if not eligible:
-                    stats["skipped"] += 1
-                    continue
-
-                destination = INGEST_DIR / f"{row['ingestion_id']}-{remote.filename}"
-                temporary = destination.with_suffix(destination.suffix + ".part")
                 try:
-                    update_ingestion_status(conn, row["ingestion_id"], "downloading")
-                    self.sftp.get(remote.path, str(temporary))
-                    if temporary.stat().st_size != remote.size:
-                        raise IOError("Downloaded file size does not match the SFTP source.")
-                    os.replace(temporary, destination)
-                    checksum = sha256_file(destination)
-                    update_ingestion_status(
-                        conn, row["ingestion_id"], "queued",
-                        checksum=checksum, local_path=str(destination),
+                    parsed: dict[str, Any] = parse_filename(
+                        remote.filename
                     )
-                    stats["downloaded"] += 1
+                    api_metadata: dict[str, Any] = (
+                        self.metadata_client.lookup(
+                            source_call_id=parsed.get("source_call_id"),
+                            record_id=parsed.get("record_id"),
+                        )
+                    )
+
+                    metadata: dict[str, Any] = {
+                        **parsed,
+                        **api_metadata,
+                        "vicidial_system": self.dialer,
+                        "dialer_source": self.dialer,
+                        "dialer": self.dialer,
+                        "program": self.program,
+                        "calibration_program": self.program,
+                    }
+
+                    row = observe_remote_recording(
+                        conn,
+                        source=self.source_name,
+                        remote_path=remote.path,
+                        filename=remote.filename,
+                        remote_size=remote.size,
+                        remote_modified_at=remote.modified_at,
+                        metadata=metadata,
+                    )
+                    conn.commit()
+
+                    ingestion_id = row["ingestion_id"]
+                    current: datetime = (
+                            now or datetime.now(timezone.utc)
+                    )
+                    age: float = (
+                            current.timestamp() - remote.modified_at
+                    )
+
+                    is_eligible: bool = (
+                            row["status"]
+                            in {"discovered", "download_failed"}
+                            and row["stable_observations"] >= 2
+                            and age >= SFTP_MIN_FILE_AGE_SECONDS
+                            and row["download_attempts"] < SFTP_MAX_ATTEMPTS
+                            and stats["downloaded"]
+                            < SFTP_MAX_DOWNLOADS_PER_RUN
+                    )
+
+                    is_approved: bool = is_eligible
+
+                    if is_eligible and development_mode is not None:
+                        raw_duration: Any = metadata.get(
+                            "audio_duration_seconds"
+                        )
+
+                        if raw_duration is None:
+                            raw_duration = metadata.get("duration_seconds")
+
+                        if raw_duration is None:
+                            raw_duration = metadata.get("duration")
+
+                        if raw_duration is None:
+                            is_approved = False
+                            print(
+                                f"Skipped {ingestion_id}: "
+                                "duration metadata is unavailable.",
+                                flush=True,
+                            )
+                        else:
+                            candidate: dict[str, Any] = {
+                                **metadata,
+                                "ingestion_id": ingestion_id,
+                                "filename": remote.filename,
+                                "remote_path": remote.path,
+                                "audio_duration_seconds": raw_duration,
+                            }
+
+                            is_approved = development_mode._approve_call(
+                                candidate,
+                                category,
+                            )
+
+                    if is_approved:
+                        candidate_token: str = uuid4().hex
+
+                        cursor = conn.execute(
+                            """UPDATE IngestedRecordings
+                               SET status='downloading',
+                                   processing_token=?,
+                                   download_attempts=
+                                       COALESCE(download_attempts, 0)+1,
+                                   attempts=COALESCE(attempts, 0)+1,
+                                   last_error=NULL,
+                                   updated_at=?
+                               WHERE ingestion_id=?
+                                 AND status IN (
+                                     'discovered', 'download_failed'
+                                 )
+                                 AND processing_token IS NULL
+                                 AND COALESCE(download_attempts, 0) < ?""",
+                            (
+                                candidate_token,
+                                datetime.now(timezone.utc).isoformat(),
+                                ingestion_id,
+                                SFTP_MAX_ATTEMPTS,
+                            ),
+                        )
+
+                        is_claimed: bool = cursor.rowcount == 1
+                        conn.commit()
+
+                        if is_claimed:
+                            download_token = candidate_token
+
+                            destination, checksum = (
+                                self._download_recording(
+                                    remote,
+                                    ingestion_id,
+                                )
+                            )
+
+                            is_queued: bool = update_ingestion_status(
+                                conn,
+                                ingestion_id,
+                                "queued",
+                                checksum=checksum,
+                                local_path=str(destination),
+                                processing_token=download_token,
+                            )
+
+                            if not is_queued:
+                                raise RuntimeError(
+                                    "Download ownership expired; "
+                                    "recording was not queued"
+                                )
+
+                            stats["downloaded"] += 1
+                        else:
+                            stats["skipped"] += 1
+                    else:
+                        stats["skipped"] += 1
+
                 except Exception as exc:
-                    temporary.unlink(missing_ok=True)
-                    destination.unlink(missing_ok=True)
-                    update_ingestion_status(
-                        conn, row["ingestion_id"], "download_failed", error=str(exc)[:1000]
-                    )
+                    conn.rollback()
+
+                    if (
+                            ingestion_id is not None
+                            and download_token is not None
+                    ):
+                        update_ingestion_status(
+                            conn,
+                            ingestion_id,
+                            "download_failed",
+                            error=f"{type(exc).__name__}: {exc}"[:1000],
+                            processing_token=download_token,
+                        )
+
                     stats["failed"] += 1
+                    print(
+                        f"Download failed: {remote.filename}: "
+                        f"{type(exc).__name__}: {exc}",
+                        flush=True,
+                    )
+
         finally:
             conn.close()
+
         return stats

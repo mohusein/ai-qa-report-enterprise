@@ -34,6 +34,7 @@ from config import (
     VICIDIAL_SOURCE_TIMEZONE,
 )
 from db import get_connection, init_db, observe_remote_recording, update_ingestion_status
+from download_heartbeat import DownloadHeartbeat
 from ingestion.boberdoo_client import resolve_boberdoo_client
 from dispositions import normalize_disposition
 
@@ -674,6 +675,7 @@ class VicidialRecordingConnector:
 
     def sync_once(self) -> dict:
         init_db()
+        DownloadHeartbeat._recover_stale(config.INGESTION_WORKER_STALE_MINUTES)
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
         qa_conn = get_connection()
         source_conn = self.connect_source()

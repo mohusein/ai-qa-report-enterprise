@@ -226,6 +226,28 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     agent_correlation_reason TEXT, agent_correlated_at TEXT,
     grading_version TEXT, regraded_at TEXT, regrade_status TEXT, regrade_error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS TokenCostRecords (
+    request_id TEXT PRIMARY KEY,
+    call_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    uncached_input_tokens BIGINT NOT NULL CHECK (uncached_input_tokens >= 0),
+    cached_input_tokens BIGINT NOT NULL CHECK (cached_input_tokens >= 0),
+    output_tokens BIGINT NOT NULL CHECK (output_tokens >= 0),
+    uncached_input_rate TEXT NOT NULL,
+    cached_input_rate TEXT NOT NULL,
+    output_rate TEXT NOT NULL,
+    request_cost TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_cost_call
+    ON TokenCostRecords(call_id);
+
+CREATE INDEX IF NOT EXISTS idx_token_cost_recorded
+    ON TokenCostRecords(recorded_at);
+
 CREATE TABLE IF NOT EXISTS EvaluationGradeHistory (
     history_id INTEGER PRIMARY KEY AUTOINCREMENT, evaluation_id INTEGER NOT NULL,
     call_uuid TEXT NOT NULL, grading_version TEXT, snapshot_json TEXT NOT NULL,
@@ -315,15 +337,24 @@ CREATE TABLE IF NOT EXISTS RegradeClaims (
 );
 
 CREATE TABLE IF NOT EXISTS CallGroupRecordings (
-    call_group_id TEXT NOT NULL, ingestion_id BIGINT NOT NULL UNIQUE,
-    segment_order INTEGER, created_at TEXT NOT NULL,
-    ready_after TEXT NOT NULL, combined_transcript TEXT,
-    grading_token TEXT,
-    last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    call_group_id TEXT NOT NULL,
+    ingestion_id BIGINT NOT NULL UNIQUE,
+    segment_order INTEGER,
+    created_at TEXT NOT NULL,
     PRIMARY KEY (call_group_id, ingestion_id),
     FOREIGN KEY (call_group_id) REFERENCES CallGroups(call_group_id),
     FOREIGN KEY (ingestion_id) REFERENCES IngestedRecordings(ingestion_id)
 );
+
+CREATE TABLE IF NOT EXISTS DevelopmentCallDecisions (
+    ingestion_id BIGINT NOT NULL,
+    category TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('approved', 'declined')),
+    estimated_cost TEXT NOT NULL,
+    decided_at TEXT NOT NULL,
+    PRIMARY KEY (ingestion_id, category)
+);
+
 CREATE INDEX IF NOT EXISTS idx_agent_score ON CallEvaluations(agent_name, qa_score);
 CREATE INDEX IF NOT EXISTS idx_call_date ON CallEvaluations(call_date);
 CREATE INDEX IF NOT EXISTS idx_evaluation_timestamp ON CallEvaluations(call_timestamp DESC);
@@ -338,24 +369,11 @@ CREATE INDEX IF NOT EXISTS idx_group_ready ON CallGroups(group_status, ready_aft
 CREATE INDEX IF NOT EXISTS idx_group_source_conversation
     ON CallGroups(source, source_identifier_type, source_conversation_id);
 CREATE INDEX IF NOT EXISTS idx_group_membership ON CallGroupRecordings(call_group_id, segment_order);
-SELECT expected_segment_count, group_status, grading_token, updated_at
-FROM CallGroups
-WHERE call_group_id=?
 """
 
 POSTGRES_SCHEMA = SQLITE_SCHEMA.replace(
     "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
 ).replace("call_timestamp TEXT DEFAULT (datetime('now'))", "call_timestamp TEXT")
-
-if evaluation_id is not None:
-        is_evaluation_id_valid: bool = (
-            isinstance(evaluation_id, int)
-            and not isinstance(evaluation_id, bool)
-            and evaluation_id > 0
-        )
-
-        if not is_evaluation_id_valid:
-            raise ValueError("evaluation_id must be a positive integer")
 
 
 def init_db():
@@ -1526,4 +1544,137 @@ def fetch_rows(sql: str, params=()):
         return [dict(row) if isinstance(row, sqlite3.Row) else row.as_dict() for row in rows]
     finally:
         conn.close()
+
+        from decimal import Decimal
+
+        def save_token_cost(usage, rates) -> Decimal:
+            """Persist token usage once per request."""
+            cost = (
+                           Decimal(usage.uncached_input_tokens) * rates.uncached_input
+                           + Decimal(usage.cached_input_tokens) * rates.cached_input
+                           + Decimal(usage.output_tokens) * rates.output
+                   ) / Decimal("1000000")
+
+            conn = get_connection()
+
+            try:
+                values = (
+                    usage.request_id,
+                    usage.call_id,
+                    usage.provider,
+                    usage.model,
+                    usage.uncached_input_tokens,
+                    usage.cached_input_tokens,
+                    usage.output_tokens,
+                    str(rates.uncached_input),
+                    str(rates.cached_input),
+                    str(rates.output),
+                    str(cost),
+                    usage.recorded_at.isoformat(),
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO TokenCostRecords (
+                        request_id, call_id, provider, model,
+                        uncached_input_tokens, cached_input_tokens,
+                        output_tokens, uncached_input_rate,
+                        cached_input_rate, output_rate,
+                        request_cost, recorded_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(request_id) DO NOTHING
+                    """,
+                    values,
+                )
+
+                row = conn.execute(
+                    "SELECT * FROM TokenCostRecords WHERE request_id=?",
+                    (usage.request_id,),
+                ).fetchone()
+
+                if (
+                        row["call_id"] != usage.call_id
+                        or row["provider"] != usage.provider
+                        or row["model"] != usage.model
+                        or row["uncached_input_tokens"] != usage.uncached_input_tokens
+                        or row["cached_input_tokens"] != usage.cached_input_tokens
+                        or row["output_tokens"] != usage.output_tokens
+                        or row["uncached_input_rate"] != str(rates.uncached_input)
+                        or row["cached_input_rate"] != str(rates.cached_input)
+                        or row["output_rate"] != str(rates.output)
+                        or row["request_cost"] != str(cost)
+                        or row["recorded_at"] != usage.recorded_at.isoformat()
+                ):
+                    raise ValueError("Request ID already has different cost data")
+
+                conn.commit()
+                return cost
+
+            except Exception:
+                conn.rollback()
+                raise
+
+            finally:
+                conn.close()
+
+
+ def get_token_cost_summary() -> dict:
+            """Return recorded token usage and spending."""
+            rows = fetch_rows(
+                """
+                SELECT provider, request_cost,
+                       uncached_input_tokens,
+                       cached_input_tokens,
+                       output_tokens
+                FROM TokenCostRecords
+                """
+            )
+
+            total_cost = Decimal("0")
+            provider_costs = {}
+            input_tokens = 0
+            cached_tokens = 0
+            output_tokens = 0
+
+            for row in rows:
+                cost = Decimal(row["request_cost"])
+                total_cost += cost
+
+                provider = row["provider"]
+                provider_costs[provider] = (
+                        provider_costs.get(provider, Decimal("0")) + cost
+                )
+
+                input_tokens += row["uncached_input_tokens"]
+                cached_tokens += row["cached_input_tokens"]
+                output_tokens += row["output_tokens"]
+
+            return {
+                "total_cost": str(total_cost),
+                "request_count": len(rows),
+                "uncached_input_tokens": input_tokens,
+                "cached_input_tokens": cached_tokens,
+                "output_tokens": output_tokens,
+                "by_provider": {
+                    provider: str(cost)
+                    for provider, cost in provider_costs.items()
+                },
+            }
+
+        def get_token_cost_summary() -> dict:
+            rows = fetch_rows("SELECT request_cost FROM TokenCostRecords")
+
+            from decimal import Decimal
+
+            total = sum(
+                (Decimal(row["request_cost"]) for row in rows),
+                Decimal("0"),
+            )
+
+            return {
+                "total_cost": str(total),
+                "request_count": len(rows),
+            }
+
 

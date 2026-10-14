@@ -90,12 +90,26 @@ def require_api_key(
 def require_dashboard_access(
     x_api_key: str = Header(default=""),
     qa_session: str = Cookie(default=""),
-):
-    """Allow internal read-only dashboard access when explicitly configured."""
+) -> str:
+    if API_KEY and x_api_key:
+        if secrets.compare_digest(x_api_key, API_KEY):
+            return "service"
+
+    username: str | None = verify_session_token(
+        qa_session,
+        QA_SESSION_SECRET,
+    )
+
+    if username:
+        return username
+
     if not DASHBOARD_AUTH_ENABLED:
-        username = verify_session_token(qa_session, QA_SESSION_SECRET)
-        return username or "anonymous"
-    return require_api_key(x_api_key=x_api_key, qa_session=qa_session)
+        return "anonymous"
+
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required",
+    )
 
 
 class LoginRequest(BaseModel):

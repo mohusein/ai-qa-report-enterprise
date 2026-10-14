@@ -317,7 +317,7 @@ class GroupHeartbeat(RecordingHeartbeat):
             heartbeat_conn.close()
 
 
-# Uses concurrency to process multiple recordings instead of one at a time.
+# Uses a concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
     limit: int = INGESTION_WORKER_BATCH_SIZE,
 ) -> dict[str, Any]:
@@ -582,9 +582,9 @@ def process_downloaded_batch(
         # CONCURRENT TRANSCRIPTION / INGESTION
         # ---------------------------------------------------------
         #
-        # Preserve the uploaded worker limit of three recordings.
+        # Process up to ten recordings concurrently.
         #
-        max_workers: int = min(3, len(rows))
+        max_workers: int = min(10, len(rows))
 
         if max_workers > 0:
             recording_heartbeat = RecordingHeartbeat(rows, heartbeat_interval)
@@ -629,13 +629,17 @@ def process_downloaded_batch(
         # before we attempt to grade a completed call group.
         # ---------------------------------------------------------
 
-        engine = QAEngine()
+        def grade_one_group(group: Any) -> dict[str, int]:
+            """Grade one claimed group with its own connection and engine."""
+            group_conn: Any = get_connection()
+            group_counts: dict[str, int] = {
+                "groups_graded": 0,
+                "groups_failed": 0,
+                "requeued": 0,
+            }
 
-        groups: list[Any] = claim_ready_groups(conn, limit)
-        group_heartbeat = GroupHeartbeat(groups, heartbeat_interval)
-        group_heartbeat.start()
-        try:
-            for group in groups:
+            try:
+                engine: QAEngine = QAEngine()
                 group_id: str = group["call_group_id"]
                 transcript: str = ""
                 members: list[Any] = []
@@ -645,9 +649,10 @@ def process_downloaded_batch(
 
                 try:
                     transcript, members, metadata = combined_group_transcript(
-                        conn,
+                        group_conn,
                         group_id,
                     )
+                    group_conn.commit()
 
                     is_transcript_missing: bool = bool(
                         metadata.get("transcript_segment_text_missing")
@@ -661,12 +666,11 @@ def process_downloaded_batch(
                             )
 
                         row_lock: str = ""
-                        if conn.backend == "postgres":
-                            conn.execute("BEGIN")
+                        if group_conn.backend == "postgres":
                             row_lock = " FOR UPDATE"
-                        else:
-                            conn.execute("BEGIN IMMEDIATE")
-                        owned = conn.execute(
+                        elif not group_conn.raw.in_transaction:
+                            group_conn.execute("BEGIN IMMEDIATE")
+                        owned = group_conn.execute(
                             "SELECT call_group_id FROM CallGroups "
                             "WHERE call_group_id=? AND grading_token=? "
                             "AND group_status='grading'" + row_lock,
@@ -679,7 +683,7 @@ def process_downloaded_batch(
                         requeued_count: int = 0
 
                         for member in members:
-                            cursor: Any = conn.execute(
+                            cursor: Any = group_conn.execute(
                                 """UPDATE IngestedRecordings
                                    SET status='queued',
                                        transcription_status=NULL,
@@ -709,7 +713,7 @@ def process_downloaded_batch(
                                 "No unowned missing transcript could be requeued"
                             )
 
-                        conn.execute(
+                        group_conn.execute(
                             """UPDATE CallGroups
                                SET group_status='accumulating',
                                    grading_token=NULL,
@@ -725,8 +729,8 @@ def process_downloaded_batch(
                                 group_id,
                             ),
                         )
-                        conn.commit()
-                        stats["requeued"] += requeued_count
+                        group_conn.commit()
+                        group_counts["requeued"] += requeued_count
 
                     else:
                         print(
@@ -749,12 +753,11 @@ def process_downloaded_batch(
 
                         if is_script_pending:
                             row_lock: str = ""
-                            if conn.backend == "postgres":
-                                conn.execute("BEGIN")
+                            if group_conn.backend == "postgres":
                                 row_lock = " FOR UPDATE"
-                            else:
-                                conn.execute("BEGIN IMMEDIATE")
-                            owned = conn.execute(
+                            elif not group_conn.raw.in_transaction:
+                                group_conn.execute("BEGIN IMMEDIATE")
+                            owned = group_conn.execute(
                                 "SELECT call_group_id FROM CallGroups "
                                 "WHERE call_group_id=? AND grading_token=? "
                                 "AND group_status='grading'" + row_lock,
@@ -785,7 +788,7 @@ def process_downloaded_batch(
                                         ),
                                 })
 
-                                conn.execute(
+                                group_conn.execute(
                                     """UPDATE IngestedRecordings
                                        SET metadata_json=?, updated_at=?
                                        WHERE ingestion_id=?
@@ -800,7 +803,7 @@ def process_downloaded_batch(
                                     ),
                                 )
 
-                            conn.execute(
+                            group_conn.execute(
                                 """UPDATE CallGroups
                                    SET group_status='pending_script_resolution',
                                        grading_token=NULL,
@@ -815,8 +818,8 @@ def process_downloaded_batch(
                                     group_id,
                                 ),
                             )
-                            conn.commit()
-                            stats["requeued"] += 1
+                            group_conn.commit()
+                            group_counts["requeued"] += 1
 
                         else:
                             if analysis.get("agent_name"):
@@ -845,25 +848,25 @@ def process_downloaded_batch(
                                     analysis["unmapped_client"] = True
 
                             save_owned_evaluation(
-                                conn, group_id, metadata, transcript, analysis,
+                                group_conn, group_id, metadata, transcript, analysis,
                                 group["grading_token"],
                             )
                             is_group_finished: bool = finish_group(
-                                conn, group_id,
+                                group_conn, group_id,
                                 grading_token=group["grading_token"],
                             )
                             if is_group_finished:
-                                stats["groups_graded"] += 1
+                                group_counts["groups_graded"] += 1
                             else:
-                                stats["groups_failed"] += 1
+                                group_counts["groups_failed"] += 1
 
                 except GradingOwnershipExpired:
-                    conn.rollback()
-                    stats["groups_failed"] += 1
+                    group_conn.rollback()
+                    group_counts["groups_failed"] += 1
 
                 except Exception as exc:
                     traceback.print_exc()
-                    conn.rollback()
+                    group_conn.rollback()
 
                     try:
                         error_result: dict[str, Any] = grading_failure_result(
@@ -873,7 +876,7 @@ def process_downloaded_batch(
                         )
 
                         save_owned_evaluation(
-                            conn, group_id, metadata, transcript, error_result,
+                            group_conn, group_id, metadata, transcript, error_result,
                             group["grading_token"],
                         )
 
@@ -888,20 +891,53 @@ def process_downloaded_batch(
                         )
 
                         finish_group(
-                            conn,
+                            group_conn,
                             group_id,
                             error=f"{type(exc).__name__}: {exc}"[:1000],
                             grading_token=group["grading_token"],
                         )
                     except Exception:
-                        conn.rollback()
+                        group_conn.rollback()
                         traceback.print_exc()
 
-                    stats["groups_failed"] += 1
-        finally:
-            group_heartbeat.stop()
+                    group_counts["groups_failed"] += 1
+                return group_counts
+            finally:
+                try:
+                    group_conn.rollback()
+                finally:
+                    group_conn.close()
 
-        backup_stats: dict[str, int] = backup_pending_recordings(conn, limit=max(1, limit * 3))
+        groups: list[Any] = claim_ready_groups(conn, limit)
+        grading_workers: int = min(10, len(groups))
+
+        if grading_workers > 0:
+            group_heartbeat = GroupHeartbeat(groups, heartbeat_interval)
+            try:
+                group_heartbeat.start()
+                with ThreadPoolExecutor(
+                    max_workers=grading_workers,
+                    thread_name_prefix="qa-grade",
+                ) as grading_executor:
+                    grading_futures = [
+                        grading_executor.submit(grade_one_group, group)
+                        for group in groups
+                    ]
+
+                    for future in as_completed(grading_futures):
+                        try:
+                            group_counts = future.result()
+                            for key, count in group_counts.items():
+                                stats[key] += count
+                        except Exception:
+                            traceback.print_exc()
+                            stats["groups_failed"] += 1
+            finally:
+                group_heartbeat.stop()
+
+        # backups recording ingestions, limit the batch 10 per batch
+        backup_stats: dict[str, int] = backup_pending_recordings(conn, limit_batch=max(1, limit_batch * 10))
+
         stats["backups_selected"] = backup_stats["selected"]
         stats["backed_up"] = backup_stats["backed_up"]
         stats["backups_failed"] = backup_stats["failed"]

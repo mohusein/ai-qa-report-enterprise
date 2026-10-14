@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
+import DevelopmentPanel from "./DevelopmentPanel";
 import type {
   Call,
   ConnectorHealth,
@@ -488,6 +489,8 @@ function IntakePage() {
         icon="ϟ"
         copy="Recordings move straight from the dialer into the evaluation pipeline—there is no manual upload step."
       />
+
+      <DevelopmentPanel />
 
       <div className={`pipeline-note ${loadError ? "pipeline-error" : ""}`}>
         <b>
