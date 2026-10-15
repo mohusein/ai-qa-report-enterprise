@@ -63,6 +63,7 @@ export default function DevelopmentPanel() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [needsLogin, setNeedsLogin] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [refreshingEstimate, setRefreshingEstimate] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -165,11 +166,37 @@ export default function DevelopmentPanel() {
     }
   }
 
-  const locked = busy || running || candidate !== null;
+  async function logOut() {
+    if (loggingOut || busy || refreshingEstimate) return;
+    generation.current += 1;
+    setRunning(false);
+    setCandidate(null);
+    setLoggingOut(true);
+    setError("");
+    try {
+      await api("/api/v1/auth/logout", { method: "POST" });
+      setOptions(null);
+      setCosts(null);
+      setPassword("");
+      setUsername("");
+      setNeedsLogin(true);
+      window.location.reload();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Log out failed. Please try again.");
+      setLoggingOut(false);
+    }
+  }
+
+  const locked = busy || running || candidate !== null || loggingOut;
   const estimate = options?.transcription_estimate;
   return (
     <section className="panel" style={{ padding: "1.25rem", margin: "1rem 0", border: "1px solid #607080", borderRadius: 12 }}>
-      <h2>Development mode</h2>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+        <h2>Development mode</h2>
+        {options && !needsLogin && <button type="button" disabled={loggingOut || busy || refreshingEstimate} onClick={() => void logOut()}>
+          {loggingOut ? "Logging out…" : "Log out"}
+        </button>}
+      </div>
       <p>Choose calls by length. Review an estimated API cost before any recording is downloaded.</p>
       {needsLogin && <form onSubmit={async (event) => {
         event.preventDefault();
