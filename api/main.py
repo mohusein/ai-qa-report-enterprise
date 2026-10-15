@@ -53,7 +53,7 @@ from transcription import (
     RemoteWhisperTranscriptionProvider, WhisperServiceError,
     WhisperServiceUnavailable,
 )
-from vicidial_db_sync import read_health, sync_all
+from vicidial_db_sync import read_health
 from timestamp_regrade import create_regrade_job, job_status, set_job_status
 
 
@@ -163,10 +163,6 @@ class RegradeStartRequest(BaseModel):
 
 class RegradeActionRequest(BaseModel):
     action: str
-
-
-class ConnectorSyncRequest(BaseModel):
-    limit: int = Field(default=5, ge=1, le=25)
 
 
 class AssistantContext(BaseModel):
@@ -1481,9 +1477,8 @@ def connector_health(viewer: str = Depends(require_dashboard_access)):
     }
 
 
-@app.post("/api/v1/connectors/sync", dependencies=[Depends(require_dashboard_access)])
-def connector_sync(request: ConnectorSyncRequest):
-    return sync_all(request.limit)
+from api.manual_sync import create_manual_sync_router
+app.include_router(create_manual_sync_router(require_dashboard_access))
 
 
 @app.get(

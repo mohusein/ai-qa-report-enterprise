@@ -427,7 +427,6 @@ function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number)
   </div>;
 }
 
-// fixes the 'sync now' refresh issue
 function IntakePage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [connectors, setConnectors] = useState<ConnectorHealth | null>(null);
@@ -470,14 +469,29 @@ function IntakePage() {
     setSyncMessage("");
 
     try {
-      await api("/api/v1/connectors/sync", {
+      const result = await api<{
+        status?: string;
+        summary?: { observed?: number; downloaded?: number; skipped?: number; failed?: number; connectors_failed?: number };
+      }>("/api/v1/connectors/sync", {
         method: "POST",
         body: JSON.stringify({ limit: 5 }),
       });
 
       await load();
 
-      setSyncMessage("Synced");
+      if (result.status === "already_running") {
+        setSyncMessage("A sync is already running. Refresh status shortly to see its results.");
+      } else if (result.summary) {
+        const summary = result.summary;
+        const details = `${summary.observed || 0} recordings checked, ${summary.downloaded || 0} downloaded, ${summary.skipped || 0} skipped.`;
+        if (summary.connectors_failed || summary.failed) {
+          setLoadError(`Sync completed with errors: ${summary.connectors_failed || 0} connectors failed; ${summary.failed || 0} recordings failed. ${details}`);
+        } else {
+          setSyncMessage(`Sync complete. ${details}`);
+        }
+      } else {
+        setLoadError("Sync returned no completion summary. Check connector health before retrying.");
+      }
     } catch (e) {
       setLoadError(
         e instanceof Error ? e.message : "Sync failed"
