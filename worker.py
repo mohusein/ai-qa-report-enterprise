@@ -265,7 +265,8 @@ def process_downloaded_batch(
             as_completed,
         )
 
-        max_workers: int = min(3, len(rows))
+        # max threads are 10 not 3
+        max_workers: int = min(10, len(rows))
 
         if max_workers > 0:
             stale_seconds: float = (
