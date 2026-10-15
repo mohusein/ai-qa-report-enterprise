@@ -31,10 +31,11 @@ class DevelopmentDecision(BaseModel):
 def _settings() -> tuple[Decimal, int]:
     if config.QA_PROVIDER != 'ollama':
         raise HTTPException(503, 'Configure paid grading rates before using development mode with this QA provider.')
-    if config.TRANSCRIPTION_PROVIDER != 'openai' or config.TRANSCRIPTION_MODEL != 'gpt-4o-transcribe':
+    local_transcription = config.TRANSCRIPTION_PROVIDER == 'local_whisper'
+    if not local_transcription and (config.TRANSCRIPTION_PROVIDER != 'openai' or config.TRANSCRIPTION_MODEL != 'gpt-4o-transcribe'):
         raise HTTPException(503, 'This estimate is configured for OpenAI gpt-4o-transcribe and local Ollama grading.')
     try:
-        rate = Decimal(os.getenv('DEV_TRANSCRIPTION_RATE_PER_MINUTE', '0.006'))
+        rate = Decimal('0') if local_transcription else Decimal(os.getenv('DEV_TRANSCRIPTION_RATE_PER_MINUTE', '0.006'))
         continuous_tokens = int(os.getenv('DEV_CONTINUOUS_TOKEN_ESTIMATE', '1000'))
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(503, 'Invalid development cost configuration.') from exc
@@ -119,7 +120,11 @@ def create_development_router(require_access: Callable) -> APIRouter:
             'grading_model': config.QA_MODEL,
             'transcription_rate_per_minute': str(rate),
             'continuous_token_estimate': continuous_tokens,
-            'estimate_note': 'Transcription estimate for one pass. Local grading has no external API token charge. Retries may increase cost.',
+            'estimate_note': (
+                'Local Whisper transcription and local grading have no external API charge. Local compute costs are excluded.'
+                if config.TRANSCRIPTION_PROVIDER == 'local_whisper' else
+                'Transcription estimate for one pass. Local grading has no external API token charge. Retries may increase cost.'
+            ),
         }
 
     @router.get('/preview')
@@ -176,6 +181,7 @@ def create_development_router(require_access: Callable) -> APIRouter:
                                 'remote_size': row['remote_size'], 'remote_modified_at': row['remote_modified_at'],
                                 'duration_seconds': seconds, 'estimated_cost': str(cost),
                                 'rate': str(rate), 'transcription_model': config.TRANSCRIPTION_MODEL,
+                                'transcription_provider': config.TRANSCRIPTION_PROVIDER,
                                 'grading_model': config.QA_MODEL,
                                 'expires': (datetime.now(timezone.utc) + timedelta(minutes=10)).timestamp(),
                             }
@@ -197,7 +203,7 @@ def create_development_router(require_access: Callable) -> APIRouter:
     def decision(request: DevelopmentDecision, viewer: str = Depends(authenticated)) -> dict:
         data = _verify(request.quote, viewer)
         rate, _ = _settings()
-        if str(rate) != data['rate'] or config.TRANSCRIPTION_MODEL != data['transcription_model'] or config.QA_MODEL != data['grading_model']:
+        if str(rate) != data['rate'] or config.TRANSCRIPTION_PROVIDER != data.get('transcription_provider') or config.TRANSCRIPTION_MODEL != data['transcription_model'] or config.QA_MODEL != data['grading_model']:
             raise HTTPException(409, 'Model or rates changed. Refresh the preview.')
         conn = get_connection()
         token = None

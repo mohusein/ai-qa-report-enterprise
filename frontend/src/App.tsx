@@ -501,7 +501,6 @@ function IntakePage() {
         copy="Recordings move straight from the dialer into the evaluation pipeline—there is no manual upload step."
       />
 
-      <DevelopmentPanel />
 
       <div className={`pipeline-note ${loadError ? "pipeline-error" : ""}`}>
         <b>
@@ -1122,6 +1121,8 @@ void loadTokenCosts();
         </header>
         {error && <div className="error-banner">{error}</div>}
         {page === "overview" && <>
+            <DevelopmentPanel />
+
         <section className="dashboard-intro">
           <div><span className="section-kicker">PERFORMANCE OVERVIEW</span><h2>Quality operations at a glance</h2><p>Live evaluation, calibration, and recording intelligence from the current production filters.</p></div>
           <button className="refresh-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "↻ Refresh data"}</button>

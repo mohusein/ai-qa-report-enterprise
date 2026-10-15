@@ -1194,6 +1194,20 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
         raise
 
 
+def refresh_ingestion_heartbeat(conn, ingestion_id: int, processing_token: str) -> bool:
+    """Refresh an active worker claim only while its ownership is unchanged."""
+    if not processing_token:
+        return False
+    cursor = conn.execute(
+        """UPDATE IngestedRecordings SET updated_at=?
+           WHERE ingestion_id=? AND processing_token=?
+             AND status IN ('transcribing', 'processing')""",
+        (utc_now(), ingestion_id, processing_token),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
 def requeue_ingestion(
     conn,
     ingestion_id: int,
@@ -1311,16 +1325,8 @@ def _save_evaluation(
     if needs_review:
         score = None
 
-    is_requeued: bool = requeue_ingestion(
-        worker_conn,
-        ingestion_id,
-        f"{type(exc).__name__}: {exc}"[:1000],
-        WHISPER_RETRY_SECONDS,
-        processing_token=processing_token,
-    )
-
     is_gradable: bool = analysis.get("is_gradable") is not False
-
+    final_status: str = (
         "REVIEW_REQUIRED" if needs_review else determine_final_result(
             score,
             is_hangup=call_type in {"CUSTOMER_HANGUP", "HANGUP_DURING_TRANSFER"},
@@ -1638,62 +1644,46 @@ def save_token_cost(usage, rates) -> Decimal:
         conn.close()
 
 
- def get_token_cost_summary() -> dict:
-            """Return recorded token usage and spending."""
-            rows = fetch_rows(
-                """
-                SELECT provider, request_cost,
-                       uncached_input_tokens,
-                       cached_input_tokens,
-                       output_tokens
-                FROM TokenCostRecords
-                """
-            )
+def get_token_cost_summary() -> dict:
+    """Return recorded token usage and spending."""
+    rows = fetch_rows(
+        """
+        SELECT provider, request_cost,
+               uncached_input_tokens,
+               cached_input_tokens,
+               output_tokens
+        FROM TokenCostRecords
+        """
+    )
 
-            total_cost = Decimal("0")
-            provider_costs = {}
-            input_tokens = 0
-            cached_tokens = 0
-            output_tokens = 0
+    total_cost = Decimal("0")
+    provider_costs = {}
+    input_tokens = 0
+    cached_tokens = 0
+    output_tokens = 0
 
-            for row in rows:
-                cost = Decimal(row["request_cost"])
-                total_cost += cost
+    for row in rows:
+        cost = Decimal(row["request_cost"])
+        total_cost += cost
 
-                provider = row["provider"]
-                provider_costs[provider] = (
-                        provider_costs.get(provider, Decimal("0")) + cost
-                )
+        provider = row["provider"]
+        provider_costs[provider] = (
+                provider_costs.get(provider, Decimal("0")) + cost
+        )
 
-                input_tokens += row["uncached_input_tokens"]
-                cached_tokens += row["cached_input_tokens"]
-                output_tokens += row["output_tokens"]
+        input_tokens += row["uncached_input_tokens"]
+        cached_tokens += row["cached_input_tokens"]
+        output_tokens += row["output_tokens"]
 
-            return {
-                "total_cost": str(total_cost),
-                "request_count": len(rows),
-                "uncached_input_tokens": input_tokens,
-                "cached_input_tokens": cached_tokens,
-                "output_tokens": output_tokens,
-                "by_provider": {
-                    provider: str(cost)
-                    for provider, cost in provider_costs.items()
-                },
-            }
-
-        def get_token_cost_summary() -> dict:
-            rows = fetch_rows("SELECT request_cost FROM TokenCostRecords")
-
-            from decimal import Decimal
-
-            total = sum(
-                (Decimal(row["request_cost"]) for row in rows),
-                Decimal("0"),
-            )
-
-            return {
-                "total_cost": str(total),
-                "request_count": len(rows),
-            }
-
+    return {
+        "total_cost": str(total_cost),
+        "request_count": len(rows),
+        "uncached_input_tokens": input_tokens,
+        "cached_input_tokens": cached_tokens,
+        "output_tokens": output_tokens,
+        "by_provider": {
+            provider: str(cost)
+            for provider, cost in provider_costs.items()
+        },
+    }
 
