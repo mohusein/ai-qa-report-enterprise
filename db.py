@@ -1565,76 +1565,77 @@ def fetch_rows(sql: str, params=()):
 
         from decimal import Decimal
 
-        def save_token_cost(usage, rates) -> Decimal:
-            """Persist token usage once per request."""
-            cost = (
-                           Decimal(usage.uncached_input_tokens) * rates.uncached_input
-                           + Decimal(usage.cached_input_tokens) * rates.cached_input
-                           + Decimal(usage.output_tokens) * rates.output
-                   ) / Decimal("1000000")
+# -- indentation fixed
+def save_token_cost(usage, rates) -> Decimal:
+    """Persist token usage once per request."""
+    cost = (
+                   Decimal(usage.uncached_input_tokens) * rates.uncached_input
+                   + Decimal(usage.cached_input_tokens) * rates.cached_input
+                   + Decimal(usage.output_tokens) * rates.output
+           ) / Decimal("1000000")
 
-            conn = get_connection()
+    conn = get_connection()
 
-            try:
-                values = (
-                    usage.request_id,
-                    usage.call_id,
-                    usage.provider,
-                    usage.model,
-                    usage.uncached_input_tokens,
-                    usage.cached_input_tokens,
-                    usage.output_tokens,
-                    str(rates.uncached_input),
-                    str(rates.cached_input),
-                    str(rates.output),
-                    str(cost),
-                    usage.recorded_at.isoformat(),
-                )
+    try:
+        values = (
+            usage.request_id,
+            usage.call_id,
+            usage.provider,
+            usage.model,
+            usage.uncached_input_tokens,
+            usage.cached_input_tokens,
+            usage.output_tokens,
+            str(rates.uncached_input),
+            str(rates.cached_input),
+            str(rates.output),
+            str(cost),
+            usage.recorded_at.isoformat(),
+        )
 
-                conn.execute(
-                    """
-                    INSERT INTO TokenCostRecords (
-                        request_id, call_id, provider, model,
-                        uncached_input_tokens, cached_input_tokens,
-                        output_tokens, uncached_input_rate,
-                        cached_input_rate, output_rate,
-                        request_cost, recorded_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(request_id) DO NOTHING
-                    """,
-                    values,
-                )
+        conn.execute(
+            """
+            INSERT INTO TokenCostRecords (
+                request_id, call_id, provider, model,
+                uncached_input_tokens, cached_input_tokens,
+                output_tokens, uncached_input_rate,
+                cached_input_rate, output_rate,
+                request_cost, recorded_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(request_id) DO NOTHING
+            """,
+            values,
+        )
 
-                row = conn.execute(
-                    "SELECT * FROM TokenCostRecords WHERE request_id=?",
-                    (usage.request_id,),
-                ).fetchone()
+        row = conn.execute(
+            "SELECT * FROM TokenCostRecords WHERE request_id=?",
+            (usage.request_id,),
+        ).fetchone()
 
-                if (
-                        row["call_id"] != usage.call_id
-                        or row["provider"] != usage.provider
-                        or row["model"] != usage.model
-                        or row["uncached_input_tokens"] != usage.uncached_input_tokens
-                        or row["cached_input_tokens"] != usage.cached_input_tokens
-                        or row["output_tokens"] != usage.output_tokens
-                        or row["uncached_input_rate"] != str(rates.uncached_input)
-                        or row["cached_input_rate"] != str(rates.cached_input)
-                        or row["output_rate"] != str(rates.output)
-                        or row["request_cost"] != str(cost)
-                        or row["recorded_at"] != usage.recorded_at.isoformat()
-                ):
-                    raise ValueError("Request ID already has different cost data")
+        if (
+                row["call_id"] != usage.call_id
+                or row["provider"] != usage.provider
+                or row["model"] != usage.model
+                or row["uncached_input_tokens"] != usage.uncached_input_tokens
+                or row["cached_input_tokens"] != usage.cached_input_tokens
+                or row["output_tokens"] != usage.output_tokens
+                or row["uncached_input_rate"] != str(rates.uncached_input)
+                or row["cached_input_rate"] != str(rates.cached_input)
+                or row["output_rate"] != str(rates.output)
+                or row["request_cost"] != str(cost)
+                or row["recorded_at"] != usage.recorded_at.isoformat()
+        ):
+            raise ValueError("Request ID already has different cost data")
 
-                conn.commit()
-                return cost
+        conn.commit()
+        return cost
 
-            except Exception:
-                conn.rollback()
-                raise
+    except Exception:
+        conn.rollback()
+        raise
 
-            finally:
-                conn.close()
+    finally:
+        conn.close()
 
 
  def get_token_cost_summary() -> dict:

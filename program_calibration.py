@@ -121,6 +121,22 @@ def _terminal_result(program: str, call_type: str, status: str, reason: str,
 class GradingInputTooLargeError(ValueError):
     """The complete grading input exceeds the configured limit."""
 
+def segments_match_transcript(
+    transcript: str,
+    segments: list[dict],
+) -> bool:
+    if not segments:
+        return False
+
+    segment_text: str = " ".join(
+        str(segment.get("text") or "").strip()
+        for segment in segments
+    )
+
+    def normalize_text(value: str) -> str:
+        return " ".join(value.split()).casefold()
+
+    return normalize_text(segment_text) == normalize_text(transcript)
 
 def _prompt(
     profile: Any,
@@ -132,6 +148,13 @@ def _prompt(
         metadata.get("timestamp_segments") or [],
         default=str,
     )
+
+    segments = metadata.get("timestamp_segments") or []
+
+    if not segments:
+        raise ValueError(
+            "Timestamped segments are required for evidence-based grading."
+        )
 
     if (
             len(transcript) > QA_MAX_TRANSCRIPT_CHARS
@@ -168,6 +191,19 @@ def _prompt(
             "Grading metadata exceeds the 8000-character limit; "
             "refusing to truncate authoritative metadata."
         )
+
+    segments: list[dict] = metadata.get("timestamp_segments") or []
+
+    include_transcript: bool = not segments_match_transcript(
+        transcript,
+        segments
+    )
+
+    transcript_section: str = (
+        f"<transcript>\n{transcript}\n</transcript>"
+        if include_transcript
+        else ""
+    )
 
     return f"""
 You are auditing exactly one call against exactly one calibration profile.
@@ -342,9 +378,7 @@ CALIBRATION CRITERIA
 {segments_json}
 </timestamped_segments>
 
-<transcript>
-{transcript}
-</transcript>
+{transcript_section}
 
 OUTPUT REQUIREMENTS
 
@@ -785,16 +819,14 @@ def grade_program_call(
 
             if not grading_complete:
                 options["messages"].append({
-                    "role": "assistant",
-                    "content": content,
-                })
-                options["messages"].append({
                     "role": "user",
                     "content": (
-                            "Evidence validation failed: "
-                            + "; ".join(validation_errors[:10])
-                            + ". Retry once using only exact excerpts "
-                              "from <timestamped_segments>."
+                            "Your previous grading response failed evidence validation. "
+                            "Generate the complete grading JSON again.\n"
+                            "Validation errors:\n"
+                            + "\n".join(validation_errors[:10])
+                            + "\nUse only exact excerpts from <timestamped_segments>. "
+                              "Return every criterion exactly once."
                     ),
                 })
 

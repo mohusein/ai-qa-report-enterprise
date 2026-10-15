@@ -256,25 +256,42 @@ def whisper_health():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.get("/api/v1/costs/summary", dependencies=[Depends(require_dashboard_access)])
+@app.get(
+    "/api/v1/costs/summary",
+    dependencies=[Depends(require_dashboard_access)]
+)
 def token_cost_summary():
-    """Return recorded token usage and exact cost totals."""
+    """Return recorded token usage and cost totals."""
+
     rows = fetch_rows(
-        """SELECT provider, request_cost, uncached_input_tokens,
-                  cached_input_tokens, output_tokens
-           FROM TokenCostRecords"""
+        """
+        SELECT
+            provider,
+            request_cost,
+            uncached_input_tokens,
+            cached_input_tokens,
+            output_tokens
+        FROM TokenCostRecords
+        """
     )
+
     total_cost = Decimal("0")
-    by_provider = {}
+    by_provider: dict[str, Decimal] = {}
+
     uncached_input_tokens = 0
     cached_input_tokens = 0
     output_tokens = 0
 
     for row in rows:
-        cost = Decimal(row["request_cost"])
-        total_cost += cost
         provider = row["provider"]
-        by_provider[provider] = by_provider.get(provider, Decimal("0")) + cost
+        cost = Decimal(row["request_cost"])
+
+        total_cost += cost
+
+        by_provider[provider] = (
+            by_provider.get(provider, Decimal("0")) + cost
+        )
+
         uncached_input_tokens += row["uncached_input_tokens"]
         cached_input_tokens += row["cached_input_tokens"]
         output_tokens += row["output_tokens"]
@@ -285,7 +302,10 @@ def token_cost_summary():
         "uncached_input_tokens": uncached_input_tokens,
         "cached_input_tokens": cached_input_tokens,
         "output_tokens": output_tokens,
-        "by_provider": {name: str(cost) for name, cost in by_provider.items()},
+        "by_provider": {
+            name: str(cost)
+            for name, cost in by_provider.items()
+        },
     }
 
 

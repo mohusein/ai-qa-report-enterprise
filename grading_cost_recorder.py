@@ -21,11 +21,7 @@ def record_grading_cost(
     rates: TokenRates,
     model: str | None = None,
 ) -> Decimal:
-    """
-    Record actual token usage from an AI grading response.
-
-    Supports OpenAI-compatible and Anthropic usage formats.
-    """
+    """Record actual token usage from an OpenAI grading response."""
 
     usage = _get_value(response, "usage")
 
@@ -65,41 +61,6 @@ def record_grading_cost(
         raise ValueError(
             "Cached tokens exceed total input tokens"
         )
-
-
-    else:
-        input_tokens = int(
-            _get_value(
-                usage,
-                "prompt_tokens",
-                _get_value(usage, "input_tokens", 0),
-            )
-        )
-
-        details = _get_value(
-            usage,
-            "prompt_tokens_details",
-            _get_value(usage, "input_tokens_details", {}),
-        )
-
-        cached_tokens = int(
-            _get_value(details, "cached_tokens", 0)
-        )
-
-        output_tokens = int(
-            _get_value(
-                usage,
-                "completion_tokens",
-                _get_value(usage, "output_tokens", 0),
-            )
-        )
-
-        uncached_tokens = input_tokens - cached_tokens
-
-        if uncached_tokens < 0:
-            raise ValueError(
-                "Cached tokens exceed total input tokens"
-            )
 
     request_id = _get_value(response, "id")
 

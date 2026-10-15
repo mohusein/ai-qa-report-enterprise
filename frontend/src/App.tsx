@@ -217,7 +217,9 @@ const NAV_ITEMS = [
   ["review", "✓", "Evaluations"], ["agents", "A", "Agents"],
   ["teams", "T", "Teams"], ["campaigns", "C", "Campaigns"],
   ["reports", "R", "Reports"], ["analytics", "↗", "Analytics"],
-  ["calibrations", "◇", "Calibrations"], ["settings", "⚙", "Settings"],
+  ["calibrations", "◇", "Calibrations"],
+  ["intake", "ϟ", "Dialer Intake"],
+  ["settings", "⚙", "Settings"],
 ] as const;
 
 function Sidebar({
@@ -1070,24 +1072,28 @@ function App() {
 
   let active = true;
 
-  const loadTokenCosts = async () => {
+ const loadTokenCosts = async () => {
     try {
-      const result = await api<TokenCostSummary>(
-        "/api/v1/costs/summary"
-      );
+        const result = await api<TokenCostSummary>(
+            "/api/v1/costs/summary"
+        );
 
-      if (active) {
-        setTokenCosts(result);
-        setCostError("");
-      }
-    } catch {
-      if (active) {
-        setCostError("Cost data unavailable");
-      }
+        if (active) {
+            setTokenCosts(result);
+            setCostError("");
+        }
+    } catch (error) {
+        if (active) {
+            setCostError(
+                error instanceof Error
+                    ? error.message
+                    : "Cost data unavailable"
+            );
+        }
     }
-  };
+};
 
-  void loadTokenCosts();
+void loadTokenCosts();
 
   const intervalId = window.setInterval(() => {
     void loadTokenCosts();

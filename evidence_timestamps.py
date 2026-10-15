@@ -225,7 +225,16 @@ def locate_excerpt(
     if not matches:
         return []
 
-    metadata["timestamp_segments"] = segments
+    if not matches:
+        return []
+
+    selected: list[dict] = next(iter(matches.values()))
+
+    speakers: set[str] = {
+        segment["speaker"]
+        for segment in selected
+    }
+
     selected: list[dict] = next(iter(matches.values()))
 
     speakers: set[str] = {
