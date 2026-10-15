@@ -2,9 +2,10 @@ services:
   web:
     container_name: qa-web
     build: .
-    image: sha256:3815e18418996752c24ddec7a4396a088daf46d32dc49ec89229747363d7e7b4
-    env_file: .env.destination
+    image: qa-report:latest
+    env_file: ${QA_ENV_FILE:-.env}
     environment:
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.10.185:8502}
       QA_PRESERVE_EXISTING_GRADES: "true"
       ACTIVE_GRADING_SOURCES: "vicidial_blue"
       INGEST_DIR: /app/ingested_audio
@@ -13,8 +14,8 @@ services:
       INTERNAL_ANONYMOUS_REVIEW_ENABLED: "${INTERNAL_ANONYMOUS_REVIEW_ENABLED:-false}"
     volumes:
       - ./ingested_audio:/app/ingested_audio
-      - ./ingested_audio:/home/jason/qa-report/ingested_audio
-      - ./.ssh:/home/jason/qa-report/.ssh:ro
+      - ./ingested_audio:/home/itadmin/qa-report/ingested_audio
+      - ./.ssh:/home/itadmin/qa-report/.ssh:ro
     ports:
       - "127.0.0.1:8502:8502"
     networks:
@@ -32,7 +33,7 @@ services:
     container_name: qa-worker
     build: .
     image: qa-report:latest
-    env_file: .env.destination
+    env_file: ${QA_ENV_FILE:-.env}
     environment:
       QA_PROVIDER: "openai"
       QA_MODEL: "gpt-5.4"
@@ -45,8 +46,8 @@ services:
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
-      - ./ingested_audio:/home/jason/qa-report/ingested_audio
-      - ./.ssh:/home/jason/qa-report/.ssh:ro
+      - ./ingested_audio:/home/itadmin/qa-report/ingested_audio
+      - ./.ssh:/home/itadmin/qa-report/.ssh:ro
     networks:
       - qa-report
     command: ["python", "ingestion_worker.py", "--continuous"]
@@ -59,7 +60,7 @@ services:
   vicidial-sync:
     container_name: qa-vicidial-sync
     image: qa-report:latest
-    env_file: .env.destination
+    env_file: ${QA_ENV_FILE:-.env}
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"

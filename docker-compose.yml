@@ -27,19 +27,19 @@ services:
     environment:
       DATABASE_URL: postgresql://qa_user:${POSTGRES_PASSWORD}@postgres:5432/qa_report
       INGEST_DIR: /data/ingested_audio
-      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:8000}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.10.185:8000}
       LOCAL_AI_BASE_URL: ${LOCAL_AI_BASE_URL:-http://host.docker.internal:11434/v1}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - qa_audio:/data/ingested_audio
     ports:
-      - "${QA_WEB_PORT:-8000}:8000"
+      - "${QA_WEB_PORT:-8000}:8502"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8502/health', timeout=5)"]
       interval: 30s
       timeout: 5s
       start_period: 20s

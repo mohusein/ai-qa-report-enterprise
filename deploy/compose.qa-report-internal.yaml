@@ -2,7 +2,7 @@ services:
   db:
     image: postgres:16-alpine
     container_name: qa-report-internal-db
-    env_file: .env.destination
+    env_file: ${QA_ENV_FILE:-.env}
     volumes:
       - qa_report_postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
@@ -16,19 +16,19 @@ services:
     build: .
     image: qa-report-internal:latest
     container_name: qa-report-internal-web
-    env_file: .env.destination
+    env_file: ${QA_ENV_FILE:-.env}
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
       DASHBOARD_AUTH_ENABLED: "${DASHBOARD_AUTH_ENABLED:-false}"
       INTERNAL_ANONYMOUS_REVIEW_ENABLED: "${INTERNAL_ANONYMOUS_REVIEW_ENABLED:-false}"
-      FRONTEND_ORIGIN: http://qa-report.internal
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://192.168.10.185:8502}
     ports:
       - "127.0.0.1:8502:8502"
     volumes:
       - ./ingested_audio:/app/ingested_audio
-      - ./ingested_audio:/home/jason/qa-report/ingested_audio
-      - ./.ssh:/home/jason/qa-report/.ssh:ro
+      - ./ingested_audio:/home/itadmin/qa-report/ingested_audio
+      - ./.ssh:/home/itadmin/qa-report/.ssh:ro
     restart: unless-stopped
     init: true
     depends_on:
@@ -44,14 +44,14 @@ services:
   worker:
     image: qa-report-internal:latest
     container_name: qa-report-internal-worker
-    env_file: .env.destination
+    env_file: ${QA_ENV_FILE:-.env}
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"
     volumes:
       - ./ingested_audio:/app/ingested_audio
-      - ./ingested_audio:/home/jason/qa-report/ingested_audio
-      - ./.ssh:/home/jason/qa-report/.ssh:ro
+      - ./ingested_audio:/home/itadmin/qa-report/ingested_audio
+      - ./.ssh:/home/itadmin/qa-report/.ssh:ro
     command: ["python", "ingestion_worker.py", "--continuous"]
     restart: unless-stopped
     init: true
@@ -62,7 +62,7 @@ services:
   vicidial-sync:
     image: qa-report-internal:latest
     container_name: qa-report-internal-vicidial-sync
-    env_file: .env.destination
+    env_file: ${QA_ENV_FILE:-.env}
     environment:
       INGEST_DIR: /app/ingested_audio
       ENABLE_VICIDIAL_FTP_RECORDINGS: "true"

@@ -2,9 +2,11 @@
 # Run this from your Windows machine to copy the project to the Linux server
 # Usage: Right-click -> Run with PowerShell, or run in terminal
 
-$SERVER = "jason@192.168.11.68"
-$REMOTE = "~/qa-report"
+$SERVER = "itadmin@192.168.10.185"
+$REMOTE = "/home/itadmin/qa-report-git"
 $LOCAL  = $PSScriptRoot
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
 
 Write-Host "=== Pushing project to $SERVER ===" -ForegroundColor Cyan
 
@@ -12,35 +14,24 @@ Write-Host "=== Pushing project to $SERVER ===" -ForegroundColor Cyan
 ssh $SERVER "mkdir -p $REMOTE"
 
 # Copy all project files (excludes the db file and key files for safety)
-$files = @(
-    "app.py",
-    "config.py",
-    "criteria.py",
-    "dashboard.py",
-    "db.py",
-    "engine.py",
-    "file_parser.py",
-    "rubric.py",
-    "security.py",
-    "sftp_sync.py",
-    "ingestion_worker.py",
-    "maintenance.py",
-    "update_company_categories.py",
-    "rescore_equal_weights.py",
-    "regrade_reports.py",
-    "http_archive_sync.py",
-    "vicidial_db_sync.py",
-    "requirements.txt",
-    "deploy.sh",
-    "start_ingestion_worker.sh",
-    "configure_openai.py"
+# Include every root Python module so API dependencies are transferred together.
+$files = @((Get-ChildItem -LiteralPath $LOCAL -Filter "*.py" -File).Name) + @(
+    "requirements.txt", "Dockerfile", ".dockerignore", "compose.yaml",
+    "docker-compose.yml", "compose.qa-report-internal.yaml", "compose.blue-only.yaml"
 )
+# Keep the server's active Compose configuration and environment intact.
+ssh $SERVER "mkdir -p $REMOTE/deploy/incoming"
+
 
 foreach ($file in $files) {
     $src = Join-Path $LOCAL $file
     if (Test-Path $src) {
         Write-Host "  Copying $file..." -ForegroundColor Gray
-        scp $src "${SERVER}:${REMOTE}/${file}"
+        if ($file -like "*compose*" -or $file -in @("Dockerfile", ".dockerignore")) {
+            scp $src "${SERVER}:${REMOTE}/deploy/incoming/${file}"
+        } else {
+            scp $src "${SERVER}:${REMOTE}/${file}"
+        }
     }
 }
 
@@ -71,10 +62,8 @@ scp "$LOCAL\.streamlit\config.toml" "${SERVER}:${REMOTE}/.streamlit/config.toml"
 Write-Host ""
 Write-Host "=== Files copied! ===" -ForegroundColor Green
 Write-Host ""
-Write-Host "Now SSH in and run the deploy script:" -ForegroundColor Yellow
+Write-Host "Files transferred. Docker configuration candidates are in deploy/incoming." -ForegroundColor Yellow
 Write-Host "  ssh $SERVER" -ForegroundColor White
-Write-Host "  cd qa-report && bash deploy.sh" -ForegroundColor White
+Write-Host "  cd /home/itadmin/qa-report-git" -ForegroundColor White
 Write-Host ""
-Write-Host "Then copy your Deepgram key and protected environment file:" -ForegroundColor Yellow
-Write-Host "  scp deepgram_key.txt ${SERVER}:${REMOTE}/deepgram_key.txt" -ForegroundColor White
-Write-Host "  scp .env ${SERVER}:${REMOTE}/.env" -ForegroundColor White
+Write-Host "Server credentials remain in the existing private environment file." -ForegroundColor Yellow
