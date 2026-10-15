@@ -15,12 +15,134 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
 import config
-from db import get_connection, update_ingestion_status, utc_now
+from db import get_connection, utc_now
 from download_heartbeat import DownloadHeartbeat
-from ingestion.sftp_connector import RemoteRecording, SFTPRecordingConnector
+from api.development_download import RemoteRecording, SFTPRecordingConnector, update_ingestion_status
 from token_cost_tracker import TokenCostTracker
 
 Category = Literal['short', 'medium', 'long', 'continuous']
+
+
+def _development_dialers() -> dict:
+    return {key: server for key, server in config.DIALER_SERVERS.items()
+            if key.casefold() in {'blue vici', 'vicidial_blue', 'blue'}
+            or str(server.get('name', '')).casefold() in {'blue vici', 'vicidial_blue'}}
+
+
+def _recording_sources(dialer: str, server: dict) -> list[str]:
+    # SFTP uses the display/source name; the VICIdial connector uses its canonical ID.
+    return list(dict.fromkeys([server.get('name') or dialer, 'vicidial_blue']))
+
+
+def _transcript_token_rate() -> float:
+    try:
+        rate = float(os.getenv('DEV_TRANSCRIPT_TOKENS_PER_MINUTE', '200'))
+    except ValueError as exc:
+        raise HTTPException(503, 'Invalid transcript token estimate configuration.') from exc
+    if not math.isfinite(rate) or rate <= 0:
+        raise HTTPException(503, 'Invalid transcript token estimate configuration.')
+    return rate
+
+
+def _grading_estimate_settings() -> dict:
+    # Standard pricing verified against official model documentation, 2026-10-15.
+    documented = config.QA_PROVIDER == 'openai' and config.QA_MODEL in {
+        'gpt-5.4-mini', 'gpt-5.4-mini-2026-03-17'}
+    local = config.QA_PROVIDER == 'ollama'
+    try:
+        input_raw = os.getenv('QA_UNCACHED_INPUT_RATE_PER_MILLION', '0' if local else '0.75' if documented else '')
+        output_raw = os.getenv('QA_OUTPUT_RATE_PER_MILLION', '0' if local else '4.50' if documented else '')
+        input_rate = Decimal(input_raw) if input_raw else None
+        output_rate = Decimal(output_raw) if output_raw else None
+        prompt_tokens = int(os.getenv('DEV_GRADING_PROMPT_TOKEN_ESTIMATE', '2000'))
+        output_tokens = int(os.getenv('DEV_GRADING_OUTPUT_TOKEN_ESTIMATE', '1000'))
+        if prompt_tokens < 0 or output_tokens < 0 or any(
+            value is not None and (not value.is_finite() or value < 0) for value in [input_rate, output_rate]
+        ):
+            raise ValueError('Invalid estimate settings')
+    except (ValueError, ArithmeticError) as exc:
+        raise HTTPException(503, 'Invalid grading cost estimate configuration.') from exc
+    return {'input_rate': str(input_rate) if input_rate is not None else None,
+            'output_rate': str(output_rate) if output_rate is not None else None,
+            'prompt_tokens_per_call': prompt_tokens, 'output_tokens_per_call': output_tokens,
+            'pricing_url': 'https://developers.openai.com/api/docs/models/gpt-5.4-mini' if documented else None}
+
+
+def _call_estimate(seconds: float, transcript_tokens: int, settings: dict | None = None) -> dict:
+    settings = settings or _grading_estimate_settings()
+    transcription_rate, _ = _settings()
+    transcription = Decimal(str(seconds)) / 60 * transcription_rate
+    input_tokens = transcript_tokens + settings['prompt_tokens_per_call']
+    output_tokens = settings['output_tokens_per_call']
+    grading = None if settings['input_rate'] is None or settings['output_rate'] is None else (
+        Decimal(input_tokens) * Decimal(settings['input_rate'])
+        + Decimal(output_tokens) * Decimal(settings['output_rate'])) / 1000000
+    return {'estimated_input_tokens': input_tokens, 'estimated_output_tokens': output_tokens,
+            'estimated_transcription_cost': str(transcription),
+            'estimated_grading_cost': str(grading) if grading is not None else None,
+            'estimated_total_cost': str(transcription + grading) if grading is not None else None}
+
+
+def _transcription_estimate() -> dict:
+    rate = _transcript_token_rate()
+    sources = list({source for key, server in _development_dialers().items()
+                    for source in _recording_sources(key, server)})
+    result = {'recordings': 0, 'estimated_recordings': 0, 'missing_estimates': 0,
+              'estimated_tokens': 0, 'pending_recordings': 0, 'pending_estimated_tokens': 0,
+              'pending_missing_estimates': 0, 'tokens_per_minute': rate,
+              'uncategorized_recordings': 0,
+              'categories': [{'category': category, 'recordings': 0, 'estimated_tokens': 0,
+                              'estimated_input_tokens': 0, 'estimated_output_tokens': 0,
+                              'estimated_transcription_cost': '0', 'estimated_grading_cost': '0',
+                              'estimated_total_cost': '0'} for category in ['short', 'medium', 'long']]}
+    grading_settings = _grading_estimate_settings()
+    if not sources:
+        return result
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            'SELECT metadata_json, LENGTH(COALESCE(transcription_text, \'\')) AS transcript_characters '
+            'FROM IngestedRecordings WHERE source IN (' + ','.join('?' for _ in sources) + ')',
+            tuple(sources),
+        )
+        for row in rows:
+            result['recordings'] += 1
+            characters = row['transcript_characters'] or 0
+            pending = characters == 0
+            if pending:
+                result['pending_recordings'] += 1
+            try:
+                metadata = json.loads(row['metadata_json'] or '{}')
+            except (ValueError, TypeError):
+                metadata = {}
+            seconds = _duration(metadata) if isinstance(metadata, dict) else None
+            tokens = math.ceil(characters / 4) if characters else (
+                math.ceil(seconds / 60 * rate) if seconds is not None else None)
+            bucket = next((item for item in result['categories']
+                           if seconds is not None and _tokens(item['category'], seconds, 1000) is not None), None)
+            if bucket is None:
+                result['uncategorized_recordings'] += 1
+            else:
+                call = _call_estimate(seconds, tokens, grading_settings)
+                bucket['recordings'] += 1
+                bucket['estimated_tokens'] += tokens
+                for key in ['estimated_input_tokens', 'estimated_output_tokens']:
+                    bucket[key] += call[key]
+                for key in ['estimated_transcription_cost', 'estimated_grading_cost', 'estimated_total_cost']:
+                    bucket[key] = str(Decimal(bucket[key]) + Decimal(call[key])) if bucket[key] is not None and call[key] is not None else None
+            if tokens is None:
+                result['missing_estimates'] += 1
+                if pending:
+                    result['pending_missing_estimates'] += 1
+            else:
+                result['estimated_recordings'] += 1
+                result['estimated_tokens'] += tokens
+                if pending:
+                    result['pending_estimated_tokens'] += tokens
+        conn.commit()
+    finally:
+        conn.close()
+    return result
 
 
 class DevelopmentDecision(BaseModel):
@@ -29,9 +151,7 @@ class DevelopmentDecision(BaseModel):
 
 
 def _settings() -> tuple[Decimal, int]:
-    if config.QA_PROVIDER != 'ollama':
-        raise HTTPException(503, 'Configure paid grading rates before using development mode with this QA provider.')
-    local_transcription = config.TRANSCRIPTION_PROVIDER == 'local_whisper'
+    local_transcription = config.TRANSCRIPTION_PROVIDER in {'local_whisper', 'whisper_api'}
     if not local_transcription and (config.TRANSCRIPTION_PROVIDER != 'openai' or config.TRANSCRIPTION_MODEL != 'gpt-4o-transcribe'):
         raise HTTPException(503, 'This estimate is configured for OpenAI gpt-4o-transcribe and local Ollama grading.')
     try:
@@ -115,15 +235,19 @@ def create_development_router(require_access: Callable) -> APIRouter:
     def options(viewer: str = Depends(authenticated)) -> dict:
         rate, continuous_tokens = _settings()
         return {
-            'dialers': [{'value': key, 'label': server.get('name') or key} for key, server in config.DIALER_SERVERS.items()],
+            'dialers': [{'value': key, 'label': server.get('name') or key} for key, server in _development_dialers().items()],
+            'transcription_estimate': _transcription_estimate(),
+            'grading_estimate_settings': _grading_estimate_settings(),
+            'transcription_estimate_note': 'Approximate transcript text tokens: existing transcript characters / 4, or duration × tokens/minute when no transcript exists. This is not measured Whisper audio-token usage or an account quota. Unknown recordings are excluded from totals.',
             'transcription_model': config.TRANSCRIPTION_MODEL,
             'grading_model': config.QA_MODEL,
+            'grading_provider': config.QA_PROVIDER,
             'transcription_rate_per_minute': str(rate),
             'continuous_token_estimate': continuous_tokens,
             'estimate_note': (
-                'Local Whisper transcription and local grading have no external API charge. Local compute costs are excluded.'
-                if config.TRANSCRIPTION_PROVIDER == 'local_whisper' else
-                'Transcription estimate for one pass. Local grading has no external API token charge. Retries may increase cost.'
+                'Transcription and grading estimates are shown separately; compute costs and retries are excluded. '
+                + ('Local grading has no external API charge.' if config.QA_PROVIDER == 'ollama' else
+                   'The total includes the estimated paid grading charge. Approving a call also authorizes that grading charge.')
             ),
         }
 
@@ -134,10 +258,10 @@ def create_development_router(require_access: Callable) -> APIRouter:
         viewer: str = Depends(authenticated),
     ) -> dict:
         rate, continuous_tokens = _settings()
-        server = config.DIALER_SERVERS.get(dialer)
+        server = _development_dialers().get(dialer)
         if server is None:
             raise HTTPException(400, 'Unknown dialer.')
-        source = server.get('name') or dialer
+        sources = _recording_sources(dialer, server)
         DownloadHeartbeat._recover_stale(config.INGESTION_WORKER_STALE_MINUTES)
         cutoff = int(datetime.now(timezone.utc).timestamp()) - config.SFTP_MIN_FILE_AGE_SECONDS
         conn = get_connection()
@@ -147,7 +271,7 @@ def create_development_router(require_access: Callable) -> APIRouter:
                 """SELECT r.* FROM IngestedRecordings r
                    LEFT JOIN DevelopmentCallDecisions d
                      ON d.ingestion_id=r.ingestion_id AND d.category=?
-                   WHERE r.source=?
+                   WHERE r.source IN (""" + ','.join('?' for _ in sources) + """)
                      AND r.status IN ('discovered', 'download_failed')
                      AND r.processing_token IS NULL
                      AND r.stable_observations >= 2
@@ -155,7 +279,7 @@ def create_development_router(require_access: Callable) -> APIRouter:
                      AND COALESCE(r.download_attempts, 0) < ?
                      AND COALESCE(d.decision, '') <> 'declined'
                    ORDER BY r.discovered_at, r.ingestion_id""",
-                (category, source, cutoff, config.SFTP_MAX_ATTEMPTS),
+                (category, *sources, cutoff, config.SFTP_MAX_ATTEMPTS),
             )
             candidate = None
             missing_duration = 0
@@ -176,19 +300,23 @@ def create_development_router(require_access: Callable) -> APIRouter:
                             cost = TokenCostTracker()._get_estimated_transcription_cost(Decimal(str(seconds)), rate)
                             data = {
                                 'viewer': viewer, 'ingestion_id': row['ingestion_id'],
-                                'dialer': dialer, 'source': source, 'category': category,
+                                'dialer': dialer, 'source': row['source'], 'category': category,
                                 'remote_path': row['remote_path'], 'filename': row['filename'],
                                 'remote_size': row['remote_size'], 'remote_modified_at': row['remote_modified_at'],
                                 'duration_seconds': seconds, 'estimated_cost': str(cost),
                                 'rate': str(rate), 'transcription_model': config.TRANSCRIPTION_MODEL,
                                 'transcription_provider': config.TRANSCRIPTION_PROVIDER,
                                 'grading_model': config.QA_MODEL,
+                                'grading_provider': config.QA_PROVIDER,
+                                'grading_estimate_settings': _grading_estimate_settings(),
                                 'expires': (datetime.now(timezone.utc) + timedelta(minutes=10)).timestamp(),
                             }
                             candidate = {
                                 'ingestion_id': row['ingestion_id'], 'filename': row['filename'],
                                 'duration_seconds': seconds, 'estimated_cost': str(cost),
                                 'estimated_grading_tokens': count, 'quote': _sign(data),
+                                'estimated_transcript_tokens': math.ceil(seconds / 60 * _transcript_token_rate()),
+                                **_call_estimate(seconds, math.ceil(seconds / 60 * _transcript_token_rate())),
                             }
             conn.commit()
             return {'candidate': candidate, 'missing_duration': missing_duration,
@@ -202,8 +330,12 @@ def create_development_router(require_access: Callable) -> APIRouter:
     @router.post('/decision')
     def decision(request: DevelopmentDecision, viewer: str = Depends(authenticated)) -> dict:
         data = _verify(request.quote, viewer)
+        if data.get('dialer') not in _development_dialers():
+            raise HTTPException(400, 'This dialer is not enabled for development mode.')
+        if data.get('grading_estimate_settings') != _grading_estimate_settings():
+            raise HTTPException(409, 'Grading estimate settings changed. Refresh the preview.')
         rate, _ = _settings()
-        if str(rate) != data['rate'] or config.TRANSCRIPTION_PROVIDER != data.get('transcription_provider') or config.TRANSCRIPTION_MODEL != data['transcription_model'] or config.QA_MODEL != data['grading_model']:
+        if str(rate) != data['rate'] or config.TRANSCRIPTION_PROVIDER != data.get('transcription_provider') or config.TRANSCRIPTION_MODEL != data['transcription_model'] or config.QA_MODEL != data['grading_model'] or config.QA_PROVIDER != data.get('grading_provider'):
             raise HTTPException(409, 'Model or rates changed. Refresh the preview.')
         conn = get_connection()
         token = None
