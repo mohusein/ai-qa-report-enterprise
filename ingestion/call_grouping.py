@@ -177,14 +177,28 @@ def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
         except (TypeError, ValueError, OverflowError):
             segment_number = None
 
+    # Validate the expected number of recording segments
+    expected: int | None = None
+    raw_expected: Any = metadata.get("total_segments")
+
+    if (
+            raw_expected is not None
+            and not isinstance(raw_expected, bool)
+    ):
+        try:
+            candidate_expected: int = int(str(raw_expected).strip())
+
+            if candidate_expected > 0:
+                expected = candidate_expected
+        except (TypeError, ValueError, OverflowError):
+            expected = None
+
 
     quiet_minutes = 0 if source == 'dashboard_upload' else CALL_GROUP_QUIET_MINUTES
     quiet_until = (datetime.now(timezone.utc) + timedelta(minutes=quiet_minutes)).isoformat()
     segment_number = metadata.get('segment_number')
-    try:
-        segment_number = int(segment_number) if segment_number is not None else None
-    except (TypeError, ValueError):
-        segment_number = None
+
+
     if reliable_value:
         group_id = deterministic_group_id(source, reliable_type, reliable_value)
         method = 'source_identifier'
@@ -217,7 +231,6 @@ def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
         ),
     )
     conn.execute('UPDATE IngestedRecordings SET call_group_id=?, call_ended_at=?,\n           normalized_caller_phone=?, normalized_agent_id=?, updated_at=?\n           WHERE ingestion_id=?', (group_id, end.isoformat() if end else None, phone, agent, now, row['ingestion_id']))
-    conn.commit()
     log.info('call_group_id=%s recording_id=%s reason=%s', group_id, row['record_id'], reason)
     return (group_id, reason)
 

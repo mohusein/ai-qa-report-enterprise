@@ -7,7 +7,7 @@ if __name__ == "__main__":
     conn = get_connection()
     try:
         cursor = conn.execute(
-            """UPDATE IngestedRecordings
+            """UPDATE FIngestedRecordings
                SET status='queued', last_error=NULL, updated_at=?
                WHERE status IN ('transcribing','processing')""",
             (utc_now(),),

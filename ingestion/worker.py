@@ -589,8 +589,8 @@ def process_downloaded_batch(
 
         if max_workers > 0:
             recording_heartbeat = RecordingHeartbeat(rows, heartbeat_interval)
-            recording_heartbeat.start()
             try:
+                recording_heartbeat.start()
                 with ThreadPoolExecutor(
                     max_workers=max_workers,
                     thread_name_prefix="qa-worker",
@@ -936,8 +936,10 @@ def process_downloaded_batch(
             finally:
                 group_heartbeat.stop()
 
-        # backups recording ingestions, limit the batch 10 per batch
-        backup_stats: dict[str, int] = backup_pending_recordings(conn, limit_batch=max(1, limit_batch * 10))
+        # Drain completed recordings using the backup function's public limit.
+        backup_stats: dict[str, int] = backup_pending_recordings(
+            conn, limit=max(1, limit * 10)
+        )
 
         stats["backups_selected"] = backup_stats["selected"]
         stats["backed_up"] = backup_stats["backed_up"]

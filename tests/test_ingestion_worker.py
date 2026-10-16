@@ -2,6 +2,107 @@ import ingestion_worker
 from ingestion.worker import evaluate_routed_call, two_agent_not_applicable_result
 
 
+def test_legacy_worker_uses_the_ingestion_implementation():
+    import worker
+    import ingestion.worker as implementation
+
+    for name in worker.__all__:
+        assert getattr(worker, name) is getattr(implementation, name)
+
+
+def test_empty_batch_finishes_and_reports_backup_results(tmp_path, monkeypatch):
+    """Exercise the batch tail even when there is no transcription work."""
+    import db
+    import ingestion.worker as worker
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db.config, "DATABASE_URL", "")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "worker.db")
+    # Fresh and existing databases must both receive the ownership column.
+    db.init_db()
+    captured = {}
+
+    def backup(conn, limit=10):
+        # Keep the actual public signature: unexpected keywords must fail.
+        captured["limit"] = limit
+        captured["conn"] = conn
+        assert conn.execute("SELECT COUNT(*) FROM IngestedRecordings").fetchone()[0] == 0
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(CallGroups)")}
+        assert "grading_token" in columns
+        return {"selected": 3, "backed_up": 2, "failed": 1}
+
+    monkeypatch.setattr(worker, "backup_pending_recordings", backup)
+    stats = worker.process_downloaded_batch(limit=2)
+    assert captured["limit"] == 20
+    assert stats["selected"] == 0
+    assert stats["groups_graded"] == 0
+    assert stats["backups_selected"] == 3
+    assert stats["backed_up"] == 2
+    assert stats["backups_failed"] == 1
+
+
+def test_batch_closes_connection_when_backup_fails(monkeypatch):
+    import pytest
+    import ingestion.worker as worker
+
+    class Connection:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    conn = Connection()
+    monkeypatch.setattr(worker, "init_db", lambda: None)
+    monkeypatch.setattr(worker, "get_connection", lambda: conn)
+    monkeypatch.setattr(worker, "recover_stale_processing", lambda *_: 0)
+    monkeypatch.setattr(worker, "recover_stale_grading", lambda *_: 0)
+    monkeypatch.setattr(worker, "claim_ingestion_batch", lambda *_: [])
+    monkeypatch.setattr(worker, "claim_ready_groups", lambda *_: [])
+
+    def fail_backup(conn, limit=10):
+        raise RuntimeError("backup unavailable")
+
+    monkeypatch.setattr(worker, "backup_pending_recordings", fail_backup)
+    with pytest.raises(RuntimeError, match="backup unavailable"):
+        worker.process_downloaded_batch(limit=1)
+    assert conn.closed
+
+
+def test_recording_heartbeat_is_stopped_when_start_fails(monkeypatch):
+    import pytest
+    import ingestion.worker as worker
+
+    class Connection:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Heartbeat:
+        stopped = False
+
+        def __init__(self, *_):
+            pass
+
+        def start(self):
+            raise RuntimeError("heartbeat unavailable")
+
+        def stop(self):
+            Heartbeat.stopped = True
+
+    conn = Connection()
+    monkeypatch.setattr(worker, "init_db", lambda: None)
+    monkeypatch.setattr(worker, "get_connection", lambda: conn)
+    monkeypatch.setattr(worker, "recover_stale_processing", lambda *_: 0)
+    monkeypatch.setattr(worker, "recover_stale_grading", lambda *_: 0)
+    monkeypatch.setattr(worker, "claim_ingestion_batch", lambda *_: [{}])
+    monkeypatch.setattr(worker, "RecordingHeartbeat", Heartbeat)
+    with pytest.raises(RuntimeError, match="heartbeat unavailable"):
+        worker.process_downloaded_batch(limit=1)
+    assert Heartbeat.stopped
+    assert conn.closed
+
+
 def test_postgres_allows_configured_worker_concurrency(monkeypatch):
     monkeypatch.setattr(ingestion_worker, "DATABASE_URL", "postgresql://db/qa")
     assert ingestion_worker.effective_concurrency(3) == 3

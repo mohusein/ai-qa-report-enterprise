@@ -65,8 +65,8 @@ const emptyFilters: Filters = {
   raw_disposition: "all",
   canonical_disposition: "all",
   disposition_resolution_status: "all",
-  date_from: "",
-  date_to: "",
+  date_from: "1969-01-01",
+  date_to: "2100-01-01",
   q: "",
 };
 const emptyDashboard: Dashboard = {
@@ -705,6 +705,7 @@ function Drawer({
   close: () => void;
 }) {
   const [item, setItem] = useState<Evaluation | null>(null),
+    [detailError, setDetailError] = useState(""),
     [segments, setSegments] = useState<TranscriptSegment[]>([]),
     [reviewerName, setReviewerName] = useState(""),
     [notes, setNotes] = useState(""),
@@ -720,17 +721,20 @@ function Drawer({
     void player.play();
   }
   useEffect(() => {
-    Promise.all([
-      api<Evaluation>(`/api/v1/evaluations/${id}`),
-      api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`).catch(() => ({ items: [] })),
-    ]).then(([evaluation, transcript]) => {
-      setItem(evaluation);
-      const visible = transcript.items.filter((segment) =>
-        String(segment.text || segment.content || segment.utterance || "").trim(),
-      );
-      console.info("transcript segments rendered", visible.length);
-      setSegments(visible);
-    });
+    const controller = new AbortController();
+    setItem(null);
+    setSegments([]);
+    setDetailError("");
+    api<Evaluation>(`/api/v1/evaluations/${id}`, { signal: controller.signal })
+      .then((evaluation) => { if (!controller.signal.aborted) setItem(evaluation); })
+      .catch((reason) => { if (!controller.signal.aborted) setDetailError(reason instanceof Error ? reason.message : "Evaluation unavailable"); });
+    api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`, { signal: controller.signal })
+      .then((transcript) => {
+        if (!controller.signal.aborted) setSegments(transcript.items.filter((segment) =>
+          String(segment.text || segment.content || segment.utterance || "").trim()));
+      })
+      .catch(() => {});
+    return () => controller.abort();
   }, [id]);
   async function review(decision: "PASS" | "FAIL") {
     const enteredReviewer = reviewerName.trim();
@@ -787,7 +791,7 @@ function Drawer({
           </button>
         </header>
         {!item ? (
-          <div className="loading">Loading evaluation...</div>
+          <div className="loading" role="status">{detailError || "Loading evaluation..."}</div>
         ) : (
           <>
             <div className="drawer-summary">
@@ -1034,7 +1038,12 @@ function App() {
     [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("qa-sidebar-collapsed") === "true"),
     [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
-    [error, setError] = useState("");
+    [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
+  const needsDashboard = ["overview", "agents", "teams", "campaigns", "analytics", "calibrations"].includes(page);
+  const needsCalls = ["overview", "evaluations", "review", "reports"].includes(page);
+  const optionsDialer = filters.dialer;
+  const optionsCampaign = filters.campaign;
+  const error = [needsDashboard ? requestErrors.dashboard : "", needsCalls ? requestErrors.calls : "", page === "overview" ? requestErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
   useEffect(() => {
     api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
@@ -1046,42 +1055,64 @@ function App() {
     setSearchDraft(filters.q);
   }, [filters.q]);
   useEffect(() => {
-    if (!user) return;
+    if (!user || !needsDashboard) return;
+    const controller = new AbortController();
     const query = new URLSearchParams(
       Object.entries(filters).filter(([, value]) => value && value !== "all"),
     );
-    const optionQuery = new URLSearchParams();
-    const callQuery = new URLSearchParams(query);
     if (filters.q) {
       query.delete("q");
       query.set("search", filters.q);
       query.set("search_type", "auto");
-      callQuery.delete("q");
-      callQuery.set("search", filters.q);
-      callQuery.set("search_type", "auto");
     }
-    if (filters.dialer !== "all") optionQuery.set("dialer", filters.dialer);
-    if (filters.campaign !== "all")
-      optionQuery.set("campaign", filters.campaign);
     setLoading(true);
-    Promise.all([
-      api<Dashboard>(`/api/v1/dashboard?${query}`),
-      api<{ items: Call[] }>(`/api/v1/calls?limit=100&${callQuery}`),
-      api<FilterOptions>(`/api/v1/dashboard/filter-options?${optionQuery}`),
-    ])
-      .then(([data, callData, filterData]) => {
+    api<Dashboard>(`/api/v1/dashboard?${query}`, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
         setDashboard(data);
-        setCalls(callData.items);
-        setOptions(filterData);
-        setError("");
+        setRequestErrors((previous) => ({ ...previous, dashboard: "" }));
       })
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Dashboard unavailable"),
-      )
-      .finally(() => setLoading(false));
-  }, [user, filters, refreshKey]);
+      .catch((err) => {
+        if (!controller.signal.aborted) setRequestErrors((previous) => ({ ...previous, dashboard: err instanceof Error ? err.message : "Dashboard unavailable" }));
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [user, filters, refreshKey, needsDashboard]);
   useEffect(() => {
-  if (!user) return;
+    if (!user || !needsCalls) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value && value !== "all"));
+    if (filters.q) { query.delete("q"); query.set("search", filters.q); query.set("search_type", "auto"); }
+    api<{ items: Call[] }>(`/api/v1/calls?limit=100&${query}`, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setCalls(data.items);
+        setRequestErrors((previous) => ({ ...previous, calls: "" }));
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setRequestErrors((previous) => ({ ...previous, calls: err instanceof Error ? err.message : "Calls unavailable" }));
+      });
+    return () => controller.abort();
+  }, [user, filters, refreshKey, needsCalls]);
+  useEffect(() => {
+    if (!user || page !== "overview") return;
+    const controller = new AbortController();
+    const query = new URLSearchParams();
+    if (optionsDialer !== "all") query.set("dialer", optionsDialer);
+    if (optionsCampaign !== "all") query.set("campaign", optionsCampaign);
+    api<FilterOptions>(`/api/v1/dashboard/filter-options?${query}`, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setOptions(data);
+        setRequestErrors((previous) => ({ ...previous, filters: "" }));
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setRequestErrors((previous) => ({ ...previous, filters: err instanceof Error ? err.message : "Filters unavailable" }));
+      });
+    return () => controller.abort();
+  }, [user, optionsDialer, optionsCampaign, refreshKey, page]);
+  useEffect(() => {
+  if (!user || page !== "overview") return;
 
   let active = true;
 
@@ -1116,7 +1147,7 @@ void loadTokenCosts();
     active = false;
     window.clearInterval(intervalId);
   };
-}, [user, refreshKey]);
+}, [user, refreshKey, page]);
   if (checking) return <div className="app-loading">Loading...</div>;
   if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;

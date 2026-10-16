@@ -87,7 +87,7 @@ def _backfill_rubric_scores(conn) -> int:
     rows = conn.execute(
         "SELECT evaluation_id, grading_json FROM CallEvaluations "
         "WHERE qa_score IS NULL AND grading_json IS NOT NULL"
-    ).fetchall()
+    )
     updated = 0
     for row in rows:
         try:

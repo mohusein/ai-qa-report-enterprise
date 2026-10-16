@@ -371,7 +371,7 @@ CREATE TABLE IF NOT EXISTS TokenCostRecords (
     recorded_at TEXT NOT NULL
 );
 
-CREATE INDEX idx_token_cost_call_id
+CREATE INDEX IF NOT EXISTS idx_token_cost_call_id
 ON TokenCostRecords(call_id);
 CREATE INDEX IF NOT EXISTS idx_agent_score ON CallEvaluations(agent_name, qa_score);
 CREATE INDEX IF NOT EXISTS idx_call_date ON CallEvaluations(call_date);
@@ -491,37 +491,37 @@ def init_db():
                    FOR EACH ROW EXECUTE FUNCTION qa_fill_ingestion_lead_id()"""
             )
         # Existing databases also need the group grading attempt counter.
-            # Add group grading columns to existing databases.
-            if conn.backend == "postgres":
+        # Add group grading columns to existing databases.
+        if conn.backend == "postgres":
+            conn.execute(
+                "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
+                "grading_attempts INTEGER NOT NULL DEFAULT 0"
+            )
+            conn.execute(
+                "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
+                "grading_token TEXT"
+            )
+        else:
+            group_columns: set[str] = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(CallGroups)")
+            }
+
+            if "grading_attempts" not in group_columns:
                 conn.execute(
-                    "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
+                    "ALTER TABLE CallGroups ADD COLUMN "
                     "grading_attempts INTEGER NOT NULL DEFAULT 0"
                 )
+
+            if "grading_token" not in group_columns:
                 conn.execute(
-                    "ALTER TABLE CallGroups ADD COLUMN IF NOT EXISTS "
-                    "grading_token TEXT"
+                    "ALTER TABLE CallGroups ADD COLUMN grading_token TEXT"
                 )
-            else:
-                group_columns: set[str] = {
-                    row[1]
-                    for row in conn.execute("PRAGMA table_info(CallGroups)")
-                }
 
-                if "grading_attempts" not in group_columns:
-                    conn.execute(
-                        "ALTER TABLE CallGroups ADD COLUMN "
-                        "grading_attempts INTEGER NOT NULL DEFAULT 0"
-                    )
-
-                if "grading_token" not in group_columns:
-                    conn.execute(
-                        "ALTER TABLE CallGroups ADD COLUMN grading_token TEXT"
-                    )
-
-            conn.execute(
-                "UPDATE CallGroups SET grading_attempts=0 "
-                "WHERE grading_attempts IS NULL"
-            )
+        conn.execute(
+            "UPDATE CallGroups SET grading_attempts=0 "
+            "WHERE grading_attempts IS NULL"
+        )
         # Older releases made source_call_id unique. A shared conversation ID
         # must be allowed on every recording leg.
         conn.execute("DROP INDEX IF EXISTS idx_ingestion_source_call")
@@ -566,19 +566,94 @@ def init_db():
                automated_score=COALESCE(automated_score,qa_score),
                automated_result=COALESCE(automated_result,overall_status),
                final_result=COALESCE(final_result,overall_status),
-               review_required=CASE WHEN overall_status='REVIEW_REQUIRED'
-                 OR review_status='needs_review' THEN 1 ELSE review_required END"""
+               review_required=CASE
+                   WHEN overall_status='REVIEW_REQUIRED'
+                     OR review_status='needs_review'
+                   THEN 1
+                   ELSE review_required
+               END
+               WHERE
+                   (automated_score IS NULL AND qa_score IS NOT NULL)
+                   OR (automated_result IS NULL AND overall_status IS NOT NULL)
+                   OR (final_result IS NULL AND overall_status IS NOT NULL)
+                   OR (
+                       (overall_status='REVIEW_REQUIRED'
+                        OR review_status='needs_review')
+                       AND COALESCE(review_required, 0) <> 1
+                   )"""
         )
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS SchemaMigrations (
+                migration_version TEXT PRIMARY KEY,
+                completed_at TEXT NOT NULL
+            )"""
+        )
+
+
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS SchemaMigrations (
+                migration_version TEXT PRIMARY KEY,
+                completed_at TEXT NOT NULL
+            )"""
+        )
+
+        if conn.backend == "postgres":
+            conn.execute("SELECT pg_advisory_xact_lock(48291037)")
+
         _backfill_rubric_scores(conn)
-        disposition_report = _backfill_dispositions(conn)
-        print(json.dumps({"event": "disposition_backfill", **disposition_report}), flush=True)
+        disposition_version = "disposition-backfill-v1"
+
+        disposition_migration = conn.execute(
+            "SELECT migration_version FROM SchemaMigrations WHERE migration_version=?",
+            (disposition_version,),
+        ).fetchone()
+
+        if disposition_migration is None:
+            disposition_report = _backfill_dispositions(conn)
+
+            conn.execute(
+                """INSERT INTO SchemaMigrations (migration_version, completed_at)
+                   VALUES (?, ?)""",
+                (disposition_version, utc_now()),
+            )
+
+            print(
+                json.dumps(
+                    {"event": "disposition_backfill", **disposition_report}
+                ),
+                flush=True,
+            )
         lead_report = _backfill_lead_ids(conn)
         print(json.dumps({"event": "lead_id_backfill", **lead_report}), flush=True)
-        final_result_report = _backfill_final_results(conn)
-        print(json.dumps({"event": "final_result_backfill", **final_result_report}), flush=True)
+
+        migration_version = "numeric-score-v2"
+
+        if DB_BACKEND == "postgres":
+            conn.execute("SELECT pg_advisory_xact_lock(48291037)")
+
+        migration = conn.execute(
+            "SELECT migration_version FROM SchemaMigrations WHERE migration_version=?",
+            (migration_version,),
+        ).fetchone()
+
+        if migration is None:
+            final_result_report = _backfill_final_results(conn)
+
+            conn.execute(
+                """INSERT INTO SchemaMigrations (migration_version, completed_at)
+                   VALUES (?, ?)""",
+                (migration_version, utc_now()),
+            )
+
+            print(
+                json.dumps(
+                    {"event": "final_result_backfill", **final_result_report}
+                ),
+                flush=True,
+            )
+
         conn.commit()
-    finally:
-        conn.close()
 
 
 def _backfill_dispositions(conn) -> dict[str, int]:
@@ -1481,7 +1556,7 @@ def _save_evaluation(
             call_uuid,
         ),
     )
-    conn.commit()
+
 
 
 

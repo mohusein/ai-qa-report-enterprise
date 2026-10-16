@@ -6,6 +6,7 @@ import hashlib
 import csv
 import io
 import logging
+import os
 import re
 import secrets
 import uuid
@@ -233,6 +234,8 @@ def current_user(username: str = Depends(require_dashboard_access)):
 @app.on_event("startup")
 def startup():
     init_db()
+    if os.getenv("QA_PRELOAD_DASHBOARD", "false").lower() in {"1", "true", "yes"}:
+        _dashboard_rows()
 
 
 @app.get("/health")
@@ -337,7 +340,8 @@ def _canonicalize_result(row: dict) -> dict:
 
 
 def _dashboard_rows():
-    rows = fetch_rows(
+    from api.dashboard_performance import fetch_dashboard_records
+    rows = fetch_dashboard_records(fetch_rows,
         """SELECT e.evaluation_id, e.call_group_id, e.agent_name, e.lead_phone,
            e.call_date, e.duration_seconds,
            e.qa_score, e.overall_status, e.review_status, e.calibration_program,

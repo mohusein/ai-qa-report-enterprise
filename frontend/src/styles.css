@@ -257,13 +257,13 @@ body { background:var(--canvas); color:var(--text); }
 .nav-sidebar .brand-lockup { min-height:54px; padding:8px; border:0; background:transparent; white-space:nowrap; }
 .nav-sidebar.collapsed .brand-lockup div,.nav-sidebar.collapsed .nav-label,.nav-sidebar.collapsed .eyebrow { display:none; }
 .nav-sidebar .brand-glyph { flex:0 0 38px; width:38px; height:38px; background:linear-gradient(145deg,#655cf6,#8b78ff); box-shadow:0 7px 18px #655cf633; }
-.workspace-nav { border:0; padding:22px 0!important; gap:4px; }
+.workspace-nav { border:0; padding:22px 0!important; gap:4px; flex:1; min-height:0; overflow-y:auto; align-content:start; }
 .workspace-nav button { display:flex; align-items:center; gap:12px; width:100%; height:43px!important; padding:0 12px!important; border-radius:10px!important; color:#5d6575!important; font-size:14px!important; white-space:nowrap; }
 .workspace-nav button:hover { background:#f6f5ff!important; color:#5047dc!important; }
 .workspace-nav button.active { background:#efedff!important; color:#5047dc!important; font-weight:700!important; }
 .nav-icon { display:grid; place-items:center; flex:0 0 25px; width:25px; height:25px; font-size:15px; font-weight:700; }
 .nav-sidebar.collapsed .workspace-nav button { justify-content:center; padding:0!important; }
-.nav-sidebar .sidebar-foot { position:absolute; left:14px; right:14px; bottom:18px; margin:0; padding:14px 0 0; }
+.nav-sidebar .sidebar-foot { position:static; flex:0 0 auto; margin:0; padding:14px 0 0; }
 .collapse-control { display:flex; align-items:center; gap:12px; width:100%; height:42px; padding:0 12px; border:0; border-radius:10px; background:transparent; color:#6b7383; cursor:pointer; }
 .collapse-control:hover { background:#f3f4f7; }
 .collapsed .collapse-control { justify-content:center; padding:0; }
@@ -1591,7 +1591,7 @@ td small {
 .app-shell .nav-sidebar .workspace-nav button { width:100%; height:43px!important; padding:0 12px!important; color:#5d6575!important; background:transparent!important; border-radius:10px!important; }
 .app-shell .nav-sidebar .workspace-nav button.active { color:#5047dc!important; background:#efedff!important; }
 .app-shell .nav-sidebar .workspace-nav .nav-icon { color:inherit; font-size:15px; }
-.app-shell .nav-sidebar .sidebar-foot { position:absolute; left:14px; right:14px; bottom:18px; display:block; margin:0; padding:14px 0 0; border-top:1px solid var(--border); }
+.app-shell .nav-sidebar .sidebar-foot { position:static; flex:0 0 auto; display:block; margin:0; padding:14px 0 0; border-top:1px solid var(--border); }
 .app-shell .nav-sidebar .collapse-control { color:#6b7383; }
 .app-shell .main-content { grid-column:2; min-width:0; padding:0 0 56px; background:var(--canvas); }
 .app-shell .topbar { height:76px; margin:0; padding:0 30px; background:#fff; border-bottom:1px solid var(--border); }
