@@ -690,25 +690,39 @@ def _backfill_dispositions(conn) -> dict[str, int]:
 
 
 def _backfill_lead_ids(conn) -> dict[str, int]:
-    """Idempotently copy source-scoped Lead IDs out of existing metadata."""
-    rows = conn.execute(
-        "SELECT ingestion_id, metadata_json FROM IngestedRecordings WHERE lead_id IS NULL"
-    ).fetchall()
-    changed = 0
-    for row in rows:
-        try:
-            metadata = json.loads(row["metadata_json"] or "{}")
-        except (TypeError, json.JSONDecodeError):
-            continue
-        lead_id = str(metadata.get("lead_id") or "").strip()
-        if not lead_id:
-            continue
-        conn.execute(
-            "UPDATE IngestedRecordings SET lead_id=? WHERE ingestion_id=? AND lead_id IS NULL",
-            (lead_id, row["ingestion_id"]),
+    """Backfill missing lead IDs directly from PostgreSQL JSON metadata."""
+
+    if conn.backend != "postgres":
+        return _backfill_lead_ids_sqlite(conn)
+
+    inspected = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM IngestedRecordings
+        WHERE lead_id IS NULL
+        """
+    ).fetchone()[0]
+
+    cursor = conn.execute(
+        """
+        UPDATE IngestedRecordings
+        SET lead_id = NULLIF(
+            BTRIM(metadata_json::jsonb ->> 'lead_id'),
+            ''
         )
-        changed += 1
-    return {"inspected": len(rows), "changed": changed}
+        WHERE lead_id IS NULL
+          AND metadata_json IS NOT NULL
+          AND NULLIF(
+              BTRIM(metadata_json::jsonb ->> 'lead_id'),
+              ''
+          ) IS NOT NULL
+        """
+    )
+
+    return {
+        "inspected": inspected,
+        "changed": cursor.rowcount,
+    }
 
 
 def _backfill_final_results(conn) -> dict[str, int]:
