@@ -76,61 +76,62 @@ def _recording_end(
 
 
 def assign_recording_to_group(
-            conn,
-            row,
-            metadata: dict,
-            *,
-            processing_token: str,
-    ) -> tuple[str, str]:
-        """Check recording ownership and lock it while assigning its group."""
-        if not processing_token:
-            raise RuntimeError("Recording has no processing ownership token")
+    conn,
+    row,
+    metadata: dict,
+    *,
+    processing_token: str,
+) -> tuple[str, str]:
+    """Check recording ownership and lock it while assigning its group."""
+    if not processing_token:
+        raise RuntimeError("Recording has no processing ownership token")
 
-        try:
-            row_lock: str = ""
+    try:
+        row_lock: str = ""
 
-            if conn.backend == "postgres":
-                conn.execute("BEGIN")
-                row_lock = " FOR UPDATE"
-            else:
-                conn.execute("BEGIN IMMEDIATE")
+        if conn.backend == "postgres":
+            conn.execute("BEGIN")
+            row_lock = " FOR UPDATE"
+        else:
+            conn.execute("BEGIN IMMEDIATE")
 
-            owned_recording = conn.execute(
-                """SELECT ingestion_id
-                   FROM IngestedRecordings
-                   WHERE ingestion_id=?
-                     AND processing_token=?
-                     AND status IN ('transcribing', 'processing')"""
-                + row_lock,
-                (
-                    row["ingestion_id"],
-                    processing_token,
-                ),
-            ).fetchone()
+        owned_recording = conn.execute(
+            """SELECT ingestion_id
+               FROM IngestedRecordings
+               WHERE ingestion_id=?
+                 AND processing_token=?
+                 AND status IN ('transcribing', 'processing')"""
+            + row_lock,
+            (
+                row["ingestion_id"],
+                processing_token,
+            ),
+        ).fetchone()
 
-            if owned_recording is None:
-                raise RuntimeError(
-                    "Processing ownership expired; recording was not grouped"
-                )
-
-            if conn.backend == "postgres":
-                conn.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext(?))",
-                    ("qa-grouping:" + str(row["source"]),),
-                )
-
-            result: tuple[str, str] = _assign_recording_to_group(
-                conn,
-                row,
-                metadata,
+        if owned_recording is None:
+            raise RuntimeError(
+                "Processing ownership expired; recording was not grouped"
             )
 
-            conn.commit()
-            return result
+        if conn.backend == "postgres":
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(?))",
+                ("qa-grouping:" + str(row["source"]),),
+            )
 
-        except Exception:
-            conn.rollback()
-            raise
+        result: tuple[str, str] = _assign_recording_to_group(
+            conn,
+            row,
+            metadata,
+        )
+
+        conn.commit()
+        return result
+
+    except Exception:
+        conn.rollback()
+        raise
+
 
 def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
     """Assign one persisted recording exactly once and return group ID/reason."""
@@ -196,7 +197,6 @@ def _assign_recording_to_group(conn, row, metadata: dict) -> tuple[str, str]:
 
     quiet_minutes = 0 if source == 'dashboard_upload' else CALL_GROUP_QUIET_MINUTES
     quiet_until = (datetime.now(timezone.utc) + timedelta(minutes=quiet_minutes)).isoformat()
-    segment_number = metadata.get('segment_number')
 
 
     if reliable_value:
@@ -666,36 +666,15 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
                         ),
                     })
 
-                    sections.append(
-                        f"--- Segment {segment_number} "
-                        f"| recording_id={recording_id} "
-                        f"| agent={row['agent_username'] or 'unknown'} "
-                        f"| started={row['call_started_at'] or 'unknown'} ---\n"
-                        f"{rendered}"
-                    )
+        sections.append(
+            f"--- Segment {segment_number} "
+            f"| recording_id={recording_id} "
+            f"| agent={row['agent_username'] or 'unknown'} "
+            f"| started={row['call_started_at'] or 'unknown'} ---\n"
+            f"{rendered}"
+        )
 
 
-        # Prefer the full recording duration, including trailing silence.
-        try:
-            source_metadata = json.loads(row["metadata_json"] or "{}")
-            audio_duration = float(
-                source_metadata.get("audio_duration_seconds")
-            )
-        except (TypeError, ValueError, OverflowError, AttributeError):
-            audio_duration = None
-
-        if (
-                audio_duration is not None
-                and math.isfinite(audio_duration)
-                and audio_duration > 0
-        ):
-            total_audio_duration += audio_duration
-            segment_duration = max(segment_duration, audio_duration)
-
-            if segment_duration > audio_duration + 0.5:
-                audio_durations_complete = False
-        else:
-            audio_durations_complete = False
 
         try:
             source_metadata: Any = json.loads(

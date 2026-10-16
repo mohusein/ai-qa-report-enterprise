@@ -2,9 +2,29 @@ from datetime import datetime, timedelta, timezone
 
 import db
 from ingestion.call_grouping import (
-    assign_recording_to_group, combined_group_transcript, parse_timestamp,
-    store_segment_transcript,
+    assign_recording_to_group as assign_owned_recording, combined_group_transcript, parse_timestamp,
+    store_segment_transcript as store_owned_transcript,
 )
+
+
+def _claim(conn, ingestion_id):
+    token = f"test-claim-{ingestion_id}"
+    conn.execute(
+        "UPDATE IngestedRecordings SET status='transcribing', processing_token=? WHERE ingestion_id=?",
+        (token, ingestion_id),
+    )
+    conn.commit()
+    return token
+
+
+def assign_recording_to_group(conn, row, metadata):
+    token = _claim(conn, row["ingestion_id"])
+    return assign_owned_recording(conn, row, metadata, processing_token=token)
+
+
+def store_segment_transcript(conn, ingestion_id, text):
+    token = _claim(conn, ingestion_id)
+    return store_owned_transcript(conn, ingestion_id, text, processing_token=token)
 
 
 BASE = datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc)
@@ -22,7 +42,7 @@ def _recording(conn, number, *, start=BASE, duration=60, phone="6025550100",
         "record_id": str(number), "source_call_id": f"leg-{number}",
         "agent_username": agent, "lead_phone": phone,
         "call_started_at": start.isoformat() if start else None,
-        "duration": duration, "linkedid": linkedid,
+        "duration": duration, "audio_duration_seconds": duration, "linkedid": linkedid,
     }
     row = db.observe_remote_recording(
         conn, source="source-a", remote_path=f"/recording/{number}.mp3",
@@ -159,4 +179,37 @@ def test_standalone_dashboard_upload_is_ready_immediately(tmp_path, monkeypatch)
         "SELECT ready_after FROM CallGroups WHERE call_group_id=?", (group_id,)
     ).fetchone()[0]
     assert parse_timestamp(ready_after) <= datetime.now(timezone.utc)
+    conn.close()
+
+
+def test_group_renders_each_recording_once_and_counts_duration_once(tmp_path, monkeypatch):
+    from transcription import TranscriptSegment, TranscriptionResult
+
+    conn = _database(tmp_path, monkeypatch)
+    row, metadata = _recording(conn, 1, duration=60, linkedid="one-call")
+    group_id = assign_recording_to_group(conn, row, metadata)[0]
+    token = _claim(conn, row["ingestion_id"])
+    result = TranscriptionResult("first second", "test", "test", [
+        TranscriptSegment("A", "first", 0, 1),
+        TranscriptSegment("B", "second", 2, 3),
+    ])
+    store_owned_transcript(conn, row["ingestion_id"], result.text, result, processing_token=token)
+    transcript, _, combined = combined_group_transcript(conn, group_id)
+    assert transcript.count("--- Segment") == 1
+    assert transcript.count("first") == 1
+    assert transcript.count("second") == 1
+    assert combined["combined_timeline_seconds"] == 60
+    assert combined["audio_duration_seconds"] == 60
+    conn.close()
+
+
+def test_grouping_rejects_an_expired_recording_claim(tmp_path, monkeypatch):
+    import pytest
+
+    conn = _database(tmp_path, monkeypatch)
+    row, metadata = _recording(conn, 1)
+    _claim(conn, row["ingestion_id"])
+    with pytest.raises(RuntimeError, match="ownership expired"):
+        assign_owned_recording(conn, row, metadata, processing_token="expired")
+    assert conn.execute("SELECT COUNT(*) FROM CallGroupRecordings").fetchone()[0] == 0
     conn.close()

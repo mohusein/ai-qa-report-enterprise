@@ -8,7 +8,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from pathlib import Path
-from token_cost_storage import save_token_cost
 
 from engine import QAEngine
 from client_resolution import resolve_client

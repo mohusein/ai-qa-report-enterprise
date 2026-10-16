@@ -132,7 +132,6 @@ def backup_pending_recordings(conn, limit: int = 10) -> dict:
                 _mkdirs(sftp, posixpath.dirname(remote))
                 temporary = remote + ".part"
                 sftp.put(str(local), temporary)
-                sftp.put(str(local), temporary)
 
                 if sftp.stat(temporary).st_size != local.stat().st_size:
                     raise IOError("Remote backup size verification failed")
@@ -150,10 +149,15 @@ def backup_pending_recordings(conn, limit: int = 10) -> dict:
                     "utf-8", "replace"
                 ).strip()
 
+                if stdout.channel.recv_exit_status() != 0 or error:
+                    raise IOError("Remote backup checksum command failed")
+
                 if remote_checksum != checksum:
                     raise IOError(
                         "Remote backup checksum verification failed"
                     )
+
+                sftp.posix_rename(temporary, remote)
 
                 conn.execute(
                     """UPDATE IngestedRecordings SET backup_status='completed',

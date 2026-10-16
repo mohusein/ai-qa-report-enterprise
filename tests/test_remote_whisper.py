@@ -65,7 +65,9 @@ def test_requeue_does_not_consume_processing_attempt(tmp_path, monkeypatch):
     )
     conn.commit()
     ingestion_id = conn.execute("SELECT ingestion_id FROM IngestedRecordings").fetchone()[0]
-    db.requeue_ingestion(conn, ingestion_id, "offline", 60)
+    conn.execute("UPDATE IngestedRecordings SET processing_token='test-token' WHERE ingestion_id=?", (ingestion_id,))
+    conn.commit()
+    db.requeue_ingestion(conn, ingestion_id, "offline", 60, processing_token="test-token")
     row = conn.execute(
         "SELECT status, processing_attempts, next_attempt_at, local_path FROM IngestedRecordings"
     ).fetchone()

@@ -1,18 +1,18 @@
-"""Return interrupted processing leases to the durable queue."""
-from db import get_connection, init_db, utc_now
+"""Return expired processing leases to the queue without interrupting live work."""
+from config import INGESTION_WORKER_STALE_MINUTES
+from db import get_connection, init_db, recover_stale_processing
 
 
-if __name__ == "__main__":
+def requeue_interrupted_processing(stale_minutes: int = INGESTION_WORKER_STALE_MINUTES) -> int:
+    if stale_minutes <= 0:
+        raise ValueError("stale_minutes must be positive")
     init_db()
     conn = get_connection()
     try:
-        cursor = conn.execute(
-            """UPDATE FIngestedRecordings
-               SET status='queued', last_error=NULL, updated_at=?
-               WHERE status IN ('transcribing','processing')""",
-            (utc_now(),),
-        )
-        conn.commit()
-        print(f"Requeued: {cursor.rowcount}")
+        return recover_stale_processing(conn, stale_minutes)
     finally:
         conn.close()
+
+
+if __name__ == "__main__":
+    print(f"Requeued: {requeue_interrupted_processing()}")

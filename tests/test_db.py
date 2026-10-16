@@ -98,7 +98,7 @@ def test_disposition_backfill_is_idempotent_and_preserves_raw_metadata(tmp_path,
            (source,remote_path,filename,remote_size,remote_modified_at,metadata_json,
             discovered_at,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
         ("vicidial_green", "test://1", "one.mp3", 1, 1,
-         '{"transfer_status":"NDNC","original_description":"Do not call"}', now, now),
+         '{"raw_disposition":"NDNC","disposition_source_table":"vicidial_log","disposition_source_call_id":"1","original_description":"Do not call"}', now, now),
     )
     conn.commit()
     first = db._backfill_dispositions(conn)
@@ -107,8 +107,8 @@ def test_disposition_backfill_is_idempotent_and_preserves_raw_metadata(tmp_path,
         "SELECT raw_disposition,canonical_disposition,metadata_json FROM IngestedRecordings"
     ).fetchone()
     conn.close()
-    assert first == {"inspected": 1, "changed": 1}
-    assert second == {"inspected": 0, "changed": 0}
+    assert first == {"inspected": 1, "changed": 1, "skipped_unverified": 0}
+    assert second == {"inspected": 0, "changed": 0, "skipped_unverified": 0}
     assert row["raw_disposition"] == "NDNC"
     assert row["canonical_disposition"] == "DNC"
     assert '"original_description":"Do not call"' in row["metadata_json"]

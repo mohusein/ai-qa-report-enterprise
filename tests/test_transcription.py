@@ -12,17 +12,20 @@ def test_turn_text_groups_adjacent_segments_by_speaker():
     )
 
 
-def test_configured_fallback_is_explicit(monkeypatch):
+def test_configured_fallback_is_explicit(monkeypatch, tmp_path):
+    audio = tmp_path / "recording.mp3"
+    audio.write_bytes(b"test audio")
+
     class Broken:
         name = "openai"
 
-        def transcribe(self, _):
+        def transcribe(self, _, prompt=None):
             raise TimeoutError("temporary")
 
     class Working:
         name = "deepgram"
 
-        def transcribe(self, _):
+        def transcribe(self, _, prompt=None):
             return transcription.TranscriptionResult("ok", "deepgram", "test")
 
     monkeypatch.setattr(transcription.config, "TRANSCRIPTION_PROVIDER", "openai")
@@ -32,23 +35,26 @@ def test_configured_fallback_is_explicit(monkeypatch):
         transcription, "_provider",
         lambda name: Broken() if name == "openai" else Working(),
     )
-    result = transcription.transcribe_audio("recording.mp3")
+    result = transcription.transcribe_audio(str(audio))
     assert result.text == "ok"
     assert result.fallback_used is True
 
 
-def test_provider_failure_is_not_hidden_when_fallback_disabled(monkeypatch):
+def test_provider_failure_is_not_hidden_when_fallback_disabled(monkeypatch, tmp_path):
+    audio = tmp_path / "recording.mp3"
+    audio.write_bytes(b"test audio")
+
     class Broken:
         name = "openai"
 
-        def transcribe(self, _):
+        def transcribe(self, _, prompt=None):
             raise RuntimeError("provider failed")
 
     monkeypatch.setattr(transcription.config, "TRANSCRIPTION_PROVIDER", "openai")
     monkeypatch.setattr(transcription.config, "ENABLE_TRANSCRIPTION_FALLBACK", False)
     monkeypatch.setattr(transcription, "_provider", lambda _: Broken())
     try:
-        transcription.transcribe_audio("recording.mp3")
+        transcription.transcribe_audio(str(audio))
     except RuntimeError as exc:
         assert "provider failed" in str(exc)
     else:

@@ -7,9 +7,8 @@ import os
 import re
 import sqlite3
 from uuid import uuid4
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
 
 import config
 
@@ -62,9 +61,7 @@ _INGESTION_GROUP_COLUMNS = {
     "agent_correlation_method": "TEXT",
     "agent_correlation_reason": "TEXT",
     "agent_correlated_at": "TEXT",
-    "next_attempt_at": "TEXT",
     "processing_token": "TEXT",
-    "backup_status": "TEXT NOT NULL DEFAULT 'pending'",
 }
 
 
@@ -97,7 +94,7 @@ def _backfill_rubric_scores(conn) -> int:
     rows = conn.execute(
         "SELECT evaluation_id, grading_json FROM CallEvaluations "
         "WHERE qa_score IS NULL AND grading_json IS NOT NULL"
-    ).fetchall()
+    )
     updated = 0
     for row in rows:
         try:
@@ -397,6 +394,9 @@ POSTGRES_SCHEMA = SQLITE_SCHEMA.replace(
 def init_db():
     conn = get_connection()
     try:
+        if conn.backend == "postgres":
+            # Serialize schema changes before any DDL or migration checks.
+            conn.execute("SELECT pg_advisory_xact_lock(48291037)")
         conn.executescript(POSTGRES_SCHEMA if conn.backend == "postgres" else SQLITE_SCHEMA)
         if conn.backend == "sqlite":
             _migrate_sqlite(conn)
@@ -590,17 +590,6 @@ def init_db():
             )"""
         )
 
-
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS SchemaMigrations (
-                migration_version TEXT PRIMARY KEY,
-                completed_at TEXT NOT NULL
-            )"""
-        )
-
-        if conn.backend == "postgres":
-            conn.execute("SELECT pg_advisory_xact_lock(48291037)")
-
         _backfill_rubric_scores(conn)
         disposition_version = "disposition-backfill-v1"
 
@@ -629,9 +618,6 @@ def init_db():
 
         migration_version = "numeric-score-v2"
 
-        if DB_BACKEND == "postgres":
-            conn.execute("SELECT pg_advisory_xact_lock(48291037)")
-
         migration = conn.execute(
             "SELECT migration_version FROM SchemaMigrations WHERE migration_version=?",
             (migration_version,),
@@ -654,6 +640,11 @@ def init_db():
             )
 
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _backfill_dispositions(conn) -> dict[str, int]:
@@ -671,6 +662,8 @@ def _backfill_dispositions(conn) -> dict[str, int]:
             metadata = json.loads(row["metadata_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
             metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
         raw = row["raw_disposition"] or metadata.get("raw_disposition")
         if not (raw and metadata.get("disposition_source_table") and metadata.get("disposition_source_call_id")):
             skipped_unverified += 1
@@ -687,6 +680,29 @@ def _backfill_dispositions(conn) -> dict[str, int]:
         )
         changed += 1
     return {"inspected": len(rows), "changed": changed, "skipped_unverified": skipped_unverified}
+
+
+def _backfill_lead_ids_sqlite(conn) -> dict[str, int]:
+    """Retain SQLite support and ignore malformed or non-object metadata."""
+    rows = conn.execute(
+        "SELECT ingestion_id, metadata_json FROM IngestedRecordings WHERE lead_id IS NULL"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(metadata, dict):
+            continue
+        lead_id = str(metadata.get("lead_id") or "").strip()
+        if lead_id:
+            conn.execute(
+                "UPDATE IngestedRecordings SET lead_id=? WHERE ingestion_id=? AND lead_id IS NULL",
+                (lead_id, row["ingestion_id"]),
+            )
+            changed += 1
+    return {"inspected": len(rows), "changed": changed}
 
 
 def _backfill_lead_ids(conn) -> dict[str, int]:
@@ -1221,6 +1237,7 @@ def recover_stale_processing(conn, stale_minutes: int):
 
 def claim_ingestion_batch(conn, limit: int, max_attempts: int):
     """Atomically claim work and return its ownership token."""
+
     if limit <= 0 or max_attempts <= 0:
         return []
 
@@ -1233,13 +1250,15 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
             lock = ""
 
         now: str = utc_now()
+
         rows = conn.execute(
             """SELECT * FROM IngestedRecordings
-               WHERE status IN ('queued','failed','downloaded','process_failed')
+               WHERE status IN ('queued', 'failed', 'downloaded', 'process_failed')
                  AND COALESCE(processing_attempts, 0) < ?
                  AND COALESCE(transcription_status, '')
                      NOT IN ('completed', 'permanent_failed')
-                 AND local_path IS NOT NULL AND TRIM(local_path) <> ''
+                 AND local_path IS NOT NULL
+                 AND TRIM(local_path) <> ''
                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC
                LIMIT ?""" + lock,
@@ -1251,7 +1270,7 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
         for row in rows:
             processing_token: str = uuid4().hex
 
-            conn.execute(
+            claimed_row = conn.execute(
                 """UPDATE IngestedRecordings
                    SET status='transcribing',
                        processing_token=?,
@@ -1260,22 +1279,24 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
                        last_error=NULL,
                        next_attempt_at=NULL,
                        updated_at=?
-                   WHERE ingestion_id=?""",
-                (processing_token, now, row["ingestion_id"]),
-            )
-
-            claimed_row = conn.execute(
-                """SELECT * FROM IngestedRecordings
-                   WHERE ingestion_id=? AND processing_token=?""",
-                (row["ingestion_id"], processing_token),
+                   WHERE ingestion_id=?
+                   RETURNING *""",
+                (
+                    processing_token,
+                    now,
+                    row["ingestion_id"],
+                ),
             ).fetchone()
 
             if claimed_row is None:
-                raise RuntimeError("Claimed recording could not be retrieved")
+                raise RuntimeError(
+                    "Claimed recording could not be retrieved"
+                )
 
             claimed_rows.append(claimed_row)
 
         conn.commit()
+
         return claimed_rows
 
     except Exception:
@@ -1318,6 +1339,9 @@ def requeue_ingestion(
         """UPDATE IngestedRecordings
            SET status='queued',
                processing_token=NULL,
+               processing_attempts=CASE
+                   WHEN processing_attempts > 0 THEN processing_attempts-1
+                   ELSE 0 END,
                last_error=?,
                next_attempt_at=?,
                updated_at=?
@@ -1658,7 +1682,6 @@ def fetch_rows(sql: str, params=()):
     finally:
         conn.close()
 
-        from decimal import Decimal
 
 # -- indentation fixed
 def save_token_cost(usage, rates) -> Decimal:
