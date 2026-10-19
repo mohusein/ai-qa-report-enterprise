@@ -224,6 +224,12 @@ CREATE TABLE IF NOT EXISTS CallEvaluations (
     grading_version TEXT, regraded_at TEXT, regrade_status TEXT, regrade_error TEXT
 );
 
+CREATE TABLE IF NOT EXISTS WorkerMetricsSnapshots (
+    worker_id TEXT PRIMARY KEY,
+    snapshot_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS TokenCostRecords (
     request_id TEXT PRIMARY KEY,
     call_id TEXT NOT NULL,
@@ -1798,4 +1804,62 @@ def get_token_cost_summary() -> dict:
             for provider, cost in provider_costs.items()
         },
     }
+
+def save_worker_metrics_snapshot(
+    worker_id: str,
+    snapshot: dict,
+) -> None:
+    """Persist the latest metrics for one worker process."""
+    conn = get_connection()
+
+    try:
+        conn.execute(
+            """
+            INSERT INTO WorkerMetricsSnapshots
+                (worker_id, snapshot_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(worker_id) DO UPDATE SET
+                snapshot_json=excluded.snapshot_json,
+                updated_at=excluded.updated_at
+            """,
+            (
+                worker_id,
+                json.dumps(snapshot),
+                utc_now(),
+            ),
+        )
+        conn.commit()
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()
+
+
+def fetch_worker_metrics_snapshots() -> list[dict]:
+    """Retrieve persisted metrics for the API dashboard."""
+    conn = get_connection()
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT worker_id, snapshot_json, updated_at
+            FROM WorkerMetricsSnapshots
+            ORDER BY updated_at DESC
+            """
+        ).fetchall()
+
+        return [
+            {
+                "worker_id": row["worker_id"],
+                "metrics": json.loads(row["snapshot_json"]),
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
+    finally:
+        conn.close()
 

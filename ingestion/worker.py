@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from pathlib import Path
 
+from worker_metrics import worker_metrics
 from engine import QAEngine
 from client_resolution import resolve_client
 from config import (
@@ -28,6 +29,8 @@ from db import (
     utc_now,
     update_ingestion_status,
 )
+
+
 from transcription import TranscriptionRetryableError, WhisperServiceUnavailable
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
@@ -435,11 +438,12 @@ def process_downloaded_batch(
                 )
 
                 try:
-                    transcript, validation = transcribe_validated_audio(
-                        engine,
-                        local_path,
-                        metadata,
-                    )
+                    with worker_metrics.track("transcription"):
+                        transcript, validation = transcribe_validated_audio(
+                            engine,
+                            local_path,
+                            metadata,
+                        )
                     metadata.update(validation)
 
                 except (WhisperServiceUnavailable, TranscriptionRetryableError):
@@ -740,11 +744,12 @@ def process_downloaded_batch(
                             flush=True,
                         )
 
-                        analysis: dict[str, Any] = evaluate_routed_call(
-                            engine,
-                            transcript,
-                            metadata,
-                        )
+                        with worker_metrics.track("grading"):
+                            analysis: dict[str, Any] = evaluate_routed_call(
+                                engine,
+                                transcript,
+                                metadata,
+                            )
 
                         is_script_pending: bool = (
                                 analysis.get("script_resolution_status")

@@ -16,6 +16,7 @@ from pathlib import Path
 from config import DIALER_SERVERS
 from ingestion.sftp_connector import SFTPRecordingConnector
 from ingestion.vicidial_connector import VicidialRecordingConnector
+from worker_metrics import worker_metrics
 
 from fastapi import (
     Cookie,
@@ -325,6 +326,27 @@ def metrics():
     return {"ingestion": ingestion, "evaluations": evaluation[0] if evaluation else {}}
 
 
+@app.get(
+    "/api/v1/worker/metrics",
+    dependencies=[Depends(require_dashboard_access)]
+)
+def get_worker_metrics() -> dict:
+    """Return transcription and grading performance metrics."""
+
+    return {
+        "operations": worker_metrics.snapshot(),
+        "throughput_per_hour": {
+            "transcription": worker_metrics.throughput_per_hour(
+                "transcription"
+            ),
+            "grading": worker_metrics.throughput_per_hour(
+                "grading"
+            ),
+        },
+        "uptime_seconds": worker_metrics.uptime_seconds(),
+    }
+
+
 def _metadata_value(metadata: dict, *keys: str) -> str | None:
     for key in keys:
         value = metadata.get(key)
@@ -519,7 +541,11 @@ def dashboard_filter_options(
 
     return {
         "dialers": dialers,
-        "campaigns": unique("campaign"),
+        # Historical records can contain this invalid Blue Vici campaign.
+        "campaigns": [
+            value for value in unique("campaign")
+            if " ".join(value.replace("_", " ").split()).casefold() != "16600 va"
+        ],
         "clients": clients,
         "teams": unique("team"),
         "agents": unique("agent"),
