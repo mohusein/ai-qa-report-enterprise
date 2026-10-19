@@ -1,0 +1,9 @@
+.transfer-qa { min-width: 0; padding: 24px 0; }
+.transfer-qa p { line-height: 1.6; margin: 12px 0; }
+.transfer-qa h2 { font-size: 22px; font-weight: 600; }
+.transfer-qa h3 { font-size: 18px; font-weight: 600; margin: 24px 0 12px; }
+.transfer-qa .table-wrap { max-width: 100%; overflow-x: auto; background: #fff; border: 1px solid #e1e5ec; border-radius: 10px; }
+.transfer-qa td { vertical-align: top; white-space: normal; overflow-wrap: anywhere; max-width: 560px; }
+.transfer-qa .transfer-export { display: inline-block; color: #254c90; text-decoration: underline; margin: 12px 0; }
+.transfer-qa [role="alert"] { color: #a32020; }
+@media (max-width: 700px) { .transfer-qa .section-heading { display: block; } .transfer-qa th, .transfer-qa td { min-width: 110px; } }
