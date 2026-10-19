@@ -396,7 +396,17 @@ Each field must contain:
 
 Use the prospect's answer, not merely the agent's question.
 Do not treat an agent's suggested answer as the prospect's answer.
-Use enough surrounding context to identify which question was answered.
+
+Each branch answer must be supported by evidence establishing both:
+1. The question or conversation context identifying the branch.
+2. The prospect's actual answer to that question.
+
+Do not use an isolated "yes", "no", "current", or "behind"
+as sufficient evidence when its meaning is ambiguous.
+
+When the question and answer occur in separate timestamped segments,
+include separate exact excerpts for both.
+
 Evidence excerpts must come only from <timestamped_segments>.
 
 Use unknown when the answer is missing, contradictory, or unresolved.
@@ -713,31 +723,86 @@ def grade_program_call(
 
     call_end: dict = detect_call_end(transcript, metadata)
     call_type: str = classify_call_type(transcript, metadata, call_end)
-    confidence: float = 1.0 if forced_program and program in PROFILES else float(classification.get("program_confidence") or 0)
-    if program not in PROFILES or (not forced_program and classification.get("classification_status") == "manual_review"):
-        return _terminal_result("UNKNOWN", call_type, "REVIEW_REQUIRED",
-                                "Unable to determine the correct calibration profile.", confidence)
+
+    confidence: float = (
+        1.0
+        if forced_program and program in PROFILES
+        else float(classification.get("program_confidence") or 0)
+    )
+
+    if (
+        program not in PROFILES
+        or (
+            not forced_program
+            and classification.get("classification_status") == "manual_review"
+        )
+    ):
+        return _terminal_result(
+            "UNKNOWN",
+            call_type,
+            "REVIEW_REQUIRED",
+            "Unable to determine the correct calibration profile.",
+            confidence,
+        )
+
     if metadata.get("transcript_segment_text_missing"):
         return _terminal_result(
-            program, "TECHNICAL_FAILURE", "REVIEW_REQUIRED",
-            "TRANSCRIPT_SEGMENT_TEXT_MISSING", confidence,
+            program,
+            "TECHNICAL_FAILURE",
+            "REVIEW_REQUIRED",
+            "TRANSCRIPT_SEGMENT_TEXT_MISSING",
+            confidence,
         )
-    if call_type in {"VOICEMAIL", "DEAD_AIR", "WRONG_NUMBER", "CUSTOMER_HANGUP", "CALLBACK_REQUEST", "HANGUP_DURING_TRANSFER"}:
-        return _terminal_result(program, call_type, "NOT_APPLICABLE",
-                                f"{call_type.replace('_', ' ').title()} is not a complete agent-controlled call.", confidence)
+
+    if call_type in {
+        "VOICEMAIL",
+        "DEAD_AIR",
+        "WRONG_NUMBER",
+        "CUSTOMER_HANGUP",
+        "CALLBACK_REQUEST",
+        "HANGUP_DURING_TRANSFER",
+    }:
+        return _terminal_result(
+            program,
+            call_type,
+            "NOT_APPLICABLE",
+            (
+                f"{call_type.replace('_', ' ').title()} "
+                "is not a complete agent-controlled call."
+            ),
+            confidence,
+        )
+
     if call_type in {"INCOMPLETE_RECORDING", "TECHNICAL_FAILURE"}:
-        return _terminal_result(program, call_type, "REVIEW_REQUIRED",
-                                "The recording is incomplete or technically unreliable.", confidence)
+        return _terminal_result(
+            program,
+            call_type,
+            "REVIEW_REQUIRED",
+            "The recording is incomplete or technically unreliable.",
+            confidence,
+        )
 
     profile: Any = PROFILES[program]
-    options: dict[str, Any] = {"model": QA_MODEL, "messages": [
-        {"role": "system", "content": "Return only valid JSON for the supplied calibration."},
-        {"role": "user", "content": _prompt(profile, transcript, metadata, call_type)},
-    ]}
+
+    options: dict[str, Any] = {
+        "model": QA_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Return only valid JSON for the supplied calibration.",
+            },
+            {
+                "role": "user",
+                "content": _prompt(profile, transcript, metadata, call_type),
+            },
+        ],
+    }
+
     if QA_PROVIDER == "ollama":
         options["temperature"] = 0
     else:
         options["response_format"] = {"type": "json_object"}
+
     raw: dict[str, Any] | None = None
     attempt: int = 0
     grading_complete: bool = False
@@ -748,6 +813,7 @@ def grade_program_call(
         response: Any = get_openai_client().chat.completions.create(
             **options
         )
+
         content: str = response.choices[0].message.content or ""
 
         try:
@@ -770,16 +836,16 @@ def grade_program_call(
         except ValueError as exc:
             if attempt == 2:
                 raise
-            else:
-                options["messages"].append({
-                    "role": "user",
-                    "content": (
-                        f"Invalid grading response: {exc}. "
-                        "Return a complete criteria array with every "
-                        "rubric criterion exactly once and literal "
-                        "evidence excerpts."
-                    ),
-                })
+
+            options["messages"].append({
+                "role": "user",
+                "content": (
+                    f"Invalid grading response: {exc}. "
+                    "Return a complete criteria array with every "
+                    "rubric criterion exactly once and literal "
+                    "evidence excerpts."
+                ),
+            })
 
         else:
             if program in {"DEBT", "IDRDEBT"}:
@@ -795,6 +861,7 @@ def grade_program_call(
                 )
 
             validation_errors: list[str]
+
             _, validation_errors = validate_criteria(
                 candidate["criteria"],
                 metadata.get("timestamp_segments") or [],
@@ -813,20 +880,21 @@ def grade_program_call(
                 ]
 
             raw = candidate
+
             grading_complete = (
-                    not validation_errors or attempt == 2
+                not validation_errors or attempt == 2
             )
 
             if not grading_complete:
                 options["messages"].append({
                     "role": "user",
                     "content": (
-                            "Your previous grading response failed evidence validation. "
-                            "Generate the complete grading JSON again.\n"
-                            "Validation errors:\n"
-                            + "\n".join(validation_errors[:10])
-                            + "\nUse only exact excerpts from <timestamped_segments>. "
-                              "Return every criterion exactly once."
+                        "Your previous grading response failed evidence validation. "
+                        "Generate the complete grading JSON again.\n"
+                        "Validation errors:\n"
+                        + "\n".join(validation_errors[:10])
+                        + "\nUse only exact excerpts from <timestamped_segments>. "
+                        "Return every criterion exactly once."
                     ),
                 })
 
@@ -836,6 +904,8 @@ def grade_program_call(
         )
 
     validate_criterion_ids(raw["criteria"], profile)
+
+    branch_answers: dict[str, dict] = {}
 
     if program == "DEBT":
         branch_answers = validate_debt_branch_answers(
@@ -856,20 +926,25 @@ def grade_program_call(
             program,
         )
 
-    if program == "MAGNOLIA" and profile.version == "magnolia-green-2026.08-v3":
+    if (
+        program == "MAGNOLIA"
+        and profile.version == "magnolia-green-2026.08-v3"
+    ):
         _apply_magnolia_overrides(
             supplied,
             transcript,
             metadata,
         )
+
     criteria: list[dict] = []
     critical_failures: list[dict] = []
     coaching: list[dict] = []
     passed: list[dict] = []
     na: list[dict] = []
     reviews: list[dict] = []
-    debt_exclusions: dict[str, bool] = {}
 
+    debt_exclusions: dict[str, bool] = {}
+    debt_unknown_branches: set[str] = set()
 
     if program == "DEBT":
         enrollment: str = branch_answers["current_enrollment"]["value"]
@@ -880,8 +955,8 @@ def grade_program_call(
             "DEBT_ENROLLED_PROVIDER": enrollment == "no",
             "DEBT_COMPARE_INTEREST": enrollment == "no",
             "DEBT_ENROLLED_UNSETTLED_AMOUNT": (
-                    enrollment == "no"
-                    or (enrollment == "yes" and comparison == "no")
+                enrollment == "no"
+                or (enrollment == "yes" and comparison == "no")
             ),
             "DEBT_CREDIT_CARD_AMOUNT": enrollment == "yes",
             "DEBT_UNSECURED_LOAN_AMOUNT": enrollment == "yes",
@@ -890,81 +965,117 @@ def grade_program_call(
             "DEBT_MONTHS_BEHIND": payment == "current",
         }
 
-
-
-    for criterion in profile.criteria:
-        item: dict = supplied.get(criterion.criterion_id, {})
-        status: str = (
-            str(item.get("status") or "review_required")
-            .strip()
-            .lower()
-            .replace(" ", "_")
-        )
-        if status not in {
-            "pass", "fail", "partial",
-            "not_applicable", "review_required",
-        }:
-            status = "review_required"
-
-        if program == "DEBT" and status == "not_applicable":
-            permitted_exclusions: set[str] = {
-                "DEBT_SAVINGS_TIMELINE",
+        if enrollment == "unknown":
+            debt_unknown_branches.update({
                 "DEBT_ENROLLED_PROVIDER",
                 "DEBT_COMPARE_INTEREST",
                 "DEBT_ENROLLED_UNSETTLED_AMOUNT",
                 "DEBT_CREDIT_CARD_AMOUNT",
                 "DEBT_UNSECURED_LOAN_AMOUNT",
                 "DEBT_PAYMENT_STATUS",
-                "DEBT_MONTHS_BEHIND",
                 "DEBT_INCOME",
+            })
+
+        if enrollment == "yes" and comparison == "unknown":
+            debt_unknown_branches.add(
+                "DEBT_ENROLLED_UNSETTLED_AMOUNT"
+            )
+
+        if enrollment == "no" and payment == "unknown":
+            debt_unknown_branches.add(
+                "DEBT_MONTHS_BEHIND"
+            )
+
+    permitted_exclusions: set[str] = {
+        "DEBT_SAVINGS_TIMELINE",
+        "DEBT_ENROLLED_PROVIDER",
+        "DEBT_COMPARE_INTEREST",
+        "DEBT_ENROLLED_UNSETTLED_AMOUNT",
+        "DEBT_CREDIT_CARD_AMOUNT",
+        "DEBT_UNSECURED_LOAN_AMOUNT",
+        "DEBT_PAYMENT_STATUS",
+        "DEBT_MONTHS_BEHIND",
+        "DEBT_INCOME",
+    }
+
+    for criterion in profile.criteria:
+        criterion_id: str = criterion.criterion_id
+        item: dict = supplied.get(criterion_id, {})
+
+        status: str = (
+            str(item.get("status") or "review_required")
+            .strip()
+            .lower()
+            .replace(" ", "_")
+        )
+
+        if status not in {
+            "pass",
+            "fail",
+            "partial",
+            "not_applicable",
+            "review_required",
+        }:
+            status = "review_required"
+
+        if (
+            program == "DEBT"
+            and criterion_id in debt_unknown_branches
+        ):
+            status = "review_required"
+            item = {
+                **item,
+                "evidence": [],
+                "rationale": (
+                    "The required branch answer could not be verified. "
+                    "Conditional applicability requires manual review."
+                ),
             }
 
-            if criterion.criterion_id not in permitted_exclusions:
+        elif program == "DEBT" and status == "not_applicable":
+            if criterion_id not in permitted_exclusions:
                 status = "review_required"
                 item = {
                     **item,
+                    "evidence": [],
                     "rationale": (
                         "This rubric requirement has no defined exclusion. "
-                        "The not-applicable decision requires manual review."
+                        "Manual review is required."
                     ),
                 }
 
-                if (
-                        program == "DEBT"
-                        and status == "not_applicable"
-                        and criterion.criterion_id in debt_exclusions
-                ):
-                    exclusion_supported: bool = debt_exclusions[
-                        criterion.criterion_id
-                    ]
-
-                    if not exclusion_supported:
-                        status = "review_required"
-                        item = {
-                            **item,
-                            "rationale": (
-                                "The branch answers do not establish this exclusion. "
-                                "The criterion requires manual review."
-                            ),
-                        }
+            elif (
+                criterion_id in debt_exclusions
+                and not debt_exclusions[criterion_id]
+            ):
+                status = "review_required"
+                item = {
+                    **item,
+                    "evidence": [],
+                    "rationale": (
+                        "The verified branch answers do not support "
+                        "marking this criterion as not applicable."
+                    ),
+                }
 
         evidence: Any = item.get("evidence")
 
         validated, item_errors = validate_criteria(
             [{
                 **item,
-                "criterion_id": criterion.criterion_id,
+                "criterion_id": criterion_id,
                 "status": status,
                 "evidence": evidence,
             }],
             metadata.get("timestamp_segments") or [],
             timeline_duration,
         )
+
         validated_item: dict = validated[0]
 
         optional_timeline: bool = (
-                program in {"DEBT", "IDRDEBT"}
-                and criterion.criterion_id == f"{program}_SAVINGS_TIMELINE"
+            program in {"DEBT", "IDRDEBT"}
+            and criterion_id == f"{program}_SAVINGS_TIMELINE"
         )
 
         if optional_timeline:
@@ -985,11 +1096,23 @@ def grade_program_call(
                 )
 
         status = validated_item["status"]
-        if status == "review_required" and not str(validated_item.get("rationale") or validated_item.get("reason") or "").strip():
+
+        if (
+            status == "review_required"
+            and not str(
+                validated_item.get("rationale")
+                or validated_item.get("reason")
+                or ""
+            ).strip()
+        ):
             validated_item["rationale"] = (
                 validated_item.get("evidence_validation_reason")
-                or "The grading response left this criterion unresolved without a specific supported decision."
+                or (
+                    "The grading response left this criterion "
+                    "unresolved without a specific supported decision."
+                )
             )
+
         entry: dict = {
             **validated_item,
             **asdict(criterion),
@@ -1011,23 +1134,50 @@ def grade_program_call(
                 "evidence_validation_reason"
             ),
         }
+
         criteria.append(entry)
+
         if status == "fail" and criterion.severity == "critical":
             critical_failures.append(entry)
-        elif status in {"partial", "fail"} and criterion.severity == "coaching":
+
+        elif (
+            status in {"partial", "fail"}
+            and criterion.severity == "coaching"
+        ):
             coaching.append(entry)
+
         elif status == "pass":
             passed.append(entry)
+
         elif status == "not_applicable":
             na.append(entry)
+
         elif status == "review_required":
             reviews.append(entry)
-    applicable: list[dict] = [item for item in criteria if item["status"] != "not_applicable" and item.get("points", 1) > 0]
+
+    applicable: list[dict] = [
+        item
+        for item in criteria
+        if item["status"] != "not_applicable"
+        and item.get("points", 1) > 0
+    ]
+
     earned: float = sum(
-        float(item.get("points", 1)) * (1 if item["status"] == "pass" else .5 if item["status"] == "partial" else 0)
+        float(item.get("points", 1))
+        * (
+            1
+            if item["status"] == "pass"
+            else 0.5
+            if item["status"] == "partial"
+            else 0
+        )
         for item in applicable
     )
-    available: float = sum(float(item.get("points", 1)) for item in applicable)
+
+    available: float = sum(
+        float(item.get("points", 1))
+        for item in applicable
+    )
 
     if available <= 0:
         reviews.append({
@@ -1039,11 +1189,24 @@ def grade_program_call(
             ),
         })
 
-    score: float | None = None if reviews else (
-        round(earned / available * 100, 2) if available else None
+    score: float | None = (
+        None
+        if reviews
+        else round(earned / available * 100, 2)
+        if available
+        else None
     )
-    approved_auto_failures: list[dict] = [item for item in critical_failures if item.get("approved_auto_fail")]
-    approved_auto_fail: bool = program == "MAGNOLIA" and bool(approved_auto_failures)
+
+    approved_auto_failures: list[dict] = [
+        item
+        for item in critical_failures
+        if item.get("approved_auto_fail")
+    ]
+
+    approved_auto_fail: bool = (
+        program == "MAGNOLIA"
+        and bool(approved_auto_failures)
+    )
 
     if reviews:
         overall: str = REVIEW_REQUIRED
@@ -1068,34 +1231,68 @@ def grade_program_call(
         f" Coaching issues: {len(coaching)}."
         f" Critical failures: {len(critical_failures)}."
     )
+
     return {
-        "program": program, "call_type": call_type, "overall_status": overall,
-        "pass_rate_credit": pass_rate_credit(overall), "confidence": confidence,
-        "critical_failures": critical_failures, "passed_requirements": passed,
+        "program": program,
+        "call_type": call_type,
+        "overall_status": overall,
+        "pass_rate_credit": pass_rate_credit(overall),
+        "confidence": confidence,
+        "critical_failures": critical_failures,
+        "passed_requirements": passed,
         "approved_auto_fail": approved_auto_fail,
         "approved_auto_failures": approved_auto_failures,
-        "coaching_issues": coaching, "not_applicable_requirements": na,
-        "review_flags": reviews, "summary": summary, "criteria": criteria,
-        "score": score, "category": program, "review_required": overall == "REVIEW_REQUIRED",
-        "score_basis": "Weighted applicable criteria: pass=100%, partial=50%, fail/review=0%",
-        "areas_of_improvement": "; ".join(x["description"] for x in coaching),
-        "rubric_version": profile.version, "calibration_version": profile.version,
-        "calibration_source": profile.source_name, "model_name": QA_MODEL,
-        "grading_track": "program_calibration", "loan_type": program.title(),
+        "coaching_issues": coaching,
+        "not_applicable_requirements": na,
+        "review_flags": reviews,
+        "summary": summary,
+        "criteria": criteria,
+        "score": score,
+        "category": program,
+        "review_required": overall == "REVIEW_REQUIRED",
+        "score_basis": (
+            "Weighted applicable criteria: "
+            "pass=100%, partial=50%, fail/review=0%"
+        ),
+        "areas_of_improvement": "; ".join(
+            x["description"] for x in coaching
+        ),
+        "rubric_version": profile.version,
+        "calibration_version": profile.version,
+        "calibration_source": profile.source_name,
+        "model_name": QA_MODEL,
+        "grading_track": "program_calibration",
+        "loan_type": program.title(),
         "grading_version": "timestamp-evidence-v1",
-        "timestamp_source": metadata.get("timestamp_source") or "stored_whisper_segments",
+        "timestamp_source": (
+            metadata.get("timestamp_source")
+            or "stored_whisper_segments"
+        ),
         "is_gradable": True,
         "non_gradable_reason_code": None,
         "non_gradable_reason_detail": None,
         "audio_format": metadata.get("audio_format"),
         "audio_duration_seconds": metadata.get("audio_duration_seconds"),
-        "combined_timeline_seconds": metadata.get("combined_timeline_seconds"),
-        "audio_validation_status": metadata.get("audio_validation_status"),
-        "transcription_status": metadata.get("transcription_status") or "completed",
-        "transcript_word_count": metadata.get("transcript_word_count") or len((transcript or "").split()),
+        "combined_timeline_seconds": metadata.get(
+            "combined_timeline_seconds"
+        ),
+        "audio_validation_status": metadata.get(
+            "audio_validation_status"
+        ),
+        "transcription_status": (
+            metadata.get("transcription_status") or "completed"
+        ),
+        "transcript_word_count": (
+            metadata.get("transcript_word_count")
+            or len((transcript or "").split())
+        ),
         "grading_status": overall,
         "review_reason": "; ".join(
-            str(item.get("rationale") or item.get("description") or item)
+            str(
+                item.get("rationale")
+                or item.get("description")
+                or item
+            )
             for item in reviews[:5]
         ) or None,
         "processing_error": None,

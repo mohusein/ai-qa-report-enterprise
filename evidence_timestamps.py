@@ -225,24 +225,16 @@ def locate_excerpt(
     if not matches:
         return []
 
-    if not matches:
-        return []
-
-    selected: list[dict] = next(iter(matches.values()))
-
-    speakers: set[str] = {
-        segment["speaker"]
-        for segment in selected
-    }
-
     selected: list[dict] = next(iter(matches.values()))
 
     speakers: set[str] = {
         segment["speaker"] for segment in selected
     }
+
     speaker_ids: set[Any] = {
         segment.get("speaker_id") for segment in selected
     }
+
     speaker_roles: set[Any] = {
         segment.get("speaker_role") or "unknown"
         for segment in selected
