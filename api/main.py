@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
+
 from config import DIALER_SERVERS
 from ingestion.sftp_connector import SFTPRecordingConnector
 from ingestion.vicidial_connector import VicidialRecordingConnector
@@ -45,7 +47,8 @@ from assistant_config import (
     QA_ASSISTANT_ENABLED, QA_ASSISTANT_MODEL_ENABLED, QA_ASSISTANT_MODEL,
     QA_ASSISTANT_MAX_HISTORY, QA_ASSISTANT_MAX_TRANSCRIPT_CHARS,
 )
-from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review
+from db import enqueue_local_recording, fetch_rows, get_connection, init_db, submit_review, \
+    fetch_worker_metrics_snapshots
 from file_parser import parse_filename
 from security import (
     create_audio_token, create_session_token, dashboard_credentials, mask_phone,
@@ -344,6 +347,17 @@ def get_worker_metrics() -> dict:
             ),
         },
         "uptime_seconds": worker_metrics.uptime_seconds(),
+    }
+
+
+@app.get(
+    "/api/v1/worker/metrics",
+    dependencies=[Depends(require_dashboard_access)],
+)
+def get_worker_metrics() -> dict[str, Any]:
+    """Return worker performance metrics from the database."""
+    return {
+        "workers": fetch_worker_metrics_snapshots()
     }
 
 

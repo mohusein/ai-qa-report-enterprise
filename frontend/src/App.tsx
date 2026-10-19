@@ -24,6 +24,31 @@ type TokenCostSummary = {
   by_provider: Record<string, string>;
 };
 
+type WorkerOperationMetrics = {
+  started: number;
+  completed: number;
+  failed: number;
+  active: number;
+  total_seconds: number;
+  average_seconds: number;
+  min_seconds: number | null;
+  max_seconds: number | null;
+};
+
+type WorkerSnapshot = {
+  worker_id: string;
+  updated_at: string;
+  metrics: {
+    operations: Record<string, WorkerOperationMetrics>;
+    uptime_seconds: number;
+    throughput_per_hour: Record<string, number>;
+  };
+};
+
+type WorkerMetricsResponse = {
+  workers: WorkerSnapshot[];
+};
+
 type Page = "overview" | "evaluations" | "review" | "agents" | "teams" | "campaigns" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade";
 type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
 type TrendRange = "daily" | "weekly" | "monthly";
@@ -1028,6 +1053,8 @@ function App() {
     }),
     [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
     [tokenCosts, setTokenCosts] = useState<TokenCostSummary | null>(null),
+    [workerMetrics, setWorkerMetrics] = useState<WorkerMetricsResponse | null>(null),
+    [workerMetricsError, setWorkerMetricsError] = useState(""),
     [costError, setCostError] = useState(""),
     [calls, setCalls] = useState<Call[]>([]),
     [page, setPage] = useState<Page>("overview"),
@@ -1148,6 +1175,47 @@ void loadTokenCosts();
     window.clearInterval(intervalId);
   };
 }, [user, refreshKey, page]);
+
+useEffect(() => {
+  if (!user || page !== "overview") return;
+
+  let active = true;
+
+  const loadWorkerMetrics = async () => {
+    try {
+      const result = await api<WorkerMetricsResponse>(
+        "/api/v1/worker/metrics"
+      );
+
+      if (active) {
+        setWorkerMetrics(result);
+        setWorkerMetricsError("");
+      }
+    } catch (error) {
+      if (active) {
+        setWorkerMetrics(null);
+        setWorkerMetricsError(
+          error instanceof Error
+            ? error.message
+            : "Worker metrics unavailable"
+        );
+      }
+    }
+  };
+
+  void loadWorkerMetrics();
+
+  const intervalId = window.setInterval(() => {
+    void loadWorkerMetrics();
+  }, 10000);
+
+  return () => {
+    active = false;
+    window.clearInterval(intervalId);
+  };
+}, [user, page, refreshKey]);
+
+
   if (checking) return <div className="app-loading">Loading...</div>;
   if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;
@@ -1198,6 +1266,74 @@ void loadTokenCosts();
             detail=""
             tone="purple"
           />
+
+          <section className="calibration-section" aria-label="Worker performance">
+  <div className="analytics-heading">
+    <div>
+      <h2>Worker performance</h2>
+      <p>Transcription and grading telemetry across worker processes</p>
+    </div>
+  </div>
+
+  {workerMetricsError && <p className="form-error">{workerMetricsError}</p>}
+
+  {workerMetrics?.workers.length ? (
+    workerMetrics.workers.map((worker) => {
+      const fresh =
+        Date.now() - new Date(worker.updated_at).getTime() < 120000;
+
+      const transcription = worker.metrics.operations.transcription;
+      const grading = worker.metrics.operations.grading;
+
+      return (
+        <div key={worker.worker_id} className="panel">
+          <h3>
+            Worker {worker.worker_id.slice(0, 12)}
+            {" · "}
+            {fresh ? "Recently updated" : "Stale snapshot"}
+          </h3>
+
+          <p>
+            Last update: {new Date(worker.updated_at).toLocaleString()}
+          </p>
+
+          <div className="metrics overview-metrics">
+            {(["transcription", "grading"] as const).map((operation) => {
+              const stats =
+                operation === "transcription" ? transcription : grading;
+
+              return (
+                <Metric
+                  key={operation}
+                  label={operation === "transcription" ? "Transcription" : "Grading"}
+                  value={stats ? stats.completed.toLocaleString() : "0"}
+                  detail={
+                    stats
+                      ? `${stats.failed} failed · ${
+                          fresh ? stats.active : "—"
+                        } active · ${stats.average_seconds.toFixed(1)}s avg · ${
+                          (worker.metrics.throughput_per_hour[operation] ?? 0).toFixed(1)
+                        }/hour`
+                      : "No operations recorded"
+                  }
+                />
+              );
+            })}
+
+            <Metric
+              label="Worker uptime"
+              value={formatDuration(worker.metrics.uptime_seconds)}
+              detail="Uptime at last snapshot"
+            />
+          </div>
+        </div>
+      );
+    })
+  ) : (
+    <p>{workerMetricsError || "No worker metrics published yet."}</p>
+  )}
+</section>
+
           <Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" />
         </section>
         <section className="calibration-section" aria-label="AI token costs">

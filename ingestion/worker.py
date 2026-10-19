@@ -5,11 +5,16 @@ import json
 import traceback
 import math
 import threading
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 from pathlib import Path
 
+from uuid import uuid4
 from worker_metrics import worker_metrics
+
+WORKER_ID = f"{os.getpid()}-{uuid4().hex}"
+
 from engine import QAEngine
 from client_resolution import resolve_client
 from config import (
@@ -28,6 +33,7 @@ from db import (
     save_evaluation,
     utc_now,
     update_ingestion_status,
+    save_worker_metrics_snapshot,
 )
 
 
@@ -952,4 +958,19 @@ def process_downloaded_batch(
         return stats
 
     finally:
-        conn.close()
+        try:
+            save_worker_metrics_snapshot(
+                worker_id=WORKER_ID,
+                snapshot={
+                    "operations": worker_metrics.snapshot(),
+                    "uptime_seconds": worker_metrics.uptime_seconds(),
+                    "throughput_per_hour": {
+                        "transcription": worker_metrics.throughput_per_hour(
+                            "transcription"
+                        ),
+                        "grading": worker_metrics.throughput_per_hour(
+                            "grading"
+                        ),
+                    },
+                },
+            )
