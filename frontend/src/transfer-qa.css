@@ -7,3 +7,9 @@
 .transfer-qa .transfer-export { display: inline-block; color: #254c90; text-decoration: underline; margin: 12px 0; }
 .transfer-qa [role="alert"] { color: #a32020; }
 @media (max-width: 700px) { .transfer-qa .section-heading { display: block; } .transfer-qa th, .transfer-qa td { min-width: 110px; } }
+
+.transfer-qa .transfer-pagination { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0 24px; }
+.transfer-qa .transfer-pagination button { padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: white; }
+.transfer-qa .transfer-pagination button:disabled { opacity: .45; }
+.transfer-qa .transfer-record-search { display: block; margin: 14px 0 4px; }
+.transfer-qa .transfer-record-search input { margin-left: 8px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; max-width: 100%; background: white; }

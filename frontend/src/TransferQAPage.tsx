@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import "./transfer-qa.css";
 
@@ -37,14 +37,32 @@ export function validateTransferReport(value: unknown): Report {
   return data;
 }
 
+const PAGE_SIZE = 50;
+function PageControls({ label, page, count, change }: { label: string; page: number; count: number; change: (page: number) => void }) {
+  if (count <= PAGE_SIZE) return null;
+  const last = Math.ceil(count / PAGE_SIZE) - 1;
+  return <nav className="transfer-pagination" aria-label={`${label} pages`}>
+    <span>Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, count)} of {count}</span>
+    <button disabled={page === 0} onClick={() => change(0)} aria-label={`${label} first page`}>First</button>
+    <button disabled={page === 0} onClick={() => change(page - 1)} aria-label={`${label} previous page`}>Previous</button>
+    <span>Page {page + 1} of {last + 1}</span>
+    <button disabled={page === last} onClick={() => change(page + 1)} aria-label={`${label} next page`}>Next</button>
+    <button disabled={page === last} onClick={() => change(last)} aria-label={`${label} last page`}>Last</button>
+  </nav>;
+}
+
 export default function TransferQAPage() {
   const [data, setData] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [finalPage, setFinalPage] = useState(0), [blockedPage, setBlockedPage] = useState(0);
+  const [idQuery, setIdQuery] = useState("");
+  const finals = useMemo(() => data?.decisions.filter(row => String(row.evaluation_id).includes(idQuery.trim())) || [], [data, idQuery]);
+  const blocked = useMemo(() => data?.blockers.filter(row => String(row.evaluation_id).includes(idQuery.trim())) || [], [data, idQuery]);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setData(null); setError("");
+    setLoading(true); setData(null); setError(""); setFinalPage(0); setBlockedPage(0);
     // StrictMode's first setup is cancelled before starting the expensive GET.
     const timer = window.setTimeout(() => {
       api<unknown>("/api/v1/transfer-qa", { signal: controller.signal })
@@ -63,10 +81,14 @@ export default function TransferQAPage() {
       <p>Finalized decisions: <b data-transfer-count="finalized">{data.summary.finalized}</b> · PASS: <b data-transfer-count="pass_count">{data.summary.pass_count}</b> · FAIL: <b data-transfer-count="fail_count">{data.summary.fail_count}</b></p>
       <p>XFER candidates: <b data-transfer-count="total_candidates">{data.summary.total_candidates}</b> · Call-bound XFER records: <b data-transfer-count="confirmed_xfer">{data.summary.confirmed_xfer}</b> · Evidence/policy blockers: <b data-transfer-count="blocked">{data.summary.blocked}</b></p>
       {!data.contract.approved && <p role="status">Transfer scope and rubric mapping require business approval. Existing QA and human decisions are preserved.</p>}
+      <label className="transfer-record-search">Find evaluation ID <input value={idQuery} inputMode="numeric" onChange={event => { setIdQuery(event.target.value); setFinalPage(0); setBlockedPage(0); }} placeholder="Search both tables" /></label>
       <a className="transfer-export" href="/api/v1/transfer-qa/decisions.csv">Download finalized decisions CSV</a>
-      <h3>Finalized PASS / FAIL</h3><div className="table-wrap"><table data-testid="transfer-finals"><thead><tr><th>Evaluation</th><th>Final decision</th><th>Transfer evidence</th></tr></thead><tbody>{data.decisions.map(r => <tr key={r.evaluation_id}><td>{r.evaluation_id}</td><td>{r.final_decision}</td><td>{r.transfer.disposition_label}; completion {r.transfer.completion}</td></tr>)}</tbody></table></div>
+      <h3>Finalized PASS / FAIL</h3><div className="table-wrap"><table data-testid="transfer-finals"><thead><tr><th>Evaluation</th><th>Final decision</th><th>Transfer evidence</th></tr></thead><tbody>{finals.slice(finalPage * PAGE_SIZE, (finalPage + 1) * PAGE_SIZE).map(r => <tr key={r.evaluation_id}><td>{r.evaluation_id}</td><td>{r.final_decision}</td><td>{r.transfer.disposition_label}; completion {r.transfer.completion}</td></tr>)}</tbody></table></div>
+      <PageControls label="Finalized decisions" page={finalPage} count={finals.length} change={setFinalPage} />
       <h3>Blocked work — no final decision recorded</h3><p>These calls remain in the workload and are excluded from finalized PASS/FAIL counts.</p>
-      <div className="table-wrap"><table data-testid="transfer-blockers"><thead><tr><th>Evaluation</th><th>Evidence or policy needed</th><th>Preserved general QA decision</th></tr></thead><tbody>{data.blockers.map(r => <tr key={r.evaluation_id}><td>{r.evaluation_id}</td><td>{r.blockers.map(b => `${b.code}${b.reasons?.length ? `: ${b.reasons.join("; ")}` : ""}`).join("; ")}</td><td>{r.general_qa_decision || "No finalized source decision"}</td></tr>)}</tbody></table></div>
+      <div className="table-wrap"><table data-testid="transfer-blockers"><thead><tr><th>Evaluation</th><th>Evidence or policy needed</th><th>Preserved general QA decision</th></tr></thead><tbody>{blocked.slice(blockedPage * PAGE_SIZE, (blockedPage + 1) * PAGE_SIZE).map(r => <tr key={r.evaluation_id}><td>{r.evaluation_id}</td><td>{r.blockers.map(b => `${b.code}${b.reasons?.length ? `: ${b.reasons.join("; ")}` : ""}`).join("; ")}</td><td>{r.general_qa_decision || "No finalized source decision"}</td></tr>)}</tbody></table></div>
+      <PageControls label="Blocked work" page={blockedPage} count={blocked.length} change={setBlockedPage} />
+      {idQuery && finals.length + blocked.length === 0 && <p role="status">No evaluations match this ID.</p>}
     </>}
   </section>;
 }

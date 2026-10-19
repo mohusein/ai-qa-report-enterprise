@@ -653,38 +653,104 @@ function formatSpeaker(value?: string | null) {
 
 function RegradePage() {
   const [job, setJob] = useState<RegradeJob>({ status: "not_started", counts: {} });
+  const [capabilities, setCapabilities] = useState<{ writes_enabled: boolean; reason?: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [message, setMessage] = useState("");
-  const refresh = () => api<RegradeJob>("/api/v1/admin/regrade").then(setJob).catch(() => {});
-  useEffect(() => { refresh(); const timer = window.setInterval(refresh, 3000); return () => window.clearInterval(timer); }, []);
-  async function start(sample: boolean) {
-    setJob(await api<RegradeJob>("/api/v1/admin/regrade", { method: "POST", body: JSON.stringify({ batch_size: 10, sample }) }));
-    setMessage(sample ? "Representative sample queued." : "Full eligible regrade queued.");
-  }
-  async function action(value: string) {
-    if (!job.job_id) return;
-    await api(`/api/v1/admin/regrade/${job.job_id}/action`, { method: "POST", body: JSON.stringify({ action: value }) });
-    refresh();
-  }
+  const pending = useRef(false);
+  const alive = useRef(false);
+  const jobId = useRef<number | undefined>();
+  const revision = useRef(0);
+  const refreshStatus = async () => {
+    const requestedRevision = revision.current;
+    const suffix = jobId.current ? `?job_id=${jobId.current}` : "";
+    const current = await api<RegradeJob>(`/api/v1/admin/regrade${suffix}`);
+    if (alive.current && requestedRevision === revision.current) { setJob(current); jobId.current = current.job_id; }
+  };
+  useEffect(() => {
+    alive.current = true;
+    let cancelled = false;
+    let timer: number;
+    const load = async () => {
+      if (pending.current) { timer = window.setTimeout(load, 3000); return; }
+      try {
+        await refreshStatus();
+        if (!cancelled) setError("");
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Regrade status unavailable.");
+      } finally {
+        if (!cancelled) { setLoading(false); timer = window.setTimeout(load, 5000); }
+      }
+    };
+    api<{ writes_enabled: boolean; reason?: string }>("/api/v1/admin/regrade/capabilities")
+      .then((value) => { if (!cancelled) setCapabilities(value); })
+      .catch(() => { if (!cancelled) setCapabilities({ writes_enabled: false, reason: "This server does not expose regrading permissions. Controls remain unavailable until the server supports regrading." }); });
+    void load();
+    return () => { cancelled = true; alive.current = false; window.clearTimeout(timer); };
+  }, []);
   const count = (name: string) => Number(job.counts?.[name] || 0);
+  const active = ["running", "paused"].includes(job.status);
+  const writable = capabilities?.writes_enabled === true && !loading && !error && !busy;
+  async function run(value: "sample" | "full" | "pause" | "resume" | "retry_failed") {
+    if (!writable || pending.current) return;
+    if (["pause", "resume", "retry_failed"].includes(value) && !job.job_id) return;
+    pending.current = true;
+    revision.current += 1;
+    setBusy(value); setActionError(""); setMessage("");
+    try {
+      if (value === "sample" || value === "full") {
+        const result = await api<RegradeJob>("/api/v1/admin/regrade", {
+          method: "POST", body: JSON.stringify({ batch_size: 10, sample: value === "sample" }),
+        });
+        if (!alive.current) return;
+        jobId.current = result.job_id;
+        setJob({ ...result, counts: result.counts || {} });
+        setMessage(value === "sample" ? "Representative sample queued." : "Full eligible regrade queued.");
+      } else {
+        await api(`/api/v1/admin/regrade/${job.job_id}/action`, { method: "POST", body: JSON.stringify({ action: value }) });
+        if (!alive.current) return;
+        setMessage(value === "pause" ? "Regrade paused. Any call already processing may finish." : value === "resume" ? "Regrade resumed." : "Failed calls queued for retry.");
+      }
+      await refreshStatus();
+    } catch (err) {
+      if (alive.current) setActionError(err instanceof Error ? err.message : "The regrade action failed. Try again.");
+    } finally {
+      pending.current = false;
+      if (alive.current) setBusy("");
+    }
+  }
+  async function refresh() {
+    if (pending.current) return;
+    setLoading(true); setActionError("");
+    try { await refreshStatus(); setError(""); }
+    catch (err) { setError(err instanceof Error ? err.message : "Regrade status unavailable."); }
+    finally { if (alive.current) setLoading(false); }
+  }
   return <section className="subpage">
-    <PageIntro title="Timestamp evidence regrading" copy="Safely regrade XFER calls with validated Whisper segment evidence and preserved audit history." />
-    <div className="summary-grid">
-      <Metric label="Eligible" value={String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} />
+    <PageIntro title="Timestamp evidence regrading" copy="Regrade XFER calls using stored timestamp evidence and preserved audit history." />
+    {capabilities && !capabilities.writes_enabled && <div className="pipeline-note" role="status"><b>Regrading is unavailable on this server.</b> {capabilities.reason || "The dashboard is read-only. Regrading controls require a writable regrade service and a running worker."}</div>}
+    {!capabilities && <p role="status">Checking regrading availability…</p>}
+    <div className="summary-grid" aria-busy={loading}>
+      <Metric label="Eligible" value={loading && !job.job_id ? "—" : String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} />
       <Metric label="Progress" value={`${job.progress_percentage || 0}%`} detail={job.status.replaceAll("_", " ")} />
       <Metric label="Completed" value={String(count("completed"))} detail={`${count("review_required")} review required`} />
       <Metric label="Failed" value={String(count("failed"))} detail={`${count("queued")} queued · ${count("processing")} processing`} />
     </div>
     <section className="panel">
-      <h3>Regrade controls</h3>
+      <div className="connector-heading"><h3>Regrade controls</h3><button onClick={() => void refresh()} disabled={loading || !!busy}>{loading ? "Refreshing…" : "Refresh status"}</button></div>
       <p>Run and validate a representative sample before starting the complete eligible population.</p>
-      <div className="review-actions">
-        <button className="primary" onClick={() => start(true)}>Start sample</button>
-        <button onClick={() => action("pause")}>Pause</button>
-        <button onClick={() => action("resume")}>Resume</button>
-        <button onClick={() => action("retry_failed")}>Retry failed</button>
-        <button onClick={() => start(false)}>Start full regrade</button>
+      {job.job_id && <p>Job #{job.job_id} · {job.status.replaceAll("_", " ")}</p>}
+      <div className="review-actions" aria-busy={!!busy}>
+        <button className="primary" disabled={!writable || active} onClick={() => void run("sample")}>{busy === "sample" ? "Starting sample…" : "Start sample"}</button>
+        <button disabled={!writable || !job.job_id || job.status !== "running"} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>
+        <button disabled={!writable || !job.job_id || job.status !== "paused"} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>
+        <button disabled={!writable || !job.job_id || !count("failed") || job.status === "running"} onClick={() => void run("retry_failed")}>{busy === "retry_failed" ? "Queueing retries…" : "Retry failed"}</button>
+        <button disabled={!writable || active} onClick={() => void run("full")}>{busy === "full" ? "Starting regrade…" : "Start full regrade"}</button>
       </div>
-      {message && <p className="success-text">{message}</p>}
+      {(error || actionError) && <p className="form-error" role="alert">{error || actionError}</p>}
+      {message && <p className="success-text" role="status">{message}</p>}
     </section>
   </section>;
 }
@@ -1001,6 +1067,7 @@ function QaAssistant({ filters, page, evaluationId, onOpenEvaluation }: {
 }
 
 function App() {
+  const callsPreviewRef = useRef<HTMLDivElement>(null);
   const [user, setUser] = useState<string | null>(null),
     [canReview, setCanReview] = useState(false),
     [checking, setChecking] = useState(true),
@@ -1019,6 +1086,8 @@ function App() {
     }),
     [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
     [calls, setCalls] = useState<Call[]>([]),
+    [callsState, setCallsState] = useState<"idle" | "loading" | "ready" | "error">("idle"),
+    [overviewCallsVisible, setOverviewCallsVisible] = useState(false),
     [page, setPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
     [loading, setLoading] = useState(false),
@@ -1029,11 +1098,20 @@ function App() {
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
     [loadErrors, setLoadErrors] = useState<Record<string,string>>({});
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
-  const needsCalls = ["overview", "evaluations", "review", "reports"].includes(page);
+  const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
   const needsFilterOptions = page === "overview" && filtersOpen;
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
+  useEffect(() => {
+    if (page !== "overview") { setOverviewCallsVisible(false); return; }
+    if (!user || checking || !callsPreviewRef.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setOverviewCallsVisible(true); observer.disconnect(); }
+    }, { rootMargin: "200px" });
+    observer.observe(callsPreviewRef.current);
+    return () => observer.disconnect();
+  }, [page, user, checking]);
   useEffect(() => {
     api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
       .then((x) => { setUser(x.username); setCanReview(x.can_review); })
@@ -1055,11 +1133,12 @@ function App() {
   useEffect(() => {
     if (!user || !needsCalls) return;
     const controller = new AbortController();
+    setCallsState("loading");
     const query = new URLSearchParams(Object.entries(filters).filter(([,value]) => value && value !== "all"));
     if(filters.q){query.delete("q");query.set("search",filters.q);query.set("search_type","auto");}
     api<{items:Call[]}>(`/api/v1/calls?limit=100&${query}`,{signal:controller.signal})
-      .then(data=>{if(!controller.signal.aborted){setCalls(data.items);setLoadErrors(previous=>({...previous,calls:""}));}})
-      .catch(reason=>{if(!controller.signal.aborted)setLoadErrors(previous=>({...previous,calls:reason instanceof Error?reason.message:"Calls unavailable"}));});
+      .then(data=>{if(!controller.signal.aborted){setCalls(data.items);setCallsState("ready");setLoadErrors(previous=>({...previous,calls:""}));}})
+      .catch(reason=>{if(!controller.signal.aborted){setCallsState("error");setLoadErrors(previous=>({...previous,calls:reason instanceof Error?reason.message:"Calls unavailable"}));}});
     return ()=>controller.abort();
   },[user,filters,refreshKey,needsCalls]);
   useEffect(()=>{
@@ -1169,7 +1248,11 @@ function App() {
         {analyticsTab === "progress" && <section className="analytics-primary single"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
 
         <section className="analytics-secondary"><DispositionCard items={dashboard.by_disposition} /><Bars title="Team Performance" items={dashboard.by_team} /></section>
-        <Calls items={calls} onOpen={setSelected} />
+        <div ref={callsPreviewRef} aria-label="Recent transferred calls">
+          {overviewCallsVisible && (callsState === "ready" || calls.length > 0)
+            ? <><Calls items={calls} onOpen={setSelected} />{callsState === "loading" && <p role="status">Refreshing call records…</p>}</>
+            : <section className="section-block"><h2>Transferred calls</h2><p role="status">{!overviewCallsVisible ? "Call records load as you reach this section." : callsState === "error" ? "Call records could not be loaded. Refresh data to retry." : "Loading call records…"}</p></section>}
+        </div>
         </>}
         {page === "evaluations" && <section className="subpage">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
