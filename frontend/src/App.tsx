@@ -20,7 +20,7 @@ import type {
   AssistantSource,
 } from "./types";
 
-type Page = "overview" | "evaluations" | "review" | "agents" | "teams" | "campaigns" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers";
+type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers";
 type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
 type TrendRange = "daily" | "weekly" | "monthly";
 
@@ -206,8 +206,8 @@ function Trend({ items }: { items: MetricPoint[] }) {
 }
 const NAV_ITEMS = [
   ["overview", "⌂", "Overview"], ["evaluations", "◉", "Call evaluations"],
-  ["review", "✓", "Human review"], ["agents", "A", "Agents"],
-  ["teams", "T", "Teams"], ["campaigns", "C", "Campaigns"],
+  ["review", "✓", "Human review"],
+  ["performance", "A", "Performance"],
   ["reports", "R", "Reports"], ["analytics", "↗", "Analytics"],
   ["calibrations", "◇", "Calibrations"],
   ["transfers", "⇄", "Transfer QA"],
@@ -1028,7 +1028,7 @@ function App() {
     [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
     [loadErrors, setLoadErrors] = useState<Record<string,string>>({});
-  const needsDashboard = ["overview", "agents", "teams", "campaigns", "analytics", "calibrations"].includes(page);
+  const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["overview", "evaluations", "review", "reports"].includes(page);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
   const needsFilterOptions = page === "overview" && filtersOpen;
@@ -1180,9 +1180,7 @@ function App() {
           <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
           <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
-        {page === "agents" && <section className="subpage"><PageIntro title="Agents" copy="Filtered evaluated-call volume by agent." /><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
-        {page === "teams" && <section className="subpage"><PageIntro title="Teams" copy="Filtered evaluated-call volume by team." /><Bars title="Team Performance" items={dashboard.by_team} /></section>}
-        {page === "campaigns" && <section className="subpage"><PageIntro title="Campaigns" copy="Filtered evaluated-call volume by campaign." /><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
+        {page === "performance" && <section className="subpage"><PageIntro title="Agents, Teams & Campaigns" copy="Filtered evaluated-call volume by agent, team and campaign." /><section className="charts historical-charts" aria-label="Agent, team and campaign performance"><Bars title="Agent Performance" items={dashboard.by_agent} /><Bars title="Team Performance" items={dashboard.by_team} /><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section></section>}
         {page === "analytics" && <section className="subpage"><PageIntro title="Analytics" copy="Quality trends and real disposition outcomes." /><section className="analytics-primary"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /><DispositionCard items={dashboard.by_disposition} /></section></section>}
         {page === "calibrations" && <section className="subpage"><PageIntro title="Calibrations" copy="Active dialer-specific grading calibrations." /><div className="calibration-grid">{dashboard.calibrations.map((item) => <article className="calibration-card" key={item.dialer}><b>{item.dialer}</b><h3>{item.program} calibration</h3><p>{item.evaluated} evaluated calls</p><small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small></article>)}</div></section>}
         {page === "reports" && <section className="subpage"><PageIntro title="Reports" copy="Filtered evaluations ready for detailed inspection and export workflows." /><EvaluationRows items={calls} onOpen={setSelected} /></section>}
