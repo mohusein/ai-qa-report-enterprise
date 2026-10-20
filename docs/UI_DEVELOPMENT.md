@@ -1,67 +1,27 @@
-# Transfer QA development workspace
+# Full local Docker portal
 
-Branch: `frontend`. Development changes are committed on this branch and reviewed through a draft pull request. Main and production are not changed by preview work.
+Open http://127.0.0.1:5175/ for the complete portal. The standalone Transfer QA page remains at /transfer-preview.html.
 
-Open the Docker preview at http://127.0.0.1:5175/transfer-preview.html. The page now uses actual QA call records with explicit lead ID, evaluation ID, agent, campaign, dialer, disposition, and saved result labels. Reviewer permissions are checked using the existing QA session; the standalone page does not display a username/password form.
-
-Search has three independent fields: Lead ID, Agent, and Campaign. Any field works alone; multiple fields combine with AND. Lead IDs must contain digits only. Agent accepts a partial name or username; Campaign accepts a partial campaign name/ID, case insensitive. Each field permits up to 100 characters and rejects control characters. Errors appear beside their fields and prevent invalid requests; API validation also rejects malformed inputs. Clear all resets values, errors, selection, pagination, and results. Searches time out after 20 seconds with a retry message. Call ID was removed from the page. Server filtering still runs before pagination at `/api/v1/transfer-workspace/calls`.
-
-## Isolation
-
-The local Docker frontend proxies through an SSH tunnel on loopback 8506 to a separate server container, `qa-transfer-ui-dev`, on loopback 8512. The service uses the deployed QA image and existing authentication. Its database connections enforce `default_transaction_read_only=on`; audio mounts and container root are read-only. No worker or main API startup migrations run. Summary and grading requests call the configured QA model and return unsaved results. They may incur model charges. Existing saved grades and reviewer decisions are preserved.
-
-Release files: `/home/itadmin/qa-report-git/deploy/transfer-ui-dev-20261020`. The current transcript reader is included as `transfer_grouping.py`: the older deployed grouping implementation writes cached timelines during reads, so it is unsuitable for this service. The current reader computes the timeline in memory.
-
-Production frontend files, nginx routes, ingestion workers, and regrade services are unchanged by this development setup. The finalized report remains in the main app; the standalone development page only shows the interactive call workspace.
-
-## Docker lifecycle
-
-The preview container is `qa-ui-dev-frontend-1`, bound only to loopback port 5175. Source edits refresh automatically through read-only bind mounts and Vite polling. Dependencies are installed in the image, separate from Windows node_modules. No production secrets or backend source are sent in this frontend-only build context. Existing local application containers are left running.
+The `qa-ui-dev` Compose project runs the React frontend, the complete FastAPI API, and a separate PostgreSQL database. It contains a consistent snapshot of the remote database and all 3,267 recording files copied on October 20, 2026. Local edits reload through Vite and Uvicorn polling; no commit or GitHub push is needed. Data changes affect only this local copy. Existing unrelated Docker containers and production services are unchanged. Ingestion and synchronization workers are not started.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action start
 powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action status
+powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action logs
 powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action check
 powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action stop
 ```
 
-Use `logs` to inspect the container. Compose uses `deploy/ui-preview.defaults`, so it never parses the production .env. Keep the current SSH development tunnel running; restart it as below if needed. API/model changes must also be updated in the isolated server service before they can be tested; frontend edits reload immediately.
+Stop preserves the local database volume. Do not use `down -v` unless deliberately deleting the local database. Start uses the existing `ai-qa-app:local` backend image as its dependency base; the source itself is mounted from this checkout. Frontend dependencies have their own image. Changing dependencies requires rebuilding; changing Python/React source reloads automatically.
 
-GitHub workflow **UI preview checks** builds the frontend, runs the UI and API regression checks, builds the Docker image, and checks the preview HTML. The existing broader Tests workflow also continues to run. Development uses a draft PR; merging main and deploying production require explicit user approval. Repository access has push/pull permissions but no admin permission, so branch protection settings cannot be changed by this account.
+Private configuration, snapshot, and recordings are stored under ignored `artifacts/local-dev/`. Never commit that directory. Compose explicitly overrides DATABASE_URL to the isolated `database` container, and `api.local_dev` refuses any other database hostname. The full API runs normal schema initialization against this copy only. Existing dashboard authentication is preserved. Use the existing portal login if prompted.
 
-## Development connection
+Speech identification uses the existing pyannote/WhisperX service on 192.168.10.185 through the verified SSH tunnel on local port 8508. It remains a remote integration. Configured AI providers also remain external and may charge for user-triggered summaries/grades. No model requests are triggered by startup. Cached speaker previews have their own Docker state volume and do not overwrite saved transcripts or grades.
 
-The preview and tunnel are running. If restarting, establish the SSH tunnel with the existing SSH account/agent, then run the frontend:
+The transfer projection and approved contract are copied from the deployed service so counters are computed against the local database. Backend API is available at http://127.0.0.1:8507/health; the frontend proxies API requests internally to that container. Only loopback ports are published.
 
-```powershell
-ssh -N -L 127.0.0.1:8506:127.0.0.1:8512 itadmin@192.168.10.185
-```
+Development branch: `qa-transfer-page`. Publish reviewed changes to this branch; main and production deployment require explicit approval.
 
-In another terminal:
+The bottom of each open evaluation has an overall score evaluation box. Local score overrides require no credentials, accept scores from 0 to 100, and require an explanation. Original, previous, and final numeric scores and every change are preserved in the local database. The route is registered only by api.local_dev; production authentication is unchanged. Pass/fail decisions and criterion results are separate from the numeric override. Stale submissions are rejected instead of overwriting another review.
 
-```powershell
-$env:VITE_API_PROXY_TARGET = 'http://127.0.0.1:8506'
-npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --port 5174 --strictPort
-```
-
-`scripts/start-transfer-ui-preview.ps1` can start the Python SSH tunnel using an existing SSH key/agent or a process-provided `QA_PREVIEW_SSH_PASSWORD`. It does not persist the password. The old synthetic fixture API remains solely for offline UI development; it is not used by the current preview.
-
-## Validation
-
-Actual call lookup, complete transcript retrieval/download, and audio range requests were verified for evaluation 4407. Unauthenticated model requests return 401. Database health reports read-only access. With explicit user approval, evaluation 4407 was sent to OpenAI gpt-5.4-mini: summary returned HTTP 200 (1,459 characters); grade returned HTTP 200 with 18 criteria and REVIEW_REQUIRED. A hash of the saved evaluation before/after matched. No saved decision changed.
-
-```powershell
-npm.cmd --prefix frontend run build
-.venv/Scripts/python.exe -m pytest tests/test_transfer_workspace.py
-node --test tests/transfer_ui.test.cjs tests/regrade_ui.test.cjs
-```
-
-## Transfer counter cards
-
-Pass, Fail, Transfers, and Call-bound transfer records are shown above the search fields. These are global transfer-report totals, not general QA grades or filtered search counts. The compact authenticated-access endpoint `/api/v1/transfer-workspace/summary` reads the existing authoritative report using `TRANSFER_QA_REPORT_URL`, caches only its four counts for 30 seconds, and shows a visible retry message instead of fake zeros on failure. The isolated runtime points this setting at the existing internal transfer report container.
-
-Transfer tooltips appear on hover or keyboard focus over cards, fields, and controls, with no question-mark badges. Escape dismisses them. Summary/grading help includes the configured model-charge and unsaved-result behavior.
-
-Selecting a summary card loads its corresponding call list with an active card highlight. Card selection resets text searches and pagination; subsequent searches narrow the selected category. Clear all and Transfers restore the complete XFER list. Pass/Fail membership comes from the authoritative report decisions, and call-bound membership uses its authoritative_xfer flag; membership counts must agree with the card totals before results are returned. Transfer outcomes are labeled separately from saved general QA outcomes.
-
-Transcript timestamps are clickable audio seek controls. They display the combined call timeline but seek using the segment recording ingestion ID and local recording_start_seconds. The matching segment highlights on audio time updates. Seeking waits for metadata when necessary, pauses other recordings, and reports missing audio/playback errors. Calls without stored segments retain the plain transcript fallback.
+Speaker identification runs separately from the reloadable API and saves status on the state volume. Transfer transcripts and the evaluation drawer use the same completed preview. A customer identity can be bound through a source-matched name question and affirmative response from a distinct acoustic voice, even when a transfer introduces a third voice. Unconfirmed voices remain unassigned.

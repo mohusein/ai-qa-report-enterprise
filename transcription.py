@@ -28,6 +28,10 @@ class TranscriptSegment:
     confidence: float | None = None
     avg_logprob: float | None = None
     no_speech_probability: float | None = None
+    speaker_id: str | None = None
+    speaker_role: str | None = None
+    speaker_label: str | None = None
+    words: list[dict] = field(default_factory=list)
 
 @dataclass
 class TranscriptionResult:
@@ -612,7 +616,11 @@ class RemoteWhisperTranscriptionProvider:
                 raise ValueError('Remote recording ID mismatch')
             segments = [
                 TranscriptSegment(
-                    speaker='UNKNOWN',
+                    speaker=str(item.get('speaker_id') or item.get('speaker') or 'UNKNOWN'),
+                    speaker_id=str(item['speaker_id']) if item.get('speaker_id') is not None else None,
+                    speaker_role=item.get('speaker_role'),
+                    speaker_label=item.get('speaker_label'),
+                    words=item.get('words') if isinstance(item.get('words'), list) else [],
                      text=str(
                         item.get(
                             'text'

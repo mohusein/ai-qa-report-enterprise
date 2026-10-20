@@ -1397,6 +1397,16 @@ def evaluation(evaluation_id: int):
 
 @app.get("/api/v1/evaluations/{evaluation_id}/segments", dependencies=[Depends(require_dashboard_access)])
 def evaluation_segments(evaluation_id: int):
+    from speaker_preview import SpeakerPreviews
+    previews = SpeakerPreviews()
+    if previews.path(evaluation_id).exists():
+        text, metadata = previews.load(evaluation_id, lambda _: ('', {}))
+        items = []
+        for segment in metadata.get('timestamp_segments', []):
+            normalized = canonicalize_segments([segment])
+            if normalized:
+                items.append({**segment, **normalized[0]})
+        return {'items': items, 'duration': metadata.get('combined_timeline_seconds', 0), 'speaker_preview': True}
     rows = fetch_rows("""SELECT r.ingestion_id, r.filename, r.transcription_segments_json,
         r.segment_number, m.segment_order FROM CallEvaluations e
         JOIN CallGroupRecordings m ON m.call_group_id=e.call_group_id

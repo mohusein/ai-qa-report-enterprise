@@ -178,8 +178,12 @@ def load_transfer(evaluation_id: int) -> tuple[str, dict]:
 
 def create_transfer_workspace_router(require_access: Callable, require_reviewer: Callable,
                                      *, loader=load_transfer, summarizer=summarize_transcript,
-                                     grader=grade_transcript, summary_loader=load_transfer_summary) -> APIRouter:
+                                     grader=grade_transcript, summary_loader=load_transfer_summary, speaker_previews=None) -> APIRouter:
     router = APIRouter(prefix="/api/v1/transfer-workspace", tags=["transfer-qa"])
+    from speaker_preview import SpeakerPreviews
+    speakers = speaker_previews or SpeakerPreviews()
+    saved_loader = loader
+    loader = lambda evaluation_id: speakers.load(evaluation_id, saved_loader)
     # Prevent double-clicks from billing the same call twice in this process.
     lock = threading.Lock()
     active: set[int] = set()
@@ -206,7 +210,17 @@ def create_transfer_workspace_router(require_access: Callable, require_reviewer:
     def transcript(evaluation_id: int, viewer=Depends(require_access)):
         text, metadata = loader(evaluation_id)
         return {"evaluation_id": evaluation_id, "text": text,
-                "segments": metadata.get("timestamp_segments", [])}
+                "segments": metadata.get("timestamp_segments", []), "speaker_preview": bool(metadata.get('speaker_preview'))}
+
+    @router.get('/{evaluation_id}/speakers')
+    def speaker_status(evaluation_id: int, viewer=Depends(require_access)):
+        return speakers.status(evaluation_id)
+
+    @router.post('/{evaluation_id}/speakers')
+    def identify_speakers(evaluation_id: int, request: Request, viewer=Depends(require_access)):
+        if request.headers.get('origin') and request.headers['origin'] != str(request.base_url).rstrip('/'):
+            raise HTTPException(403, 'Use the QA page on the same origin.')
+        return speakers.start(evaluation_id, saved_loader)
 
     @router.post("/{evaluation_id}/analyze")
     def analyze(evaluation_id: int, body: TransferAnalysisRequest, request: Request,

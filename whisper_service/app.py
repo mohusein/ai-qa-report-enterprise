@@ -41,6 +41,10 @@ class SegmentResponse(BaseModel):
     avg_logprob: float | None = None
     confidence: float | None = None
     no_speech_probability: float | None = None
+    speaker: str | None = None
+    speaker_id: str | None = None
+    speaker_role: str | None = None
+    speaker_label: str | None = None
 
 
 class TranscriptionResponse(BaseModel):

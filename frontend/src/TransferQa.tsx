@@ -19,7 +19,7 @@ const fieldHelp: Record<string, string> = {
 const cardViews: Record<string, string> = { pass_count: "pass", fail_count: "fail", total_candidates: "transfers", confirmed_xfer: "call_bound" };
 const viewNames: Record<string, string> = { pass: "Passed calls", fail: "Failed calls", transfers: "All transfers", call_bound: "Call-bound transfers" };
 const emptySearch = { lead_id: "", agent: "", campaign: "" };
-type AudioSegment = { ingestion_id: number; start: number; end: number; recording_start_seconds: number; text: string; speaker?: string; speaker_label?: string };
+type AudioSegment = { ingestion_id: number; start: number; end: number; recording_start_seconds: number; text: string; speaker?: string; speaker_label?: string; speaker_id?: string; speaker_role?: string };
 function audioTimestamp(seconds: number) {
   const whole = Math.max(0, Math.floor(seconds));
   return [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60].map(value => String(value).padStart(2, "0")).join(":");
@@ -53,6 +53,9 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
   const [detail, setDetail] = useState<Evaluation | null>(null);
   const [transcript, setTranscript] = useState("");
   const [segments, setSegments] = useState<AudioSegment[]>([]);
+  const [speakerStatus, setSpeakerStatus] = useState("idle");
+  const [speakerError, setSpeakerError] = useState("");
+  const [speakerPreview, setSpeakerPreview] = useState(false);
   const [audioError, setAudioError] = useState("");
   const [playback, setPlayback] = useState({ id: 0, seconds: -1 });
   const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
@@ -95,13 +98,13 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
     if (selected !== null) {
       Promise.allSettled([
         api<Evaluation>(`/api/v1/evaluations/${selected}`, { signal: controller.signal }),
-        api<{ text: string; segments?: AudioSegment[] }>(`/api/v1/transfer-workspace/${selected}/transcript`, { signal: controller.signal }),
+        api<{ text: string; segments?: AudioSegment[]; speaker_preview?: boolean }>(`/api/v1/transfer-workspace/${selected}/transcript`, { signal: controller.signal }),
       ]).then(([item, text]) => {
         if (controller.signal.aborted) return;
         if (item.status === "fulfilled") setDetail(item.value);
         else setDetailError(item.reason.message || "Unable to open this call.");
         if (text.status === "fulfilled") {
-          setTranscript(text.value.text);
+          setTranscript(text.value.text); setSpeakerPreview(!!text.value.speaker_preview);
           setSegments((text.value.segments || []).filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && Number.isFinite(segment.recording_start_seconds) && segment.recording_start_seconds >= 0 && segment.end >= segment.start && !!segment.text?.trim()));
         }
         else setTranscriptError(text.reason.message || "Transcript unavailable.");
@@ -109,6 +112,41 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
     }
     return () => controller.abort();
   }, [selected, refresh]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSpeakerStatus("idle"); setSpeakerError(""); setSpeakerPreview(false);
+    if (selected !== null) api<{ status: string; message?: string }>(`/api/v1/transfer-workspace/${selected}/speakers`)
+      .then(result => { if (!cancelled) { setSpeakerStatus(result.status || "idle"); if (result.status === "failed") setSpeakerError(result.message || "Speaker identification failed."); } }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [selected]);
+
+  useEffect(() => {
+    if (selected === null || speakerStatus !== "processing") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const result = await api<{ status: string; message?: string }>(`/api/v1/transfer-workspace/${selected}/speakers`);
+        if (cancelled) return;
+        if (result.status === "completed") { setSpeakerStatus("completed"); setRefresh(value => value + 1); }
+        else if (result.status === "failed") { setSpeakerStatus("failed"); setSpeakerError(result.message || "Speaker identification failed."); }
+        else timer = setTimeout(poll, 4000);
+      } catch { if (!cancelled) { setSpeakerError("Unable to check speaker progress. Refresh the call to reconnect."); setSpeakerStatus("failed"); } }
+    }
+    void poll();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [selected, speakerStatus]);
+
+  async function identifySpeakers() {
+    if (selected === null || speakerStatus === "processing") return;
+    setSpeakerError(""); setSpeakerStatus("processing");
+    try {
+      const result = await api<{ status: string }>(`/api/v1/transfer-workspace/${selected}/speakers`, { method: "POST" });
+      setSpeakerStatus(result.status);
+      if (result.status === "completed") setRefresh(value => value + 1);
+    } catch (reason) { setSpeakerStatus("failed"); setSpeakerError(reason instanceof Error ? reason.message : "Unable to identify speakers."); }
+  }
 
   function seekAudio(segment: AudioSegment) {
     const player = audioPlayers.current[segment.ingestion_id];
@@ -200,6 +238,10 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
           <p>Campaign: {detail.campaign_id || "Unmapped"} · Calibration: {detail.selected_calibration || detail.calibration_program || "Unresolved"}</p>
           {detail.recordings.map(recording => <div key={recording.ingestion_id}><p>{recording.filename}</p><audio ref={node => { audioPlayers.current[recording.ingestion_id] = node; }} controls preload="metadata" src={audioUrl(recording.ingestion_id, recording.playback_token)} onTimeUpdate={event => setPlayback({ id: recording.ingestion_id, seconds: event.currentTarget.currentTime })} onError={() => setAudioError("Audio could not be loaded. Refresh the call and try again.")} /></div>)}
           {audioError && <p role="alert">{audioError}</p>}
+          <div className="transfer-actions"><RegradeHint label="Identify speakers" text="Use the local WhisperX/pyannote service on 192.168.10.185 for this call. This can take several minutes. Saved transcripts and grades are preserved; unclear voices stay unresolved." marker={false}><button disabled={!!busy || speakerStatus === "processing" || !detail.recordings.length} onClick={() => void identifySpeakers()}>{speakerStatus === "processing" ? "Identifying speakers…" : "Identify speakers"}</button></RegradeHint></div>
+          {speakerStatus === "processing" && <p role="status">Local pyannote is identifying speakers. You can continue browsing while it runs.</p>}
+          {speakerError && <p role="alert">{speakerError}</p>}
+          {speakerPreview && <p role="status">Speaker-labelled transcript preview from local pyannote. Saved transcripts and grades are unchanged. Unclear voices remain unresolved.</p>}
           <h3>Transcript</h3><p className="transfer-counter-note">Select a timestamp to play that point in the matching recording.</p>
           {transcriptError && <p role="alert">{transcriptError}</p>}
           {segments.length ? <div className="transfer-transcript" aria-label="Timestamped transcript">
@@ -208,7 +250,7 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
               const active = playback.id === segment.ingestion_id && playback.seconds >= segment.recording_start_seconds && playback.seconds < end;
               return <div className={`transfer-segment${active ? " active" : ""}`} key={`${segment.ingestion_id}-${index}`}>
                 <RegradeHint label={`Timestamp ${audioTimestamp(segment.start)}`} text="Play from this point in the matching audio recording. Times shown follow the complete call timeline." marker={false}><button type="button" className="transfer-timestamp" aria-label={`Play audio at ${audioTimestamp(segment.start)}`} aria-current={active ? "true" : undefined} onClick={() => seekAudio(segment)}>{audioTimestamp(segment.start)}</button></RegradeHint>
-                <div><small>{segment.speaker_label || segment.speaker || "Unknown speaker"}</small><p>{segment.text}</p></div>
+                <div><small>{segment.speaker_role === "agent" ? "Agent" : ["homeowner", "customer"].includes(segment.speaker_role || "") ? "Customer" : segment.speaker_role === "banker" ? "Transfer specialist" : segment.speaker_label || segment.speaker || "Speaker not yet identified"}</small><p>{segment.text}</p></div>
               </div>;
             })}
           </div> : <pre className="transfer-transcript">{transcript || "No transcript available."}</pre>}

@@ -974,3 +974,7 @@ def process_downloaded_batch(
                     },
                 },
             )
+        except Exception:
+            traceback.print_exc()
+        finally:
+            conn.close()

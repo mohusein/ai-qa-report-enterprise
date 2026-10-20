@@ -1,4 +1,5 @@
 import TransferQa from "./TransferQa";
+import ScoreReview from "./ScoreReview";
 import RegradeHint from "./RegradeHint";
 import { dashboardPresentation, filterPresentation } from "./dashboardPresentation";
 import type { ReactNode } from "react";
@@ -241,7 +242,7 @@ function Sidebar({
       <nav className="workspace-nav" aria-label="Workspace">
         {!collapsed && <p className="eyebrow">WORKSPACE</p>}
         {NAV_ITEMS.map(([key, icon, label]) => (
-          <button key={key} title={label} className={page === key ? "active" : ""} onClick={() => setPage(key as Page)}>
+          <button key={key} title={label} aria-label={label} aria-current={page === key ? "page" : undefined} className={page === key ? "active" : ""} onClick={() => setPage(key as Page)}>
             <span className="nav-icon" aria-hidden="true">{icon}</span><span className="nav-label">{label}</span>
           </button>
         ))}
@@ -1072,6 +1073,10 @@ function Drawer({
               </section>
             )}
             {message && <p className={reviewError ? "form-error" : "success-text"}>{message}</p>}
+            <ScoreReview key={id} evaluationId={id} onSaved={() => {
+              api<Evaluation>(`/api/v1/evaluations/${id}`).then(setItem).catch(() => {});
+              onReviewed();
+            }} />
           </>
         )}
       </aside>

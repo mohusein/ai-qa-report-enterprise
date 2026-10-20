@@ -1,0 +1,7 @@
+FROM ai-qa-app:local
+USER root
+COPY local-requirements.txt /tmp/local-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/local-requirements.txt
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+CMD ["python", "-m", "uvicorn", "api.local_dev:app", "--host", "0.0.0.0", "--port", "8502", "--reload", "--reload-dir", "/app", "--reload-exclude", "/app/artifacts", "--reload-exclude", "/app/frontend"]

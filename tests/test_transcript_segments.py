@@ -1,6 +1,25 @@
 from transcript_segments import canonicalize_segments
 
 
+def test_customer_role_overrides_stale_unknown_label():
+    rows = canonicalize_segments([{'start': 0, 'end': 1, 'text': 'Hello',
+        'speaker_id': 'SPEAKER_01', 'speaker_role': 'customer', 'speaker_label': 'Unknown speaker'}])
+    assert rows[0]['speaker_role'] == 'homeowner'
+    assert rows[0]['speaker_label'] == 'Customer'
+
+
+def test_known_agent_role_overrides_technical_display_label():
+    rows = canonicalize_segments([{'start': 0, 'end': 1, 'text': 'Hello',
+        'speaker_id': 'SPEAKER_00', 'speaker_role': 'agent', 'speaker_label': 'SPEAKER_00'}])
+    assert rows[0]['speaker_label'] == 'Agent'
+
+
+def test_speaker_number_does_not_establish_role():
+    rows = canonicalize_segments([{'start': 0, 'end': 1, 'text': 'Hello', 'speaker': 'SPEAKER_00'}])
+    assert rows[0]['speaker_role'] == 'unknown'
+    assert rows[0]['speaker_label'] == 'Speaker 1'
+
+
 def test_legacy_segment_retains_text_without_inventing_a_speaker():
     rows = canonicalize_segments([{
         "speaker": "UNKNOWN", "text": "Hello, this is Jane Smith.",

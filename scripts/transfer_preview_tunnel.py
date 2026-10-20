@@ -2,6 +2,7 @@
 import os
 import select
 import socketserver
+import threading
 import paramiko
 
 
@@ -17,7 +18,7 @@ def main():
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
-            channel = transport.open_channel('direct-tcpip', ('127.0.0.1', 8512), self.request.getpeername())
+            channel = transport.open_channel('direct-tcpip', self.server.destination, self.request.getpeername())
             try:
                 while True:
                     ready, _, _ = select.select([self.request, channel], [], [], 60)
@@ -39,7 +40,10 @@ def main():
         daemon_threads = True
 
     try:
-        with Server(('127.0.0.1', 8506), Handler) as server:
+        with Server(('127.0.0.1', 8506), Handler) as server, Server(('127.0.0.1', 8508), Handler) as whisper:
+            server.destination = ('127.0.0.1', 8512)
+            whisper.destination = ('172.20.0.1', 8003)
+            threading.Thread(target=whisper.serve_forever, daemon=True).start()
             print('Real-call QA preview tunnel ready on loopback 8506', flush=True)
             server.serve_forever()
     finally:
