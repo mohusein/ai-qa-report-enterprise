@@ -1177,7 +1177,7 @@ function App() {
     [calls, setCalls] = useState<Call[]>([]),
     [callsState, setCallsState] = useState<"idle" | "loading" | "ready" | "error">("idle"),
     [overviewCallsVisible, setOverviewCallsVisible] = useState(false),
-    [page, setPage] = useState<Page>("overview"),
+    [page, setCurrentPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
     [loading, setLoading] = useState(false),
     [refreshKey, setRefreshKey] = useState(0),
@@ -1186,6 +1186,10 @@ function App() {
     [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
     [loadErrors, setLoadErrors] = useState<Record<string,string>>({});
+  function setPage(nextPage: Page) {
+    if (nextPage !== page) setSelected(null);
+    setCurrentPage(nextPage);
+  }
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
@@ -1363,7 +1367,7 @@ function App() {
         {page === "regrade" && <RegradePage />}
       </main>
       {selected && (
-        <Drawer id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
+        <Drawer key={selected} id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
       )}
       <QaAssistant filters={filters} page={page} evaluationId={selected} onOpenEvaluation={setSelected} />
     </div>
