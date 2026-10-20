@@ -1186,14 +1186,19 @@ def calls(
     if review_status:
         where.append("e.review_status=?")
         params.append(review_status)
-    for value, column in (
-        (raw_disposition, "r.raw_disposition"),
-        (canonical_disposition, "r.canonical_disposition"),
-        (disposition_resolution_status, "r.disposition_resolution_status"),
-    ):
-        if value and value != "all":
-            where.append(f"UPPER(COALESCE({column},''))=UPPER(?)")
-            params.append(value)
+    disposition_filters = {
+        key: value.casefold() for key, value in (
+            ("raw_disposition", raw_disposition),
+            ("canonical_disposition", canonical_disposition),
+            ("disposition_resolution_status", disposition_resolution_status),
+        ) if isinstance(value, str) and value and value != "all"
+    }
+    if disposition_filters:
+        # Include the same stored/legacy values offered by the dropdowns.
+        identifiers = sorted({int(row["evaluation_id"]) for row in _dashboard_rows()
+                              if all(str(row.get(key) or "").casefold() == value
+                                     for key, value in disposition_filters.items())})
+        where.append("e.evaluation_id IN (" + ",".join(map(str, identifiers)) + ")" if identifiers else "1=0")
     if call_date:
         where.append("e.call_date=?")
         params.append(call_date)
@@ -1251,12 +1256,16 @@ def calls(
                     "client_names", "partners", "primary_client_name",
                     "boberdoo_response_status", "program_code", "payout_code"):
             row[key] = row.get(key) or metadata.get(key)
-        for key in (
-            "raw_disposition", "canonical_disposition", "disposition_description",
-            "disposition_resolution_status", "disposition_source_table",
-            "disposition_source_call_id",
+        for key, aliases in (
+            ("raw_disposition", ("raw_disposition", "transfer_status", "disposition")),
+            ("canonical_disposition", ("canonical_disposition",)),
+            ("disposition_description", ("disposition_description",)),
+            ("disposition_resolution_status", ("disposition_resolution_status",)),
+            ("disposition_source_table", ("disposition_source_table", "source_table")),
+            ("disposition_source_call_id", ("disposition_source_call_id", "source_call_id")),
         ):
-            row[key] = metadata.get(key)
+            row[key] = row.get(key) or _metadata_value(metadata, *aliases)
+        row["disposition_resolution_status"] = row["disposition_resolution_status"] or "LEGACY_UNKNOWN"
         dimensions = _recording_dimensions(row, metadata)
         row.update(source_dialer=dimensions["dialer"], vicidial_system=dimensions["dialer"],
                    campaign_id=dimensions["campaign"], agent_name=dimensions["agent"],

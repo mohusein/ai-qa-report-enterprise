@@ -388,7 +388,7 @@ function Calls({
                       : "-"}
                   </small>
                 </td>
-                <td>{call.transfer_status || "XFER"}</td>
+                <td>{call.raw_disposition || call.transfer_status || "Unavailable"}</td>
                 <td>{call.qa_score == null ? "-" : call.qa_score}</td>
                 <td>
                   <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
