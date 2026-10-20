@@ -22,7 +22,7 @@ Speech identification uses the existing pyannote/WhisperX service on 192.168.10.
 
 The transfer projection and approved contract are copied from the deployed service so counters are computed against the local database. Backend API is available at http://127.0.0.1:8507/health; the frontend proxies API requests internally to that container. Only loopback ports are published.
 
-Development branch: `qa-transfer-page`. Publish reviewed changes to this branch; main and production deployment require explicit approval.
+Create a separate `codex/` branch from current `origin/main` for each feature, bug fix, or other change. Push that branch and open a draft pull request. Merge into `main` and deploy the approved revision to `192.168.10.185` only with explicit approval.
 
 The bottom of each open evaluation has an overall score evaluation box. Local score overrides require no credentials, accept scores from 0 to 100, and require an explanation. Original, previous, and final numeric scores and every change are preserved in the local database. The route is registered only by api.local_dev; production authentication is unchanged. Pass/fail decisions and criterion results are separate from the numeric override. Stale submissions are rejected instead of overwriting another review.
 
