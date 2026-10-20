@@ -39,13 +39,13 @@ TRANSCRIPTION_PROMPT = os.getenv(
     "equity disbursement, federal tax debt, unsecured personal loans",
 ).strip()
 # xAI adapter configuration; credentials remain environment-only.
-XAI_API_KEY = os.getenv("XAI_API_KEY", "")
+XAI_API_KEY = os.getenv("XAI_API_KEY", "").strip()
 XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-XAI_STT_LANGUAGE = os.getenv("XAI_STT_LANGUAGE", "en")
-XAI_STT_FORMAT = os.getenv("XAI_STT_FORMAT", "true").lower() in {"1", "true", "yes"}
-XAI_STT_MULTICHANNEL = os.getenv("XAI_STT_MULTICHANNEL", "false").lower() in {"1", "true", "yes"}
+XAI_STT_LANGUAGE = os.getenv("XAI_STT_LANGUAGE", "en").strip()
+XAI_STT_FORMAT = os.getenv("XAI_STT_FORMAT", "true").strip().lower() in {"1", "true", "yes", "on"}
+XAI_STT_MULTICHANNEL = os.getenv("XAI_STT_MULTICHANNEL", "false").strip().lower() in {"1", "true", "yes", "on"}
 XAI_STT_TIMEOUT_SECONDS = max(1, float(os.getenv("XAI_STT_TIMEOUT_SECONDS", "120")))
-XAI_STT_MAX_RETRIES = max(0, int(os.getenv("XAI_STT_MAX_RETRIES", "2")))
+XAI_STT_MAX_RETRIES = max(0, min(5, int(os.getenv("XAI_STT_MAX_RETRIES", "2"))))
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small.en").strip()
 LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "cpu").strip().lower()
 LOCAL_WHISPER_COMPUTE_TYPE = os.getenv("LOCAL_WHISPER_COMPUTE_TYPE", "int8").strip()
