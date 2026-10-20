@@ -43,3 +43,5 @@
 .transfer-workspace .regrade-hint-popup { background:#17243a; border:1px solid #33445e; border-radius:12px; padding:14px 16px; box-shadow:0 14px 36px #0f172a26; font-size:13px; line-height:1.6; }
 .transfer-workspace .regrade-hint-popup::after { border-top-color:#17243a; }
 .transfer-workspace .regrade-hint:focus-visible { outline:2px solid #818cf8; outline-offset:4px; }
+
+.transfer-outcome-rate { display:block; width:fit-content; margin:0 0 10px; padding:4px 9px; border-radius:20px; color:var(--counter-accent); background:var(--counter-tint); font-size:.8rem; font-weight:600; }

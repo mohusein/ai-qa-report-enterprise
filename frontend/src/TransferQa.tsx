@@ -6,8 +6,8 @@ import RegradeHint from "./RegradeHint";
 import "./TransferQa.css";
 
 const counterHelp: Record<string, string> = {
-  pass_count: "Finalized PASS decisions in the transfer report. Calls awaiting evidence or review are excluded.",
-  fail_count: "Finalized FAIL decisions in the transfer report. These are transfer outcomes, not general QA grades.",
+  pass_count: "Finalized PASS decisions in the transfer report. The percentage uses PASS plus FAIL decisions as its denominator. Calls awaiting evidence or review are excluded.",
+  fail_count: "Finalized FAIL decisions in the transfer report. The percentage uses FAIL divided by PASS plus FAIL. These are transfer outcomes, not general QA grades.",
   total_candidates: "All calls with an XFER disposition, including those still awaiting confirmation or a final decision.",
   confirmed_xfer: "Transfer records linked to a confirmed call identity. Confirmation alone does not mean the call passed QA.",
 };
@@ -123,6 +123,9 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
       ] as const).map(([key, label, description, icon, tone]) => <RegradeHint key={key} label={label} text={counterHelp[key]} marker={false} metric end={key === "confirmed_xfer"}><article className={`transfer-counter ${tone}`}>
         <div className="transfer-counter-top"><span>{label}</span><span className="transfer-counter-icon" aria-hidden="true">{icon}</span></div>
         <strong data-transfer-count={key}>{counters?.[key] == null ? "—" : counters[key].toLocaleString()}</strong>
+        {(key === "pass_count" || key === "fail_count") && <span className={`transfer-outcome-rate ${tone}`}>
+          {counters ? ((counters.pass_count + counters.fail_count) > 0 ? `${(counters[key] / (counters.pass_count + counters.fail_count) * 100).toFixed(1)}% of finalized calls` : "No finalized calls yet") : "—"}
+        </span>}
         <small>{description}</small>
       </article></RegradeHint>)}
     </section>
