@@ -4,8 +4,8 @@ import os
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
 from db import get_connection, utc_now
-from ingestion.call_grouping import combined_group_transcript
-from timestamp_regrade import GRADING_VERSION, process_regrade_batch
+from timestamp_regrade import process_regrade_batch
+from ingestion.failed_call_recovery import RECOVERY_GRADING_VERSION as GRADING_VERSION
 
 
 FAILED = """COALESCE(e.decision_source,'automatic') <> 'manual'
@@ -23,7 +23,7 @@ def failed_calls_page(limit=25, offset=0):
     conn = get_connection()
     try:
         total = conn.execute(f"SELECT COUNT(*) FROM CallEvaluations e WHERE {FAILED}").fetchone()[0]
-        rows = conn.execute(f"""SELECT e.evaluation_id,e.agent_name,e.call_date,
+        rows = conn.execute(f"""SELECT e.evaluation_id,e.agent_name,e.call_date,e.qa_score,
           e.processing_error,e.regrade_error,e.grading_status,
           (SELECT i.status FROM RegradeItems i WHERE i.evaluation_id=e.evaluation_id ORDER BY i.item_id DESC LIMIT 1) AS retry_status,
           (SELECT i.error FROM RegradeItems i WHERE i.evaluation_id=e.evaluation_id ORDER BY i.item_id DESC LIMIT 1) AS retry_error
@@ -52,17 +52,10 @@ def queue_failed_call(evaluation_id):
             if active["job_status"] == "paused":
                 raise HTTPException(409, "This call belongs to a paused regrade job. Resume or stop that job before retrying.")
             return {"job_id": active["job_id"], "status": active["status"], "already_queued": True}
-        if conn.execute("SELECT job_id FROM RegradeJobs WHERE status IN ('running','paused') LIMIT 1").fetchone():
-            raise HTTPException(409, "Another regrade job is active. Finish or stop it before retrying this call.")
         recording = conn.execute("""SELECT ingestion_id FROM IngestedRecordings WHERE call_group_id=?
           AND UPPER(COALESCE(raw_disposition,''))='XFER' LIMIT 1""", (row["call_group_id"],)).fetchone()
         if not recording or str(row["calibration_program"] or row["detected_loan_type"] or "").upper() == "IDR":
             raise HTTPException(409, "This call is outside the supported XFER regrade scope.")
-        transcript, _, metadata = combined_group_transcript(conn, row["call_group_id"])
-        if not transcript.strip() or not metadata.get("timestamp_segments"):
-            raise HTTPException(409, "A stored transcript with timestamps is required. Recover transcription before regrading.")
-        if str(metadata.get("source_program", "")).upper() == "IDR":
-            raise HTTPException(409, "IDR regrading is not enabled.")
         now = utc_now()
         cursor = conn.execute("""INSERT INTO RegradeJobs(grading_version,status,batch_size,total_recordings,
           eligible_recordings,created_at,started_at,updated_at) VALUES(?,'running',1,1,1,?,?,?) RETURNING job_id""",

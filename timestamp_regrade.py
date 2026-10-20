@@ -200,6 +200,9 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
             if claimed.rowcount != 1:
                 continue
             try:
+                if job["grading_version"] == "failed-call-recovery-v1":
+                    from ingestion.failed_call_recovery import recover_call_recordings
+                    recover_call_recordings(conn, row["call_group_id"])
                 transcript, _, metadata = combined_group_transcript(conn, row["call_group_id"])
                 if not metadata.get("timestamp_segments"):
                     raise RuntimeError("No stored Whisper segment timestamps are available; retranscription is required")
