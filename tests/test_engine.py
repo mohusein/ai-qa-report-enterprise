@@ -159,5 +159,3 @@ def test_verified_transfer_and_program_evidence_produce_numeric_grade(monkeypatc
     )
     assert result["score"] == 100, result
     assert all(c["evidence_verified"] for c in result["criteria"])
-
-
