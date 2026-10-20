@@ -1225,7 +1225,7 @@ function App() {
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
-  const needsFilterOptions = page === "overview" && filtersOpen;
+  const needsFilterOptions = needsDashboard && filtersOpen;
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
   useEffect(() => {
@@ -1284,7 +1284,7 @@ function App() {
   return (
     <div className={`app-shell oct14-restoration ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
       <Sidebar page={page} setPage={setPage} collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed}>
-        {page === "overview" && <details className="sidebar-filters dashboard-filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
+        {needsDashboard && <details className="sidebar-filters dashboard-filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
           <summary>FILTERS{activeFilterCount ? ` · ${activeFilterCount} active` : ""}</summary>
           <TopFilters filters={filters} setFilters={setFilters} options={options} />
         </details>}
