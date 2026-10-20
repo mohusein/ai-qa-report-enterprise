@@ -10,6 +10,7 @@ import DevelopmentPanel from "./DevelopmentPanel";
 import DebouncedSearch from "./DebouncedSearch";
 import TokenCosts from "./TokenCosts";
 import WorkerPerformance from "./WorkerPerformance";
+import PerformanceInsights from "./PerformanceInsights";
 import type {
   Call,
   ConnectorHealth,
@@ -165,16 +166,19 @@ function Metric({
     </article>
   );
 }
-function Bars({ title, items }: { title: string; items: MetricPoint[] }) {
+function Bars({ title, items, expandable = false }: { title: string; items: MetricPoint[]; expandable?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
   const max = Math.max(...items.map((x) => x.count), 1);
+  const visible = expandable && expanded ? items : items.slice(0, 8);
   return (
     <section className="chart-panel">
       <div className="chart-title">
         <p className="eyebrow">ANALYTICS</p>
         <h3>{title}</h3>
+        {expandable && items.length > 8 && <button type="button" className="insights-ranking-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Show top 8" : `Show all ${items.length}`}</button>}
       </div>
       <div className="bar-list">
-        {items.slice(0, 8).map((item) => (
+        {visible.map((item) => (
           <div className="bar-row" key={item.label}>
             <span title={item.label}>{item.label}</span>
             <div>
@@ -184,6 +188,9 @@ function Bars({ title, items }: { title: string; items: MetricPoint[] }) {
           </div>
         ))}
       </div>
+      {expandable && <>
+        <p className="insights-ranking-caption">{items.length ? `Showing ${visible.length} of ${items.length} · evaluated calls` : "No evaluated calls match these filters."}</p>
+      </>}
     </section>
   );
 }
@@ -212,9 +219,8 @@ const NAV_ITEMS = [
   ["overview", "⌂", "Overview"], ["evaluations", "◉", "Call evaluations"],
   ["review", "✓", "Human review"],
   ["failed", "!", "Failed Calls"],
-  ["performance", "A", "Performance"],
-  ["reports", "R", "Reports"], ["analytics", "↗", "Analytics"],
-  ["calibrations", "◇", "Calibrations"],
+  ["performance", "↗", "Performance & Insights"],
+  ["reports", "R", "Reports"],
   ["transfers", "⇄", "Transfer QA"],
   ["intake", "ϟ", "Dialer Intake"],
   ["settings", "⚙", "Settings"],
@@ -1173,7 +1179,7 @@ function QaAssistant({ filters, page, evaluationId, onOpenEvaluation }: {
     } finally { setLoading(false); }
   }
   function clear() { setMessages([]); setConversationId(null); setError(""); }
-  const mode = evaluationId ? "Evaluation Assistant" : page === "overview" || page === "analytics" ? "Dashboard Assistant" : "QA Assistant";
+  const mode = evaluationId ? "Evaluation Assistant" : ["overview", "performance", "analytics", "calibrations"].includes(page) ? "Dashboard Assistant" : "QA Assistant";
   return <div className={`qa-assistant ${open ? "open" : ""}`}>
     {open ? <section className="assistant-panel" role="dialog" aria-label="QA Assistant">
       <header><span className="assistant-mark">✦</span><div><b>QA Assistant</b><small>{mode} · Read-only</small></div><button onClick={() => setOpen(false)} aria-label="Minimize assistant">—</button><button onClick={() => setOpen(false)} aria-label="Close assistant">×</button></header>
@@ -1227,7 +1233,7 @@ function App() {
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
-  const needsFilterOptions = page === "overview" && filtersOpen;
+  const needsFilterOptions = needsDashboard && filtersOpen;
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
   useEffect(() => {
@@ -1286,7 +1292,7 @@ function App() {
   return (
     <div className={`app-shell oct14-restoration ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
       <Sidebar page={page} setPage={setPage} collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed}>
-        {page === "overview" && <details className="sidebar-filters dashboard-filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
+        {needsDashboard && <details className="sidebar-filters dashboard-filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
           <summary>FILTERS{activeFilterCount ? ` · ${activeFilterCount} active` : ""}</summary>
           <TopFilters filters={filters} setFilters={setFilters} options={options} />
         </details>}
@@ -1391,9 +1397,13 @@ function App() {
           <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
           <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
-        {page === "performance" && <section className="subpage"><PageIntro title="Agents, Teams & Campaigns" copy="Filtered evaluated-call volume by agent, team and campaign." /><section className="charts historical-charts" aria-label="Agent, team and campaign performance"><Bars title="Agent Performance" items={dashboard.by_agent} /><Bars title="Team Performance" items={dashboard.by_team} /><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section></section>}
-        {page === "analytics" && <section className="subpage"><PageIntro title="Analytics" copy="Quality trends and real disposition outcomes." /><section className="analytics-primary"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /><DispositionCard items={dashboard.by_disposition} /></section></section>}
-        {page === "calibrations" && <section className="subpage"><PageIntro title="Calibrations" copy="Active dialer-specific grading calibrations." /><div className="calibration-grid">{dashboard.calibrations.map((item) => <article className="calibration-card" key={item.dialer}><b>{item.dialer}</b><h3>{item.program} calibration</h3><p>{item.evaluated} evaluated calls</p><small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small></article>)}</div></section>}
+        {["performance", "analytics", "calibrations"].includes(page) && <PerformanceInsights
+          dashboard={dashboard} activeFilterCount={activeFilterCount} loading={loading}
+          onRefresh={() => setRefreshKey(value => value + 1)}
+          quality={<TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} />}
+          outcomes={<DispositionCard items={dashboard.by_disposition} />}
+          breakdowns={<><Bars title="Agent call volume" items={dashboard.by_agent} expandable /><Bars title="Team call volume" items={dashboard.by_team} expandable /><Bars title="Campaign call volume" items={dashboard.by_campaign} expandable /></>}
+        />}
         {page === "reports" && <section className="subpage"><PageIntro title="Reports" copy="Filtered evaluations ready for detailed inspection and export workflows." /><EvaluationRows items={calls} onOpen={setSelected} /></section>}
         {page === "settings" && <section className="subpage"><PageIntro title="Settings" copy="Operational controls remain protected by the existing backend authorization." /><div className="settings-links"><button onClick={() => setPage("intake")}>Dialer intake</button><button onClick={() => setPage("regrade")}>Timestamp regrading</button></div></section>}
         {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
