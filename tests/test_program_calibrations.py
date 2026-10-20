@@ -22,10 +22,13 @@ def response_for(profile, *, fail=None, partial=None):
         status = "fail" if item.criterion_id == fail else "partial" if item.criterion_id == partial else "pass"
         criteria.append({
             "criterion_id": item.criterion_id, "status": status,
-            "evidence": "complete connected customer conversation" if status != "fail" else "",
+            "evidence": "complete connected customer conversation" if status != "fail" else "complete connected customer conversation",
             "timestamp": "00:00:01", "rationale": "test",
         })
-    content = json.dumps({"criteria": criteria, "summary": "test result"})
+    content = json.dumps({"criteria": criteria, "summary": "test result", "branch_answers": {
+        "current_enrollment": {"value": "no", "evidence": "I am not currently enrolled in a debt relief program"},
+        "payment_status": {"value": "behind", "evidence": "I am behind on my payments"},
+    }})
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
@@ -45,7 +48,7 @@ def metadata(program):
         "timestamp_segments": [{
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
             "text": (
-                "yes this is a complete connected customer conversation. "
+                "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
                 "Hi specialist, I got Christine on the line here. "
                 "My next step is to bring the specialist on to go over your options."
             ),
@@ -66,20 +69,20 @@ def test_critical_label_cannot_override_numeric_score(monkeypatch, program, crit
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     criterion = next(x for x in profile.criteria if x.criterion_id == criterion_id)
-    expected = "FAIL" if program == "MAGNOLIA" and result["critical_failures"] else (
+    expected = "FAIL" if result["approved_auto_fail"] else (
         "PASS" if result["score"] > 50 else "FAIL"
     )
     assert result["overall_status"] == expected
     assert result["pass_rate_credit"] is (expected == "PASS")
-    if criterion_id == "DEBT_SAVINGS_TIMELINE":
+    if criterion_id in {"DEBT_SAVINGS_TIMELINE", "IDRDEBT_SAVINGS_TIMELINE"}:
         assert not result["critical_failures"]
         assert next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)["status"] == "not_applicable"
     elif not (program == "MAGNOLIA" and criterion.conditional):
         assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
-    if criterion_id == "DEBT_SAVINGS_TIMELINE":
+    if criterion_id in {"DEBT_SAVINGS_TIMELINE", "IDRDEBT_SAVINGS_TIMELINE"}:
         assert result["score"] == 100
-    elif program == "MAGNOLIA" and criterion.conditional and not result["critical_failures"]:
+    elif criterion.points == 0 or (program == "MAGNOLIA" and criterion.conditional and not result["critical_failures"]):
         assert result["score"] == 100
     else:
         assert 0 <= result["score"] < 100
@@ -173,7 +176,7 @@ def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch)
     for criterion in profile.criteria
     if criterion.criterion_id.endswith("TRANSFER_CONSENT")
 ])
-def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program, criterion_id):
+def test_unresolved_transfer_consent_is_not_overridden_by_announcement(monkeypatch, program, criterion_id):
     response = response_for(PROFILES[program])
     payload = json.loads(response.choices[0].message.content)
     item = next(x for x in payload["criteria"] if x["criterion_id"] == criterion_id)
@@ -186,16 +189,17 @@ def test_transfer_announcement_counts_without_explicit_yes(monkeypatch, program,
         metadata(program),
     )
     consent = next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)
-    assert consent["status"] == "pass"
-    assert consent["evidence_verified"] is True
+    assert consent["status"] == "review_required"
+    assert consent["evidence_verified"] is False
+    assert result["score"] is None
 
 
-def test_unresolved_uncertain_label_cannot_override_numeric_score(monkeypatch):
+def test_uncertain_wording_does_not_override_verified_branch_answers(monkeypatch):
     install_response(monkeypatch, response_for(PROFILES["DEBT"]))
     result = calibration.grade_program_call("yes, around that amount", metadata("DEBT"))
     assert result["score"] == 100
     assert result["overall_status"] == "PASS"
-    assert result["review_flags"][-1]["criterion_id"] == "GLOBAL_UNCERTAIN_ANSWER"
+    assert not result["review_flags"]
 
 
 def test_clarified_uncertain_answer_can_pass(monkeypatch):
@@ -288,3 +292,27 @@ def test_unverifiable_adverse_label_requires_review(monkeypatch):
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
     assert result["score"] is None
     assert result["overall_status"] == "REVIEW_REQUIRED"
+
+
+def test_missing_debt_branch_answers_require_review(monkeypatch):
+    response = response_for(PROFILES["DEBT"])
+    payload = json.loads(response.choices[0].message.content)
+    del payload["branch_answers"]
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
+    assert result["score"] is None
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert any("branch answer" in item["rationale"] for item in result["review_flags"])
+
+
+def test_unsupported_omission_cannot_become_a_numeric_failure(monkeypatch):
+    response = response_for(PROFILES["VA"], fail="VA_RECORDED_LINE")
+    payload = json.loads(response.choices[0].message.content)
+    payload["criteria"][0]["evidence"] = ""
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("VA"))
+    assert result["score"] is None
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["criteria"][0]["evidence_validation_warning"]
