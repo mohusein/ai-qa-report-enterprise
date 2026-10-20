@@ -1,11 +1,11 @@
 """Failed grading recovery through the existing auditable regrade queue."""
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
 from db import get_connection, utc_now
 from ingestion.call_grouping import combined_group_transcript
-from timestamp_regrade import GRADING_VERSION
+from timestamp_regrade import GRADING_VERSION, process_regrade_batch
 
 
 FAILED = """COALESCE(e.decision_source,'automatic') <> 'manual'
@@ -45,10 +45,12 @@ def queue_failed_call(evaluation_id):
         row = conn.execute(f"SELECT e.* FROM CallEvaluations e WHERE e.evaluation_id=? AND {FAILED}", (evaluation_id,)).fetchone()
         if row is None:
             raise HTTPException(409, "This call is no longer a failed grading call. Refresh the list.")
-        active = conn.execute("""SELECT i.job_id,i.status FROM RegradeItems i
+        active = conn.execute("""SELECT i.job_id,i.status,j.status AS job_status FROM RegradeItems i
           JOIN RegradeJobs j ON j.job_id=i.job_id WHERE i.evaluation_id=?
           AND i.status IN ('queued','processing') AND j.status IN ('running','paused')""", (evaluation_id,)).fetchone()
         if active:
+            if active["job_status"] == "paused":
+                raise HTTPException(409, "This call belongs to a paused regrade job. Resume or stop that job before retrying.")
             return {"job_id": active["job_id"], "status": active["status"], "already_queued": True}
         if conn.execute("SELECT job_id FROM RegradeJobs WHERE status IN ('running','paused') LIMIT 1").fetchone():
             raise HTTPException(409, "Another regrade job is active. Finish or stop it before retrying this call.")
@@ -81,13 +83,18 @@ def create_failed_calls_router(viewer):
     def listing(limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0), _viewer: str = Depends(viewer)):
         enabled = os.getenv("FAILED_CALLS_REGRADING_ENABLED", "false").lower() in {"true", "1", "yes"}
         return {**failed_calls_page(limit, offset), "writes_enabled": enabled,
-                "reason": "" if enabled else "Regrading is disabled on this service. A configured regrade runner is required."}
+                "reason": "" if enabled else "Regrading is disabled on this service."}
 
     @router.post("/{evaluation_id}/regrade", dependencies=[Depends(viewer)])
-    def regrade(evaluation_id: int):
+    def regrade(evaluation_id: int, background: BackgroundTasks):
         if os.getenv("FAILED_CALLS_REGRADING_ENABLED", "false").lower() not in {"true", "1", "yes"}:
             raise HTTPException(403, "Failed-call regrading is disabled on this service.")
-        return queue_failed_call(evaluation_id)
+        result = queue_failed_call(evaluation_id)
+        if result["status"] == "queued":
+            # Only the explicitly selected job runs; no ingestion or queue-wide
+            # worker is started. Existing atomic item claims prevent duplicates.
+            background.add_task(process_regrade_batch, 1, job_id=result["job_id"])
+        return result
 
     @router.get("/{evaluation_id}/regrade/{job_id}", dependencies=[Depends(viewer)])
     def progress(evaluation_id: int, job_id: int):

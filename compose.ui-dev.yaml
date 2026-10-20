@@ -23,7 +23,8 @@ services:
         format: raw
     environment:
       DATABASE_URL: postgresql://qa_local:local_preview_only@database:5432/qa_local
-      FAILED_CALLS_REGRADING_ENABLED: "false"
+      # Explicit user-requested exception: only clicked failed-call regrades.
+      FAILED_CALLS_REGRADING_ENABLED: "true"
       INGEST_DIR: /app/ingested_audio
       SPEAKER_PREVIEW_DIR: /data/state/speakers
       SPEAKER_PREVIEW_BACKGROUND_PROCESS: "true"

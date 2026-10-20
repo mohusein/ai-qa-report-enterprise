@@ -66,7 +66,7 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
         <p>{call.retry_error || call.processing_error || call.regrade_error || "Grading failed."}</p>
         {call.retry_status && <p>Last regrade: {call.retry_status.replaceAll("_", " ")}</p>}
         <button type="button" onClick={() => onOpen(call.evaluation_id)}>Open call</button>{" "}
-        <button type="button" onClick={() => void regrade(call.evaluation_id)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || active(call.retry_status || "")}>
+        <button type="button" onClick={() => void regrade(call.evaluation_id)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || call.retry_status === "processing"}>
           {busy === call.evaluation_id ? "Queueing regrade…" : "Regrade call"}
         </button>
       </section>)}

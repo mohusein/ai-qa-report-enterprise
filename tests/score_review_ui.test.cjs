@@ -43,10 +43,15 @@ test('saved score and change history survive closing and reopening the editor',a
   assert.equal(reopened.calls.filter(c=>c.options.method==='POST').length,0);
 });
 
-test('out-of-range score is blocked before saving',async()=>{
-  const h=harness();let tree=await h.ready();
-  h.nodes(tree).find(n=>n.props?.id==='overall-score').props.onChange({target:{value:'101'}});
-  tree=h.render();await h.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
-  assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
-  assert.match(JSON.stringify(h.render()),/Enter a score from 0 to 100/);
+
+for(const [entered,expected] of [['101','100'],['100.01','100'],['999999','100'],['-1','0'],['99.5','99.5'],['',''],['1e309','']])test(`score input clamps ${entered} to ${expected}`,async()=>{
+ const h=harness();const tree=await h.ready();h.nodes(tree).find(n=>n.props?.id==='overall-score').props.onChange({target:{value:entered}});
+ assert.equal(h.nodes(h.render()).find(n=>n.props?.id==='overall-score').props.value,expected);
+ assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
+test('entering above 100 submits at most 100 after an explicit save',async()=>{
+ const h=harness();let tree=await h.ready();h.nodes(tree).find(n=>n.props?.id==='overall-score').props.onChange({target:{value:'125'}});
+ h.nodes(tree).find(n=>n.props?.id==='overall-score-reason').props.onChange({target:{value:'Evidence checked'}});
+ tree=h.render();await h.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const request=h.calls.find(c=>c.options.method==='POST');assert.equal(JSON.parse(request.options.body).score,100);
 });

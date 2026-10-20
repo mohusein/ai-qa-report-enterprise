@@ -6,6 +6,7 @@ import api.failed_calls as failed
 
 @pytest.fixture
 def store(tmp_path,monkeypatch):
+    monkeypatch.setattr(failed,'process_regrade_batch',lambda *args,**kwargs: None)
     monkeypatch.setattr(db,'DB_PATH',tmp_path/'failed.db')
     monkeypatch.setenv('DATABASE_URL','')
     db.init_db()
@@ -113,3 +114,11 @@ def test_internal_anonymous_dashboard_can_queue_without_reviewer_login(store,mon
     result=c.post('/api/v1/failed-calls/1/regrade')
     assert result.status_code==200
     assert result.json()['status']=='queued'
+
+def test_click_dispatches_only_its_job_without_starting_ingestion(store,monkeypatch):
+    monkeypatch.setenv('FAILED_CALLS_REGRADING_ENABLED','true')
+    dispatched=[]
+    monkeypatch.setattr(failed,'process_regrade_batch',lambda limit,job_id:dispatched.append((limit,job_id)))
+    response=client().post('/api/v1/failed-calls/1/regrade')
+    assert response.status_code==200
+    assert dispatched==[(1,response.json()['job_id'])]

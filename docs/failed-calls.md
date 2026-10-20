@@ -17,18 +17,27 @@ queued, processing, completed, review-required, or failed status. A successful
 queue submission is not presented as a successful grade. Refresh recovers a
 failed status request. Regrading can consume grading API credits.
 
-## Deployment
+## Execution and deployment
 
-The default is read-only. Keep `FAILED_CALLS_REGRADING_ENABLED=false` in
-`compose.ui-dev.yaml`; UI preview tests must never launch ingestion/regrade
-workers or make paid grading calls.
+A button click queues one call and dispatches that exact job in an API background
+task using the existing timestamp regrade processor. It starts no ingestion
+workers and processes no unrelated jobs. Atomic item claims prevent duplicate
+grading if another worker is present. Clicking a queued call again can resume
+an attempt interrupted by an API restart.
 
-For an approved production deployment, verify that the existing timestamp
-regrade runner is available, writable, and uses the same database before setting
-`FAILED_CALLS_REGRADING_ENABLED=true` on the API service. Keep the current
-dashboard-access rules used by the existing regrade endpoints. The internal
-portal does not require a separate reviewer sign-in; authenticated deployments
-still enforce their dashboard access policy. No database migrations are needed.
+The default flag is false. At the user's explicit request to make the local
+button usable, compose.ui-dev.yaml enables FAILED_CALLS_REGRADING_ENABLED for
+this one action. This is an exception to the usual read-only preview setup;
+regrading only runs after a user clicks the button. Tests use mocked grading and
+must not click real paid regrades or start ingestion workers.
+
+For an approved production deployment, set FAILED_CALLS_REGRADING_ENABLED=true
+on the API service. Existing dashboard-access rules apply; there is no separate
+reviewer sign-in. No database migration is needed.
+
+The editable overall score is clamped to 0–100 during input and loading. The API
+also rejects out-of-range scores. Invalid stored historical scores are labelled
+invalid rather than displayed as percentages or silently rewritten.
 
 Use the ordinary release/deployment record and rollback process. Rolling back
 the UI/API does not undo an already queued job or a saved grade; existing job
