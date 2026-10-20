@@ -63,3 +63,32 @@ def test_recording_66761_is_not_non_gradable_from_filename_or_xfer_metadata():
         {"filename": filename, "source_program": "DEBT", "call_status": "XFER"},
         {"call_end_reason": "COMPLETED"},
     ) == "COMPLETE_CALL"
+
+def test_remote_422_empty_output_gets_one_normalized_retry(tmp_path,monkeypatch):
+    from transcription import EmptyTranscriptionOutputError
+    source=tmp_path/'source.mp3';source.write_bytes(b'test-only')
+    normalized=tmp_path/'retry.wav';normalized.write_bytes(b'test-only')
+    monkeypatch.setattr(worker,'prepare_audio_for_transcription',lambda _:(source,audio.AudioProbe('mp3',2,16000,1,16000),None))
+    monkeypatch.setattr(worker,'normalize_audio_for_retry',lambda _:normalized)
+    attempts=[]
+    def transcribe(path,metadata):
+        attempts.append(path)
+        if len(attempts)==1:raise EmptyTranscriptionOutputError('empty')
+        return 'Recovered speech'
+    text,_=worker.transcribe_validated_audio(SimpleNamespace(transcribe_audio=transcribe),source)
+    assert text=='Recovered speech'
+    assert attempts==[str(source),str(normalized)]
+
+def test_repeated_remote_empty_output_stops_after_one_retry(tmp_path,monkeypatch):
+    import pytest
+    from transcription import EmptyTranscriptionOutputError
+    source=tmp_path/'source.mp3';source.write_bytes(b'test-only')
+    normalized=tmp_path/'retry.wav';normalized.write_bytes(b'test-only')
+    monkeypatch.setattr(worker,'prepare_audio_for_transcription',lambda _:(source,audio.AudioProbe('mp3',2,16000,1,16000),None))
+    monkeypatch.setattr(worker,'normalize_audio_for_retry',lambda _:normalized)
+    attempts=[]
+    def empty(path,metadata):
+        attempts.append(path);raise EmptyTranscriptionOutputError('empty')
+    with pytest.raises(worker.EmptyTranscriptionError,match='no AI grade was saved'):
+        worker.transcribe_validated_audio(SimpleNamespace(transcribe_audio=empty),source)
+    assert len(attempts)==2

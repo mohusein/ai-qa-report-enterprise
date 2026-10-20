@@ -55,3 +55,14 @@ test('entering above 100 submits at most 100 after an explicit save',async()=>{
  tree=h.render();await h.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  const request=h.calls.find(c=>c.options.method==='POST');assert.equal(JSON.parse(request.options.body).score,100);
 });
+test('unchanged manual score explains the rejected save inside the form',async()=>{
+ const h=harness();let tree=await h.ready();await h.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ tree=h.render();const form=h.nodes(tree).find(n=>n.type==='form');assert.match(JSON.stringify(form),/different from the current score/);
+ assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
+test('missing manual reason is visible beside Save and never silently ignored',async()=>{
+ const h=harness();let tree=await h.ready();h.nodes(tree).find(n=>n.props?.id==='overall-score').props.onChange({target:{value:'80'}});
+ tree=h.render();await h.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const form=h.nodes(h.render()).find(n=>n.type==='form');assert.match(JSON.stringify(form),/Explain why/);
+ assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
