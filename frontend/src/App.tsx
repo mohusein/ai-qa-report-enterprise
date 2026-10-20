@@ -8,9 +8,9 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import DevelopmentPanel from "./DevelopmentPanel";
 import DebouncedSearch from "./DebouncedSearch";
-import TokenCosts from "./TokenCosts";
-import WorkerPerformance from "./WorkerPerformance";
+import DashboardOperations from "./DashboardOperations";
 import PerformanceInsights from "./PerformanceInsights";
+import DashboardInsights from "./DashboardInsights";
 import type {
   Call,
   ConnectorHealth,
@@ -26,7 +26,6 @@ import type {
 } from "./types";
 
 type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers" | "failed";
-type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
 type TrendRange = "daily" | "weekly" | "monthly";
 
 type Filters = {
@@ -202,7 +201,7 @@ function Trend({ items }: { items: MetricPoint[] }) {
         <p className="eyebrow">VOLUME</p>
         <h3>Calls graded over time</h3>
       </div>
-      <div className="trend-bars">
+      <div className="trend-bars" tabIndex={0} role="region" aria-label="Daily evaluated-call volume">
         {items.map((item) => (
           <div key={item.label}>
             <i
@@ -212,6 +211,7 @@ function Trend({ items }: { items: MetricPoint[] }) {
           </div>
         ))}
       </div>
+      {!items.length && <p className="dashboard-insights-empty">No evaluated calls match these filters.</p>}
     </section>
   );
 }
@@ -303,8 +303,12 @@ function TrendChart({ dashboard, range, setRange }: { dashboard: Dashboard; rang
   </section>;
 }
 
-function Scorecard({ items }: { items: Dashboard["scorecard"] }) {
-  return <section className="analytics-card scorecard-card"><div className="card-heading"><div><span className="section-kicker">CALIBRATION RESULTS</span><h3>Scorecard Evaluation</h3></div><span className="count-pill">{items.length} questions</span></div><div className="scorecard-header"><span>Question</span><span>Weighted pass rate</span><span>Rated results</span></div><div className="scorecard-list">{items.slice(0, 12).map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress" title="Passed plus half of partial results, divided by rated criterion results"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
+function Scorecard({ items, expandable = false }: { items: Dashboard["scorecard"]; expandable?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const visible = expandable && expanded ? items : items.slice(0, 12);
+  return <section className="analytics-card scorecard-card"><div className="card-heading"><div><span className="section-kicker">CALIBRATION RESULTS</span><h3>Scorecard Evaluation</h3></div><span className="count-pill">{items.length} questions</span></div>
+    {expandable && items.length > 12 && <div className="scorecard-controls"><span>Showing {visible.length} of {items.length} questions</span><button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Show first 12" : `Show all ${items.length} questions`}</button></div>}
+    <div className="scorecard-header"><span>Question</span><span>Weighted pass rate</span><span>Rated results</span></div><div className="scorecard-list">{visible.map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress" title="Passed plus half of partial results, divided by rated criterion results"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
 }
 
 function DispositionCard({ items }: { items: MetricPoint[] }) {
@@ -1223,7 +1227,6 @@ function App() {
     [refreshKey, setRefreshKey] = useState(0),
     [filtersOpen, setFiltersOpen] = useState(true),
     [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("qa-sidebar-collapsed") === "true"),
-    [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
     [loadErrors, setLoadErrors] = useState<Record<string,string>>({});
   function setPage(nextPage: Page) {
@@ -1342,46 +1345,17 @@ function App() {
           />
 
         </section>
-        <section className="calibration-section">
-          <div className="analytics-heading"><div><h2>Dialer grading calibrations</h2></div></div>
-          <div className="calibration-grid">
-            {dashboard.calibrations.map((item) => (
-              <article className="calibration-card" key={item.dialer}>
-                <div><span className="status-dot" /><strong>{item.dialer}</strong></div>
-                <h3>{item.program} calibration</h3>
-                <p>{item.evaluated.toLocaleString()} real evaluated calls</p>
-                <small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small>
-              </article>
-            ))}
-          </div>
-        </section>
-        <div className="analytics-heading historical-heading"><h2>Performance analytics</h2><div className="range-buttons">{[7, 30, 90].map(days => {
-          const end = new Date(), start = new Date(); start.setDate(end.getDate() - (days - 1));
-          const date_from = start.toISOString().slice(0, 10), date_to = end.toISOString().slice(0, 10);
-          return <button type="button" key={days} className={filters.date_from === date_from && filters.date_to === date_to ? "active" : ""} onClick={() => setFilters({ ...filters, date_from, date_to })}>{days} days</button>;
-        })}</div></div>
-        <section className="charts historical-charts" aria-label="Historical performance analytics">
-          <Trend items={dashboard.over_time} />
-          <Bars title="Results by client" items={dashboard.by_client} />
-          <Bars title="Results by campaign" items={dashboard.by_campaign} />
-          <Bars title="Results by dialer" items={dashboard.by_dialer} />
-          <Bars title="Agent performance" items={dashboard.by_agent} />
-          <Bars title="Team performance" items={dashboard.by_team} />
-          <Bars title="Calibration usage" items={dashboard.by_calibration} />
-        </section>
-        <section className="supplemental-metrics"><Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" /></section>
-        <TokenCosts refreshKey={refreshKey} />
-        <WorkerPerformance refreshKey={refreshKey} />
-        <section className="analytics-tabs" aria-label="Analytics sections">
-          {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}
-        </section>
-        {analyticsTab === "insights" && <section className="analytics-primary"><Scorecard items={dashboard.scorecard || []} /><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
-        {analyticsTab === "agents" && <section className="analytics-primary single"><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
-        {analyticsTab === "campaigns" && <section className="analytics-primary single"><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
-        {analyticsTab === "dispositions" && <section className="analytics-primary single"><DispositionCard items={dashboard.by_disposition} /></section>}
-        {analyticsTab === "progress" && <section className="analytics-primary single"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
-
-        <section className="analytics-secondary"><DispositionCard items={dashboard.by_disposition} /><Bars title="Team Performance" items={dashboard.by_team} /></section>
+        <DashboardInsights dashboard={dashboard} activeFilterCount={activeFilterCount}
+          dateFrom={filters.date_from} dateTo={filters.date_to}
+          onDates={range => setFilters({ ...filters, ...(range || { date_from: emptyFilters.date_from, date_to: emptyFilters.date_to }) })}
+          duration={formatDuration(summary.average_audio_duration ?? null)}
+          quality={<TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} />}
+          scorecard={<Scorecard items={dashboard.scorecard || []} expandable />}
+          outcomes={<DispositionCard items={dashboard.by_disposition} />}
+          activity={<Trend items={dashboard.over_time} />}
+          bars={(title, items) => <Bars title={title} items={items} expandable />}
+        />
+        <DashboardOperations refreshKey={refreshKey} />
         <div ref={callsPreviewRef} aria-label="Recent transferred calls">
           {overviewCallsVisible && (callsState === "ready" || calls.length > 0)
             ? <><Calls items={calls} onOpen={setSelected} />{callsState === "loading" && <p role="status">Refreshing call records…</p>}</>
