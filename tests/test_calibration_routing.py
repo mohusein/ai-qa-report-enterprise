@@ -107,7 +107,7 @@ def test_no_legacy_vendor_references_in_active_application_code():
 
     root = Path(__file__).resolve().parents[1]
     extensions = {".py", ".ts", ".tsx", ".yaml", ".yml", ".md"}
-    excluded = {"tests", ".git", ".venv", "venv", "node_modules", "dist"}
+    excluded = {"tests", ".git", ".venv", "venv", "node_modules", "dist", "artifacts"}
     offenders = []
     forbidden = "y" + "tel"
     excluded |= {"artifacts", "local-mirror"}

@@ -13,6 +13,7 @@ def _insert(conn, status="queued", transcription_status="pending", updated_at=No
            VALUES ('test',?,'call.mp3',1,1,2,?,?,?, ?,?)""",
         (remote_path, status, transcription_status, "call.mp3", now, now),
     )
+    conn.execute("UPDATE IngestedRecordings SET processing_token='test-owner' WHERE status='transcribing'")
     conn.commit()
     return conn.execute("SELECT ingestion_id FROM IngestedRecordings").fetchone()[0]
 

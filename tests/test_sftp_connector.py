@@ -6,9 +6,20 @@ import ingestion.sftp_connector as connector_module
 from ingestion.sftp_connector import RemoteRecording, SFTPRecordingConnector, sha256_file
 
 
+@pytest.fixture(autouse=True)
+def dialer_config(monkeypatch):
+    monkeypatch.setattr(connector_module, "DIALER_SERVERS", {
+        key: {"name": key, "root": "/archive", "program": "VA"}
+        for key in ["server_a", "server_b"]
+    })
+
+
 class FakeSFTP:
     def __init__(self, payload: bytes):
         self.payload = payload
+
+    def stat(self, remote_path):
+        return SimpleNamespace(st_size=len(self.payload), st_mtime=1)
 
     def stat(self, remote_path):
         return SimpleNamespace(st_size=len(self.payload), st_mtime=1)
