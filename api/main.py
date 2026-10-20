@@ -550,7 +550,6 @@ def dashboard_filter_options(
         "results": [
             "PASS",
             "FAIL",
-            "HANGUP",
             "REVIEW_REQUIRED",
         ],
         "raw_dispositions": unique("raw_disposition"),
