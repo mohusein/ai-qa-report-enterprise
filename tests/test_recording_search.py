@@ -181,7 +181,7 @@ def test_recordings_result_filter_uses_displayed_final_result(monkeypatch, selec
     monkeypatch.setattr(api, 'fetch_rows', rows)
     call_search(result=selected)
     sql, params = captured[0]
-    predicate = sql.split(' WHERE ')[1].split(' ORDER BY ')[0]
+    predicate = sql.rsplit(' WHERE ', 1)[1].split(' ORDER BY ')[0]
     matches = connection.execute('SELECT final_result, overall_status FROM CallEvaluations e WHERE ' + predicate, params[:-2]).fetchall()
     assert matches
     assert all((final or original) == expected for final, original in matches)
