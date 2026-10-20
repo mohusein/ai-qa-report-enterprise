@@ -1118,6 +1118,7 @@ def calls(
     agent: str | None = Query(default=None, max_length=100),
     payout_code: str | None = Query(default=None, max_length=100),
     grade: str | None = Query(default=None, max_length=30),
+    result: str | None = Query(default=None, max_length=30),
     review_status: str | None = Query(default=None, max_length=40),
     raw_disposition: str | None = Query(default=None, max_length=40),
     canonical_disposition: str | None = Query(default=None, max_length=80),
@@ -1184,9 +1185,13 @@ def calls(
     if date_to:
         where.append("e.call_date<=?")
         params.append(date_to)
-    if grade == "pass": where.append("e.overall_status='PASS'")
-    elif grade == "fail": where.append("e.overall_status='FAIL'")
-    elif grade == "review": where.append("e.overall_status='REVIEW_REQUIRED'")
+    selected_result = result if isinstance(result, str) and result != "all" else grade
+    if isinstance(selected_result, str) and selected_result != "all":
+        selected_result = selected_result.upper()
+        if selected_result == "REVIEW":
+            selected_result = "REVIEW_REQUIRED"
+        where.append("COALESCE(e.final_result,e.overall_status)=?")
+        params.append(selected_result)
     clause = " WHERE " + " AND ".join(where) if where else ""
     base = """ FROM CallEvaluations e
              LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id"""
