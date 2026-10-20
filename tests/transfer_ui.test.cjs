@@ -6,7 +6,7 @@ const ts = require('../frontend/node_modules/typescript');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../frontend/src/TransferQa.tsx'), 'utf8');
 const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function harness({ canReview = true, fail = false, missing = false, listFail = false, summaryFail = false } = {}) {
+function harness({ canReview = true, fail = false, missing = false, listFail = false, summaryFail = false, segments = [], recordings = [] } = {}) {
   const cells = [], effects = [], calls = []; let index = 0;
   const hooks = {
     useState(initial) { const i = index++; if (!(i in cells)) cells[i] = initial; return [cells[i], value => { cells[i] = typeof value === 'function' ? value(cells[i]) : value; }]; },
@@ -19,9 +19,9 @@ function harness({ canReview = true, fail = false, missing = false, listFail = f
     calls.push({ url, options });
     if (url.startsWith('/api/v1/transfer-workspace/calls?') && listFail) throw Error('QA service unavailable');
     if (url.startsWith('/api/v1/transfer-workspace/calls?')) return { items: [{ evaluation_id: 7, agent_name: 'Alex', review_status: 'needs_review' }], total: 26 };
-    if (url.endsWith('/transcript')) { if (missing) throw Error('Transcript missing'); return { text: 'Complete call transcript' }; }
+    if (url.endsWith('/transcript')) { if (missing) throw Error('Transcript missing'); return { text: 'Complete call transcript', segments }; }
     if (options.method === 'POST') { if (fail) throw Error('Model unavailable'); return { result: { summary: 'Customer reached specialist', overall_status: 'REVIEW_REQUIRED', score: null, criteria: [] } }; }
-    return { evaluation_id: 7, recordings: [], qa_summary: 'Saved summary' };
+    return { evaluation_id: 7, recordings, qa_summary: 'Saved summary' };
   };
   const context = { exports: {}, AbortController, AbortSignal, URLSearchParams, Error, JSON,
     require(name) {
@@ -159,4 +159,24 @@ test('search service errors are visible and allow retry',async()=>{
   const h=harness({listFail:true}),tree=await h.ready();
   assert.ok(h.nodes(tree,n=>n.props?.role==='alert' && n.props.children==='QA service unavailable').length);
   assert.equal(h.button(tree,'Search').props.disabled,false);
+});
+
+for(const readyState of [0,1]) {
+  test(`timestamps seek the correct recording using its local time (readyState=${readyState})`,async()=>{
+    const segment={ingestion_id:102,start:130,end:145,recording_start_seconds:10,text:'Second recording excerpt'};
+    const h=harness({segments:[segment],recordings:[{ingestion_id:101,filename:'first'},{ingestion_id:102,filename:'second'}]});
+    let tree=await h.select();let paused=false,played=false,loaded=false,metadataListener;
+    const first={pause(){paused=true;}};
+    const second={readyState,duration:90,currentTime:0,pause(){},play(){played=true;return Promise.resolve();},load(){loaded=true;},addEventListener(event,callback){assert.equal(event,'loadedmetadata');metadataListener=callback;}};
+    const players=h.nodes(tree,n=>n.type==='audio');players[0].props.ref(first);players[1].props.ref(second);
+    h.nodes(tree,n=>n.type==='button' && n.props['aria-label']==='Play audio at 00:02:10')[0].props.onClick();
+    if(!readyState){assert.equal(loaded,true);metadataListener();}
+    await flush();tree=h.render();assert.equal(second.currentTime,10);assert.equal(played,true);assert.equal(paused,true);
+    assert.ok(h.nodes(tree,n=>n.props?.className==='transfer-segment active').length);
+  });
+}
+test('missing audio for a timestamp gives a visible error',async()=>{
+  const h=harness({segments:[{ingestion_id:999,start:5,end:8,recording_start_seconds:5,text:'Missing audio'}]});
+  const tree=await h.select();h.nodes(tree,n=>n.props?.['aria-label']==='Play audio at 00:00:05')[0].props.onClick();
+  assert.ok(h.nodes(h.render(),n=>n.props?.role==='alert' && n.props.children.includes('recording for this timestamp is unavailable')).length);
 });

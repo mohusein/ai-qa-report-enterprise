@@ -19,6 +19,11 @@ const fieldHelp: Record<string, string> = {
 const cardViews: Record<string, string> = { pass_count: "pass", fail_count: "fail", total_candidates: "transfers", confirmed_xfer: "call_bound" };
 const viewNames: Record<string, string> = { pass: "Passed calls", fail: "Failed calls", transfers: "All transfers", call_bound: "Call-bound transfers" };
 const emptySearch = { lead_id: "", agent: "", campaign: "" };
+type AudioSegment = { ingestion_id: number; start: number; end: number; recording_start_seconds: number; text: string; speaker?: string; speaker_label?: string };
+function audioTimestamp(seconds: number) {
+  const whole = Math.max(0, Math.floor(seconds));
+  return [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60].map(value => String(value).padStart(2, "0")).join(":");
+}
 type Analysis = { summary?: string; overall_status?: string; score?: number | null;
   review_reason?: string; rubric_version?: string; program?: string;
   criteria?: Array<{ key?: string; criterion_id?: string; name?: string; description?: string;
@@ -47,6 +52,10 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<Evaluation | null>(null);
   const [transcript, setTranscript] = useState("");
+  const [segments, setSegments] = useState<AudioSegment[]>([]);
+  const [audioError, setAudioError] = useState("");
+  const [playback, setPlayback] = useState({ id: 0, seconds: -1 });
+  const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
   const [detailError, setDetailError] = useState("");
   const [transcriptError, setTranscriptError] = useState("");
   const [analysisError, setAnalysisError] = useState("");
@@ -82,21 +91,41 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
   useEffect(() => {
     const controller = new AbortController();
     revision.current += 1;
-    setDetail(null); setTranscript(""); setDetailError(""); setTranscriptError(""); setAnalysisError(""); setSummary(""); setGrade(null);
+    setDetail(null); setTranscript(""); setSegments([]); setAudioError(""); setPlayback({ id: 0, seconds: -1 }); setDetailError(""); setTranscriptError(""); setAnalysisError(""); setSummary(""); setGrade(null);
     if (selected !== null) {
       Promise.allSettled([
         api<Evaluation>(`/api/v1/evaluations/${selected}`, { signal: controller.signal }),
-        api<{ text: string }>(`/api/v1/transfer-workspace/${selected}/transcript`, { signal: controller.signal }),
+        api<{ text: string; segments?: AudioSegment[] }>(`/api/v1/transfer-workspace/${selected}/transcript`, { signal: controller.signal }),
       ]).then(([item, text]) => {
         if (controller.signal.aborted) return;
         if (item.status === "fulfilled") setDetail(item.value);
         else setDetailError(item.reason.message || "Unable to open this call.");
-        if (text.status === "fulfilled") setTranscript(text.value.text);
+        if (text.status === "fulfilled") {
+          setTranscript(text.value.text);
+          setSegments((text.value.segments || []).filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && Number.isFinite(segment.recording_start_seconds) && segment.recording_start_seconds >= 0 && segment.end >= segment.start && !!segment.text?.trim()));
+        }
         else setTranscriptError(text.reason.message || "Transcript unavailable.");
       });
     }
     return () => controller.abort();
   }, [selected, refresh]);
+
+  function seekAudio(segment: AudioSegment) {
+    const player = audioPlayers.current[segment.ingestion_id];
+    if (!player) { setAudioError("The recording for this timestamp is unavailable."); return; }
+    setAudioError("");
+    Object.values(audioPlayers.current).forEach(other => { if (other && other !== player) other.pause(); });
+    const seek = () => {
+      try {
+        player.currentTime = Number.isFinite(player.duration) ? Math.min(segment.recording_start_seconds, player.duration) : segment.recording_start_seconds;
+        setPlayback({ id: segment.ingestion_id, seconds: segment.recording_start_seconds });
+      } catch { setAudioError("Unable to seek this recording. Try loading the audio first."); }
+    };
+    if (player.readyState >= 1) seek();
+    else { player.addEventListener("loadedmetadata", seek, { once: true }); player.load(); }
+    void player.play().catch(() => setAudioError("Playback could not start. Press Play on the selected recording to continue."));
+    player.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }
 
   async function analyze(action: "summary" | "grade") {
     if (pending.current || !canReview || !transcript || selected === null) return;
@@ -169,8 +198,20 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
           <p>Lead ID: {detail.lead_id || "Unavailable"} · Agent: {detail.agent_name || "Unknown agent"}</p>
           <p>Call ID: {detail.call_uuid} · Dialer: {detail.source_dialer || detail.vicidial_system || "Unavailable"}</p>
           <p>Campaign: {detail.campaign_id || "Unmapped"} · Calibration: {detail.selected_calibration || detail.calibration_program || "Unresolved"}</p>
-          {detail.recordings.map(recording => <div key={recording.ingestion_id}><p>{recording.filename}</p><audio controls preload="none" src={audioUrl(recording.ingestion_id, recording.playback_token)} /></div>)}
-          <h3>Transcript</h3>{transcriptError && <p role="alert">{transcriptError}</p>}<pre className="transfer-transcript">{transcript || "No transcript available."}</pre>
+          {detail.recordings.map(recording => <div key={recording.ingestion_id}><p>{recording.filename}</p><audio ref={node => { audioPlayers.current[recording.ingestion_id] = node; }} controls preload="metadata" src={audioUrl(recording.ingestion_id, recording.playback_token)} onTimeUpdate={event => setPlayback({ id: recording.ingestion_id, seconds: event.currentTarget.currentTime })} onError={() => setAudioError("Audio could not be loaded. Refresh the call and try again.")} /></div>)}
+          {audioError && <p role="alert">{audioError}</p>}
+          <h3>Transcript</h3><p className="transfer-counter-note">Select a timestamp to play that point in the matching recording.</p>
+          {transcriptError && <p role="alert">{transcriptError}</p>}
+          {segments.length ? <div className="transfer-transcript" aria-label="Timestamped transcript">
+            {segments.map((segment, index) => {
+              const end = segment.recording_start_seconds + segment.end - segment.start;
+              const active = playback.id === segment.ingestion_id && playback.seconds >= segment.recording_start_seconds && playback.seconds < end;
+              return <div className={`transfer-segment${active ? " active" : ""}`} key={`${segment.ingestion_id}-${index}`}>
+                <RegradeHint label={`Timestamp ${audioTimestamp(segment.start)}`} text="Play from this point in the matching audio recording. Times shown follow the complete call timeline." marker={false}><button type="button" className="transfer-timestamp" aria-label={`Play audio at ${audioTimestamp(segment.start)}`} aria-current={active ? "true" : undefined} onClick={() => seekAudio(segment)}>{audioTimestamp(segment.start)}</button></RegradeHint>
+                <div><small>{segment.speaker_label || segment.speaker || "Unknown speaker"}</small><p>{segment.text}</p></div>
+              </div>;
+            })}
+          </div> : <pre className="transfer-transcript">{transcript || "No transcript available."}</pre>}
           {transcript && <RegradeHint label="Download transcript" text="Download the saved transcript for this selected call as a text file." marker={false}><a href={transcriptUrl(selected)}>Download transcript</a></RegradeHint>}
           <div className="transfer-actions">
             <RegradeHint label="Generate summary" text="Summarize the complete transcript using the configured QA model. Model charges may apply." marker={false}><button disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("summary")}>{busy === "summary" ? "Generating summary…" : "Generate summary"}</button></RegradeHint>
