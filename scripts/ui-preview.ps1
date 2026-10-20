@@ -6,7 +6,7 @@ try {
     if ($Action -eq 'check') {
         & npm.cmd --prefix frontend run build
         if ($LASTEXITCODE) { throw 'Frontend build failed.' }
-        & node --test tests/transfer_ui.test.cjs tests/regrade_ui.test.cjs tests/score_review_ui.test.cjs
+        & node --test tests/transfer_ui.test.cjs tests/regrade_ui.test.cjs tests/score_review_ui.test.cjs tests/tooltip_ui.test.cjs
         if ($LASTEXITCODE) { throw 'UI checks failed.' }
         & "$repoRoot/.venv/Scripts/python.exe" -m pytest tests/test_transfer_summary.py tests/test_transfer_search.py tests/test_transfer_workspace.py tests/test_score_review.py tests/test_speaker_roles.py tests/test_speaker_preview.py tests/test_transcript_segments.py -q
         if ($LASTEXITCODE) { throw 'API checks failed.' }
