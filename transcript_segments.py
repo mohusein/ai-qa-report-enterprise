@@ -90,6 +90,7 @@ def canonicalize_segments(raw_segments: Any) -> list[dict]:
                     role: str = str(
                         raw.get("speaker_role") or "unknown"
                     ).strip().casefold()
+                    role = {'customer': 'homeowner', 'client': 'homeowner', 'operator': 'agent'}.get(role, role)
 
                     if role not in {
                         "agent", "homeowner", "banker", "unknown"
@@ -120,7 +121,7 @@ def _resolve_roles(items: list[dict]) -> None:
     """Preserve supplied identities and roles without guessing from speech."""
     labels = {
         "agent": "Agent",
-        "homeowner": "Homeowner",
+        "homeowner": "Customer",
         "banker": "Banker",
         "unknown": "Unknown speaker",
     }
@@ -142,11 +143,16 @@ def _resolve_roles(items: list[dict]) -> None:
         # Preserve supplied labels, otherwise use known role or ID.
         label = str(item.get("speaker_label") or "").strip()
 
+        if label.casefold() in {"unknown", "unknown speaker", "speaker_unknown", "unresolved"}:
+            label = ""
+        if role != 'unknown':
+            label = labels[role]
         if not label:
             if role != "unknown":
                 label = labels[role]
             elif speaker_id:
-                label = f"Speaker {speaker_id}"
+                match = re.fullmatch(r"SPEAKER_(\d+)", str(speaker_id), re.I)
+                label = f"Speaker {int(match.group(1)) + 1}" if match else f"Speaker {speaker_id}"
             else:
                 label = labels["unknown"]
 

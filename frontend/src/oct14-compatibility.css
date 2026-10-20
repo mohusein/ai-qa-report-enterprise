@@ -121,3 +121,31 @@
 
 /* Fill the available width when legacy calibration cards are absent. */
 .calibration-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+
+/* Keep navigation readable in smaller browser windows and at browser zoom. */
+.app-shell.oct14-restoration .nav-sidebar .workspace-nav { max-height:none; }
+.app-shell.oct14-restoration .nav-sidebar .sidebar-filters { min-height:0; overflow-y:auto; }
+@media (max-width:1100px) {
+  .app-shell.oct14-restoration,
+  .app-shell.oct14-restoration.sidebar-is-collapsed { display:block; width:100%; }
+  .app-shell.oct14-restoration .sidebar.nav-sidebar,
+  .app-shell.oct14-restoration .sidebar.nav-sidebar.collapsed {
+    position:sticky; top:0; left:0; z-index:40; width:100%; height:auto;
+    overflow:visible; padding:0; border-bottom:1px solid #334155;
+  }
+  .app-shell.oct14-restoration .nav-sidebar .brand-lockup,
+  .app-shell.oct14-restoration .nav-sidebar .sidebar-foot,
+  .app-shell.oct14-restoration .nav-sidebar .workspace-nav .eyebrow,
+  .app-shell.oct14-restoration .nav-sidebar .workspace-nav .nav-icon { display:none!important; }
+  .app-shell.oct14-restoration .nav-sidebar .workspace-nav {
+    display:flex; flex-wrap:wrap; width:100%; max-height:none;
+    overflow:visible; gap:4px; padding:8px!important;
+  }
+  .app-shell.oct14-restoration .nav-sidebar .workspace-nav button {
+    flex:0 1 auto; width:auto; min-width:0; justify-content:center;
+    padding:0 12px!important; white-space:nowrap;
+  }
+  .app-shell.oct14-restoration .nav-sidebar .workspace-nav .nav-label { display:inline!important; }
+  .app-shell.oct14-restoration .nav-sidebar .sidebar-filters { display:block; max-height:180px; overflow-y:auto; }
+  .app-shell.oct14-restoration .main-content { grid-column:auto; width:100%; min-width:0; }
+}

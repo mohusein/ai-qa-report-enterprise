@@ -1,4 +1,6 @@
-import TransferQAPage from "./TransferQAPage";
+import TransferQa from "./TransferQa";
+import ScoreReview from "./ScoreReview";
+import RegradeHint from "./RegradeHint";
 import { dashboardPresentation, filterPresentation } from "./dashboardPresentation";
 import type { ReactNode } from "react";
 import { FormEvent, useEffect, useRef, useState } from "react";
@@ -240,7 +242,7 @@ function Sidebar({
       <nav className="workspace-nav" aria-label="Workspace">
         {!collapsed && <p className="eyebrow">WORKSPACE</p>}
         {NAV_ITEMS.map(([key, icon, label]) => (
-          <button key={key} title={label} className={page === key ? "active" : ""} onClick={() => setPage(key as Page)}>
+          <button key={key} title={label} aria-label={label} aria-current={page === key ? "page" : undefined} className={page === key ? "active" : ""} onClick={() => setPage(key as Page)}>
             <span className="nav-icon" aria-hidden="true">{icon}</span><span className="nav-label">{label}</span>
           </button>
         ))}
@@ -307,7 +309,7 @@ function DispositionCard({ items }: { items: MetricPoint[] }) {
 function TopFilters({ filters, setFilters, options }: { filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
   const set = (key: keyof Filters, value: string) => setFilters({ ...filters, [key]: value });
   const selects: Array<[keyof Filters, string, string[]]> = [
-    ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns],
+    ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns.filter(value => value.replaceAll("_", " ").trim().replace(/\s+/g, " ").toLowerCase() !== "16600 va")],
     ["agent", "Agent", options.agents], ["team", "Team", options.teams],
     ["result", "Grade / Status", options.results], ["client", "Client", options.clients],
     ["raw_disposition", "Raw disposition", options.raw_dispositions],
@@ -651,14 +653,21 @@ function formatSpeaker(value?: string | null) {
 
 
 
+type RegradeCapabilities = { writes_enabled: boolean; authentication_required?: boolean; runner_ready?: boolean; runner_suspended?: boolean; reason?: string };
+
 function RegradePage() {
   const [job, setJob] = useState<RegradeJob>({ status: "not_started", counts: {} });
-  const [capabilities, setCapabilities] = useState<{ writes_enabled: boolean; reason?: string } | null>(null);
+  const [capabilities, setCapabilities] = useState<RegradeCapabilities | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [message, setMessage] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [selection, setSelection] = useState<"all" | "count">("all");
+  const [quantity, setQuantity] = useState("1");
+  const [available, setAvailable] = useState<number | null>(null);
   const pending = useRef(false);
   const alive = useRef(false);
   const jobId = useRef<number | undefined>();
@@ -667,7 +676,8 @@ function RegradePage() {
     const requestedRevision = revision.current;
     const suffix = jobId.current ? `?job_id=${jobId.current}` : "";
     const current = await api<RegradeJob>(`/api/v1/admin/regrade${suffix}`);
-    if (alive.current && requestedRevision === revision.current) { setJob(current); jobId.current = current.job_id; }
+    if (alive.current && requestedRevision === revision.current) { setJob(current); jobId.current = current.job_id;
+      if (typeof current.available_recordings === "number") setAvailable(current.available_recordings); }
   };
   useEffect(() => {
     alive.current = true;
@@ -684,7 +694,7 @@ function RegradePage() {
         if (!cancelled) { setLoading(false); timer = window.setTimeout(load, 5000); }
       }
     };
-    api<{ writes_enabled: boolean; reason?: string }>("/api/v1/admin/regrade/capabilities")
+    api<RegradeCapabilities>("/api/v1/admin/regrade/capabilities")
       .then((value) => { if (!cancelled) setCapabilities(value); })
       .catch(() => { if (!cancelled) setCapabilities({ writes_enabled: false, reason: "This server does not expose regrading permissions. Controls remain unavailable until the server supports regrading." }); });
     void load();
@@ -692,26 +702,43 @@ function RegradePage() {
   }, []);
   const count = (name: string) => Number(job.counts?.[name] || 0);
   const active = ["running", "paused"].includes(job.status);
+  const resumable = job.status === "paused" || (job.status === "running" && job.runner_suspended === true);
+  const requestedCount = selection === "all" ? available : Number(quantity);
+  const quantityError = available === null ? "Refresh status to load the current available count."
+    : available === 0 ? "No calls are currently available. Calls reserved by active jobs are excluded."
+    : selection === "count" && (!quantity.trim() || !Number.isInteger(Number(quantity)) || Number(quantity) < 1 || Number(quantity) > available)
+      ? `Enter a whole number from 1 to ${available.toLocaleString()}. The count cannot be below 1 or above the available calls.` : "";
   const writable = capabilities?.writes_enabled === true && !loading && !error && !busy;
-  async function run(value: "sample" | "full" | "pause" | "resume" | "retry_failed") {
+  const canRun = writable && capabilities?.runner_ready !== false;
+  const unavailable = !capabilities ? "Checking regrading permissions."
+    : capabilities.authentication_required ? "Sign in with your QA reviewer account to enable this control."
+    : !capabilities.writes_enabled ? capabilities.reason || "Reviewer permission is required."
+    : loading ? "Wait for the status refresh to finish."
+    : error ? "Refresh status to load a current job before using this control."
+    : busy ? "Wait for the current request to finish." : "";
+  const runnerUnavailable = unavailable || (capabilities?.runner_ready === false ? "The regrade runner is not ready. Refresh status shortly." : "");
+  const tip = (description: string, reason = "") => reason ? `${description} Currently unavailable: ${reason}` : description;
+
+  async function run(value: "sample" | "full" | "pause" | "resume" | "retry_failed" | "stop") {
     if (!writable || pending.current) return;
-    if (["pause", "resume", "retry_failed"].includes(value) && !job.job_id) return;
+    if ((value === "sample" || value === "full") && quantityError) { setActionError(quantityError); return; }
+    if (["pause", "resume", "retry_failed", "stop"].includes(value) && !job.job_id) return;
     pending.current = true;
     revision.current += 1;
     setBusy(value); setActionError(""); setMessage("");
     try {
       if (value === "sample" || value === "full") {
         const result = await api<RegradeJob>("/api/v1/admin/regrade", {
-          method: "POST", body: JSON.stringify({ batch_size: 10, sample: value === "sample" }),
+          method: "POST", body: JSON.stringify({ batch_size: 10, sample: value === "sample", max_recordings: selection === "count" ? Number(quantity) : undefined }),
         });
         if (!alive.current) return;
         jobId.current = result.job_id;
         setJob({ ...result, counts: result.counts || {} });
-        setMessage(value === "sample" ? "Representative sample queued." : "Full eligible regrade queued.");
+        setMessage(result.already_running ? "An existing regrade job is already active. Its current status is shown below." : result.eligible_recordings === 0 ? "No eligible calls remain for this grading version." : value === "sample" ? "Representative sample queued for processing." : "Full eligible regrade queued for processing.");
       } else {
         await api(`/api/v1/admin/regrade/${job.job_id}/action`, { method: "POST", body: JSON.stringify({ action: value }) });
         if (!alive.current) return;
-        setMessage(value === "pause" ? "Regrade paused. Any call already processing may finish." : value === "resume" ? "Regrade resumed." : "Failed calls queued for retry.");
+        setMessage(value === "stop" ? "Regrade stopped. Remaining work was cancelled and saved results were kept. A call already processing may finish." : value === "pause" ? "Regrade paused. Any call already processing may finish." : value === "resume" ? "Regrade resumed." : "Failed calls queued for retry.");
       }
       await refreshStatus();
     } catch (err) {
@@ -724,31 +751,73 @@ function RegradePage() {
   async function refresh() {
     if (pending.current) return;
     setLoading(true); setActionError("");
-    try { await refreshStatus(); setError(""); }
+    try { await refreshStatus(); setCapabilities(await api<RegradeCapabilities>("/api/v1/admin/regrade/capabilities")); setError(""); }
     catch (err) { setError(err instanceof Error ? err.message : "Regrade status unavailable."); }
     finally { if (alive.current) setLoading(false); }
   }
+  async function signIn(event: FormEvent) {
+    event.preventDefault();
+    if (pending.current) return;
+    pending.current = true; setBusy("signin"); setActionError("");
+    try {
+      await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
+      const available = await api<RegradeCapabilities>("/api/v1/admin/regrade/capabilities");
+      if (!alive.current) return;
+      setCapabilities(available); setPassword("");
+      setMessage(available.writes_enabled ? "Signed in. Regrading controls are ready." : available.reason || "Reviewer permission is required.");
+      await refreshStatus();
+    } catch (err) {
+      if (alive.current) setActionError(err instanceof Error ? err.message : "Sign-in failed.");
+    } finally {
+      pending.current = false;
+      if (alive.current) setBusy("");
+    }
+  }
   return <section className="subpage">
     <PageIntro title="Timestamp evidence regrading" copy="Regrade XFER calls using stored timestamp evidence and preserved audit history." />
-    {capabilities && !capabilities.writes_enabled && <div className="pipeline-note" role="status"><b>Regrading is unavailable on this server.</b> {capabilities.reason || "The dashboard is read-only. Regrading controls require a writable regrade service and a running worker."}</div>}
+    {capabilities && !capabilities.writes_enabled && <div className="pipeline-note" role="status"><b>{capabilities.authentication_required ? "Sign in to use regrading." : "Regrading controls unavailable."}</b> {capabilities.reason || "The dashboard is read-only. Regrading controls require a writable regrade service and a running worker."}</div>}
+    {capabilities?.authentication_required && <form className="panel" onSubmit={(event) => void signIn(event)}>
+      <h3>QA reviewer sign-in</h3>
+      <label>Username<input name="username" title="Your existing QA reviewer username." autoComplete="username" value={username} disabled={!!busy} onChange={(event) => setUsername(event.target.value)} /></label>
+      <label>Password<input name="password" title="Your QA dashboard password. Signing in enables authorized regrade actions." type="password" autoComplete="current-password" value={password} disabled={!!busy} onChange={(event) => setPassword(event.target.value)} /></label>
+      <button type="submit" disabled={!!busy || !username.trim() || !password}>{busy === "signin" ? "Signing in…" : "Sign in"}</button>
+    </form>}
     {!capabilities && <p role="status">Checking regrading availability…</p>}
+    {capabilities?.runner_ready && <p role="status">{job.runner_suspended ? "Existing work is suspended. Use Resume to continue it or Stop to cancel the remaining work." : "Regrade runner ready. Jobs started here will be processed automatically."}</p>}
     <div className="summary-grid" aria-busy={loading}>
-      <Metric label="Eligible" value={loading && !job.job_id ? "—" : String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} />
-      <Metric label="Progress" value={`${job.progress_percentage || 0}%`} detail={job.status.replaceAll("_", " ")} />
-      <Metric label="Completed" value={String(count("completed"))} detail={`${count("review_required")} review required`} />
-      <Metric label="Failed" value={String(count("failed"))} detail={`${count("queued")} queued · ${count("processing")} processing`} />
+      <RegradeHint metric label="Eligible" text="Calls selected for the displayed job, out of all evaluated calls recorded when it was created. This is not a fresh eligibility preview."><Metric label="Eligible" value={loading && !job.job_id ? "—" : String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} /></RegradeHint>
+      <RegradeHint metric label="Progress" text="Percentage of job items finished, including completed, skipped, failed, and review-required calls. 100% does not mean every call passed QA."><Metric label="Progress" value={`${job.progress_percentage || 0}%`} detail={job.status.replaceAll("_", " ")} /></RegradeHint>
+      <RegradeHint metric label="Completed" text="Calls successfully regraded. This is processing completion, not the number of QA PASS results. Calls needing human review are counted separately."><Metric label="Completed" value={String(count("completed"))} detail={`${count("review_required")} review required`} /></RegradeHint>
+      <RegradeHint metric end label="Failed" text="Calls whose regrade attempt failed. Queued calls are waiting; processing calls are currently being worked on. Retry failed queues failed attempts again."><Metric label="Failed" value={String(count("failed"))} detail={`${count("queued")} queued · ${count("processing")} processing`} /></RegradeHint>
     </div>
     <section className="panel">
-      <div className="connector-heading"><h3>Regrade controls</h3><button onClick={() => void refresh()} disabled={loading || !!busy}>{loading ? "Refreshing…" : "Refresh status"}</button></div>
+      <div className="connector-heading"><h3>Regrade controls</h3><RegradeHint label="Refresh status" end text="Read the latest counts, job status, permissions, and runner availability. This does not start or restart a regrade. The page also checks job progress automatically."><button onClick={() => void refresh()} disabled={loading || !!busy}>{loading ? "Refreshing…" : "Refresh status"}</button></RegradeHint></div>
       <p>Run and validate a representative sample before starting the complete eligible population.</p>
       {job.job_id && <p>Job #{job.job_id} · {job.status.replaceAll("_", " ")}</p>}
-      <div className="review-actions" aria-busy={!!busy}>
-        <button className="primary" disabled={!writable || active} onClick={() => void run("sample")}>{busy === "sample" ? "Starting sample…" : "Start sample"}</button>
-        <button disabled={!writable || !job.job_id || job.status !== "running"} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>
-        <button disabled={!writable || !job.job_id || job.status !== "paused"} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>
-        <button disabled={!writable || !job.job_id || !count("failed") || job.status === "running"} onClick={() => void run("retry_failed")}>{busy === "retry_failed" ? "Queueing retries…" : "Retry failed"}</button>
-        <button disabled={!writable || active} onClick={() => void run("full")}>{busy === "full" ? "Starting regrade…" : "Start full regrade"}</button>
+      <div className="regrade-count-fields">
+        <label>Available to regrade<input aria-label="Available to regrade" value={available === null ? "Loading…" : available.toLocaleString()} readOnly aria-describedby="regrade-count-help" /></label>
+        <label>How many to regrade<select aria-label="How many to regrade" value={selection} disabled={!!busy || active} onChange={(event) => setSelection(event.target.value as "all" | "count")}>
+          <option value="all">All available</option><option value="count">Choose a number</option>
+        </select></label>
+        <RegradeHint label="Number to regrade" end text="Choose All available to use the complete available pool, or Choose a number to enter a limit. The number must be a whole number from 1 through the currently available count. The server checks the limit again when you start.">
+          <label>Number to regrade<input aria-label="Number to regrade" type="number" min={1} max={available ?? undefined} step={1} inputMode="numeric"
+            value={selection === "all" ? available ?? "" : quantity} readOnly={selection === "all"} disabled={!!busy || active || available === null || available === 0}
+            aria-invalid={selection === "count" && !!quantityError} aria-describedby="regrade-count-help"
+            onChange={(event) => setQuantity(event.target.value)} /></label>
+        </RegradeHint>
       </div>
+      <p id="regrade-count-help" role="status">{quantityError || `Valid range: 1–${available?.toLocaleString()} calls. ${requestedCount?.toLocaleString()} selected. Availability is checked again when the job starts.`}</p>
+      {count("cancelled") > 0 && <p>{count("cancelled").toLocaleString()} calls cancelled. Saved regrade results are retained.</p>}
+
+      <div className="review-actions" aria-busy={!!busy}>
+        <RegradeHint label="Start sample" text={tip("Queue a representative sample of up to 12 eligible XFER calls within your selected count, across calibrations and previous results. Use it to check grading before a full run.", runnerUnavailable || (active ? "A job is already running or paused. Finish or stop it before starting another." : quantityError))}><button className="primary" disabled={!canRun || active || !!quantityError} onClick={() => void run("sample")}>{busy === "sample" ? "Starting sample…" : "Start sample"}</button></RegradeHint>
+        <RegradeHint label="Pause" text={tip("Stop taking new calls from this job. A call already processing may finish; queued work is kept for Resume.", unavailable || (!job.job_id ? "There is no job to pause." : job.status !== "running" ? "Pause is available only while a job is running." : ""))}><button disabled={!writable || !job.job_id || job.status !== "running"} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button></RegradeHint>
+        <RegradeHint label="Stop" text={tip("Stop this job and cancel its remaining queued calls. Saved grades and audit history are kept. A call already processing may finish. A stopped job cannot be resumed; start a new job to regrade remaining calls.", unavailable || (!job.job_id || !active ? "There is no running or paused job to stop." : ""))}><button className="regrade-stop" disabled={!writable || !job.job_id || !active} onClick={() => void run("stop")}>{busy === "stop" ? "Stopping…" : "Stop"}</button></RegradeHint>
+        <RegradeHint label="Resume" text={tip("Continue the same paused job from its remaining queue, without creating a new job.", runnerUnavailable || (!job.job_id ? "There is no job to resume." : !resumable ? "Resume is available only for paused or suspended work." : ""))}><button disabled={!canRun || !job.job_id || !resumable} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button></RegradeHint>
+        <RegradeHint label="Retry failed" text={tip("Queue only failed calls in this job for another attempt. Completed calls are not queued again.", runnerUnavailable || (!job.job_id ? "There is no job to retry." : job.status === "stopped" ? "Stopped jobs cannot be retried. Start a new job instead." : !count("failed") ? "This job has no failed calls." : job.status === "running" ? "Pause the job before retrying failed calls." : ""))}><button disabled={!canRun || !job.job_id || !count("failed") || job.status === "running" || job.status === "stopped"} onClick={() => void run("retry_failed")}>{busy === "retry_failed" ? "Queueing retries…" : "Retry failed"}</button></RegradeHint>
+        <RegradeHint end label="Start full regrade" text={tip("Queue your selected number of eligible XFER calls not yet graded with this grading version. Choose All available to run the complete pool. Calls are processed automatically using the configured grading provider, and previous grades remain in audit history. Grading uses API credits.", runnerUnavailable || (active ? "A job is already running or paused. Finish or stop it before starting another." : quantityError))}><button disabled={!canRun || active || !!quantityError} onClick={() => void run("full")}>{busy === "full" ? "Starting regrade…" : "Start full regrade"}</button></RegradeHint>
+      </div>
+      {(job.runner_error || (capabilities?.writes_enabled && capabilities.runner_ready === false)) && <p className="form-error" role="alert">{job.runner_error || capabilities?.reason || "The regrade runner is not ready. Refresh status shortly."}</p>}
       {(error || actionError) && <p className="form-error" role="alert">{error || actionError}</p>}
       {message && <p className="success-text" role="status">{message}</p>}
     </section>
@@ -1004,6 +1073,10 @@ function Drawer({
               </section>
             )}
             {message && <p className={reviewError ? "form-error" : "success-text"}>{message}</p>}
+            <ScoreReview key={id} evaluationId={id} onSaved={() => {
+              api<Evaluation>(`/api/v1/evaluations/${id}`).then(setItem).catch(() => {});
+              onReviewed();
+            }} />
           </>
         )}
       </aside>
@@ -1268,7 +1341,7 @@ function App() {
         {page === "calibrations" && <section className="subpage"><PageIntro title="Calibrations" copy="Active dialer-specific grading calibrations." /><div className="calibration-grid">{dashboard.calibrations.map((item) => <article className="calibration-card" key={item.dialer}><b>{item.dialer}</b><h3>{item.program} calibration</h3><p>{item.evaluated} evaluated calls</p><small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small></article>)}</div></section>}
         {page === "reports" && <section className="subpage"><PageIntro title="Reports" copy="Filtered evaluations ready for detailed inspection and export workflows." /><EvaluationRows items={calls} onOpen={setSelected} /></section>}
         {page === "settings" && <section className="subpage"><PageIntro title="Settings" copy="Operational controls remain protected by the existing backend authorization." /><div className="settings-links"><button onClick={() => setPage("intake")}>Dialer intake</button><button onClick={() => setPage("regrade")}>Timestamp regrading</button></div></section>}
-        {page === "transfers" && <TransferQAPage />}
+        {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "intake" && <IntakePage />}
         {page === "regrade" && <RegradePage />}
       </main>

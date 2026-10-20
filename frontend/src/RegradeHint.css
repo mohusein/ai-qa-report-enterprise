@@ -1,0 +1,24 @@
+.regrade-hint { position:relative; display:inline-flex; min-width:0; border-radius:8px; }
+.regrade-hint:focus-visible { outline:2px solid #6258e8; outline-offset:4px; }
+.regrade-hint-marker { position:absolute; top:-7px; right:-6px; display:grid; place-items:center; width:18px; height:18px; border:1px solid #c9c8f1; border-radius:50%; background:#f1f0ff; color:#5144bc; font-size:11px; font-weight:700; line-height:1; pointer-events:none; }
+.regrade-hint-popup { display:none; position:absolute; bottom:calc(100% + 9px); left:0; z-index:100; width:max-content; max-width:min(330px, calc(100vw - 48px)); padding:12px 14px; border-radius:9px; background:#202a43; color:#fff; box-shadow:0 8px 24px #18254435; font-size:13px; font-weight:400; line-height:1.5; text-align:left; white-space:normal; }
+.regrade-hint-popup::after { content:""; position:absolute; top:100%; left:14px; border:6px solid transparent; border-top-color:#202a43; }
+.regrade-hint-popup::before { content:""; position:absolute; top:100%; left:0; right:0; height:10px; }
+.regrade-hint:hover > .regrade-hint-popup, .regrade-hint:focus-within > .regrade-hint-popup { display:block; }
+.regrade-hint[data-dismissed="true"] > .regrade-hint-popup { display:none; }
+.regrade-hint--metric { display:block; }
+.regrade-hint--metric > .metric-card { height:100%; }
+.regrade-hint--metric > .regrade-hint-marker { top:12px; right:12px; }
+.regrade-hint--end > .regrade-hint-popup { right:0; left:auto; }
+.regrade-hint--end > .regrade-hint-popup::after { left:auto; right:14px; }
+.review-actions:has(> .regrade-hint) { gap:16px; flex-wrap:wrap; }
+.summary-grid:has(> .regrade-hint--metric) { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin-bottom:24px; }
+@media(max-width:1100px) { .summary-grid:has(> .regrade-hint--metric) { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) { .summary-grid:has(> .regrade-hint--metric) { grid-template-columns:1fr; } }
+.regrade-count-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:20px 0 12px; }
+.regrade-count-fields label { display:flex; flex-direction:column; gap:7px; width:100%; font-size:13px; color:#48566e; }
+.regrade-count-fields input, .regrade-count-fields select { width:100%; min-height:42px; padding:9px 12px; border:1px solid #cfd7e8; border-radius:8px; background:#fff; color:#202a43; font:inherit; }
+.regrade-count-fields input[readonly] { background:#f4f6fb; }
+.regrade-count-fields input[aria-invalid="true"] { border-color:#c33939; outline-color:#c33939; }
+.review-actions button.regrade-stop { color:#b4232d; border-color:#efb6bc; background:#fff4f5; }
+@media(max-width:850px) { .regrade-count-fields { grid-template-columns:1fr; } }

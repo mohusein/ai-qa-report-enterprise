@@ -2,7 +2,7 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 export class ApiError extends Error { constructor(public status:number, message:string){ super(message); } }
 export async function api<T>(path:string, options:RequestInit={}):Promise<T>{
   const response=await fetch(`${API_BASE}${path}`,{...options,credentials:"include",headers:{"Content-Type":"application/json",...(options.headers||{})}});
-  if(!response.ok){let message="Request failed";try{message=(await response.json()).detail||message}catch{}throw new ApiError(response.status,message)}
+  if(!response.ok){let message="Request failed";try{const detail=(await response.json()).detail;message=typeof detail==="string"?detail:Array.isArray(detail)?detail.map((item:{msg?:string})=>item.msg||"Invalid field value").join("; "):message}catch{}throw new ApiError(response.status,message)}
   return response.json() as Promise<T>;
 }
 export const audioUrl=(id:number,token?:string)=>`${API_BASE}/api/v1/recordings/${id}/audio${token?`?token=${encodeURIComponent(token)}`:""}`;

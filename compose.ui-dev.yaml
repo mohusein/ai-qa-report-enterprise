@@ -1,0 +1,74 @@
+name: qa-ui-dev
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: qa_local
+      POSTGRES_USER: qa_local
+      POSTGRES_PASSWORD: local_preview_only
+    volumes:
+      - local_database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qa_local -d qa_local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  api:
+    build:
+      context: ./deploy
+      dockerfile: Dockerfile.local
+    env_file:
+      - path: ./artifacts/local-dev/api.env
+        format: raw
+    environment:
+      DATABASE_URL: postgresql://qa_local:local_preview_only@database:5432/qa_local
+      INGEST_DIR: /app/ingested_audio
+      SPEAKER_PREVIEW_DIR: /data/state/speakers
+      SPEAKER_PREVIEW_BACKGROUND_PROCESS: "true"
+      TRANSFER_QA_REPORT_URL: http://127.0.0.1:8502/api/v1/transfer-qa
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - .:/app:ro
+      - ./artifacts/local-dev/audio:/app/ingested_audio:ro
+      - ./artifacts/local-dev/audio:/home/jason/qa-report/ingested_audio:ro
+      - local_state:/data/state
+    ports:
+      - "127.0.0.1:8507:8502"
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8502/health', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 10
+      start_period: 60s
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    ports:
+      - "127.0.0.1:5175:5173"
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8502
+      VITE_USE_POLLING: "true"
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/transfer-preview.html:/app/transfer-preview.html:ro
+      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
+      - ./frontend/tailwind.config.js:/app/tailwind.config.js:ro
+      - ./frontend/postcss.config.js:/app/postcss.config.js:ro
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/transfer-preview.html').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+volumes:
+  local_database:
+  local_state:

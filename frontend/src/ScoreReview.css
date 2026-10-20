@@ -1,0 +1,6 @@
+.score-review-comparison{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:20px 0}
+.score-review-comparison>div{padding:16px;border:1px solid #dce3ed;border-radius:12px;background:#f8fafc}
+.score-review-comparison dt{font-size:12px;color:#53647b}.score-review-comparison dd{margin:8px 0 0;font-size:25px;font-weight:700;color:#18263d}
+.score-review-comparison .score-review-final{background:#eef2ff;border-color:#c7d2fe}.score-review-final dd{color:#4338ca}
+.score-review form{display:grid;gap:9px}.score-review input,.score-review textarea{width:100%;padding:11px;border:1px solid #bdc9d9;border-radius:8px;font:inherit}.score-review input{max-width:180px}.score-review textarea{min-height:85px;resize:vertical}.score-review form button{justify-self:start;margin:8px 0 16px}.score-review small{color:#64748b}.score-change{padding:14px 0;border-top:1px solid #e2e8f0}.score-change p{white-space:pre-wrap}
+@media(max-width:540px){.score-review-comparison{grid-template-columns:1fr}}

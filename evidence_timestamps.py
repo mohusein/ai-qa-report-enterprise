@@ -5,7 +5,6 @@ import re
 from typing import Any, Iterable
 import math
 
-from tests.test_debt_range_calibration import metadata
 
 
 def _spoken(value: object) -> str:

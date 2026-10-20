@@ -1,4 +1,5 @@
 export type Call = {
+  transfer_final_decision?: "PASS" | "FAIL" | null;
   evaluation_id: number;
   call_uuid: string;
   call_group_id?: string;
@@ -149,7 +150,7 @@ export type SystemStatus = {
 };
 export type RegradeJob = {
   job_id?: number; status: string; total_recordings?: number; eligible_recordings?: number;
-  progress_percentage?: number; counts: Record<string, number>; grading_version?: string;
+  progress_percentage?: number; counts: Record<string, number>; grading_version?: string; already_running?: boolean; runner_ready?: boolean; runner_error?: string; available_recordings?: number; runner_suspended?: boolean;
 };
 export type ConnectorHealth = {
   connectors: Record<string, {

@@ -9,7 +9,6 @@ import sqlite3
 from uuid import uuid4
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
-from db import fetch_worker_metrics_snapshots
 
 import config
 
