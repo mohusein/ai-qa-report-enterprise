@@ -55,16 +55,14 @@ services:
       VITE_API_PROXY_TARGET: http://api:8502
       VITE_USE_POLLING: "true"
     volumes:
-      - ./frontend/src:/app/src:ro
-      - ./frontend/index.html:/app/index.html:ro
-      - ./frontend/transfer-preview.html:/app/transfer-preview.html:ro
-      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
-      - ./frontend/tailwind.config.js:/app/tailwind.config.js:ro
-      - ./frontend/postcss.config.js:/app/postcss.config.js:ro
+      # Directory mounts follow files replaced by Git checkout. Individual
+      # file mounts can retain a stale config after switching branches.
+      - ./frontend:/app
+      - frontend_dependencies:/app/node_modules
     init: true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/transfer-preview.html').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "Promise.all(['/', '/health'].map(p=>fetch('http://127.0.0.1:5173'+p).then(r=>{if(!r.ok)throw Error('Preview unavailable')}))).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -72,3 +70,4 @@ services:
 volumes:
   local_database:
   local_state:
+  frontend_dependencies:

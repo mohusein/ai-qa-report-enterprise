@@ -4,6 +4,8 @@ Open http://127.0.0.1:5175/ for the complete portal. The standalone Transfer QA 
 
 The `qa-ui-dev` Compose project runs the React frontend, the complete FastAPI API, and a separate PostgreSQL database. It contains a consistent snapshot of the remote database and all 3,267 recording files copied on October 20, 2026. Local edits reload through Vite and Uvicorn polling; no commit or GitHub push is needed. Data changes affect only this local copy. Existing unrelated Docker containers and production services are unchanged. Ingestion and synchronization workers are not started.
 
+The frontend mounts its source directory as a whole so Git file replacements are visible inside Docker. Vite needs this mount writable for its temporary configuration bundle; dependencies remain in a separate Docker volume. Its health check verifies both the frontend page and the proxied backend `/health` endpoint. After frontend dependency changes, run `docker compose --env-file deploy/ui-preview.defaults -f compose.ui-dev.yaml exec frontend npm ci` and restart the frontend.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action start
 powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action status
