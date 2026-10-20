@@ -1,3 +1,4 @@
+import EvaluationBrowser from "./EvaluationBrowser";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
 import ScoreReview from "./ScoreReview";
@@ -1362,9 +1363,9 @@ function App() {
             : <section className="section-block"><h2>Transferred calls</h2><p role="status">{!overviewCallsVisible ? "Call records load as you reach this section." : callsState === "error" ? "Call records could not be loaded. Refresh data to retry." : "Loading call records…"}</p></section>}
         </div>
         </>}
-        {page === "evaluations" && <section className="subpage">
+        {page === "evaluations" && <section className="subpage evaluation-page">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
-          <EvaluationRows items={calls} onOpen={setSelected} />
+          <EvaluationBrowser items={calls} state={callsState} onOpen={setSelected} onRefresh={() => setRefreshKey(value => value + 1)} badge={value => <Badge value={value} />} />
         </section>}
         {page === "review" && <section className="subpage">
           <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />

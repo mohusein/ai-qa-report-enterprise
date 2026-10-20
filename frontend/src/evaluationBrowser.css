@@ -1,0 +1,32 @@
+.oct14-restoration .evaluation-page{max-width:1400px;width:100%;margin:0 auto}
+.oct14-restoration .evaluation-results-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:24px 0 18px}
+.oct14-restoration .evaluation-results-heading h3{font-size:20px;margin:0 0 6px;color:#172b4d}
+.oct14-restoration .evaluation-results-heading p{margin:0;font-size:13px;color:#58677a;line-height:1.5}
+.oct14-restoration .evaluation-browser button{border:1px solid #d8dfeb;border-radius:8px;padding:10px 14px;font:inherit;font-size:13px;cursor:pointer}
+.oct14-restoration .evaluation-refresh{background:#fff;color:#344563;white-space:nowrap}
+.oct14-restoration .evaluation-refresh:disabled{opacity:.5;cursor:default}
+.oct14-restoration .evaluation-cards{display:grid;gap:18px}
+.oct14-restoration .evaluation-card{min-width:0;padding:22px 24px;border:1px solid #dce2ed;border-radius:14px;background:#fff;color:#243249;box-shadow:0 2px 5px #182d4b05}
+.oct14-restoration .evaluation-card>header{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+.oct14-restoration .evaluation-lead{font-size:12px;font-weight:600;color:#5b607a;margin:0 0 5px}
+.oct14-restoration .evaluation-card h4{font-size:18px;line-height:1.4;margin:0;overflow-wrap:anywhere}
+.oct14-restoration .evaluation-grade{display:flex;flex-direction:column;gap:8px;align-items:flex-end;flex-shrink:0}
+.oct14-restoration .evaluation-grade>span:first-child{font-size:11px;color:#59687c}
+.oct14-restoration .evaluation-card dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 24px;margin:20px 0}
+.oct14-restoration .evaluation-card dl>div{min-width:0}
+.oct14-restoration .evaluation-card dt{font-size:11px;color:#59687c;margin-bottom:5px}
+.oct14-restoration .evaluation-card dd{font-size:13px;line-height:1.5;margin:0;overflow-wrap:anywhere}
+.oct14-restoration .evaluation-findings{background:#f7f8fc;padding:14px 16px;border-radius:9px}
+.oct14-restoration .evaluation-findings h5{font-size:12px;margin:0 0 7px;color:#344563}
+.oct14-restoration .evaluation-findings p,.oct14-restoration .evaluation-findings summary{font-size:13px;line-height:1.65;color:#46566e;margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.oct14-restoration .evaluation-findings summary{cursor:pointer}
+.oct14-restoration .evaluation-findings summary b{display:block;font-size:12px;color:#5146bd;margin-top:5px}
+.oct14-restoration .evaluation-findings details[open] summary span{display:none}
+.oct14-restoration .evaluation-findings details[open] p{margin-top:10px}
+.oct14-restoration .evaluation-card footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:16px;font-size:11px;color:#59687c}
+.oct14-restoration .evaluation-card footer button{background:#6155df;color:#fff;border-color:#6155df;font-weight:600}
+.oct14-restoration .evaluation-browser :is(button,summary):focus-visible{outline:3px solid #9f9aff;outline-offset:3px}
+.oct14-restoration .evaluation-message{padding:28px;background:#fff;border:1px solid #dce2ed;border-radius:14px;font-size:14px;color:#46566e}
+.oct14-restoration .evaluation-message h4{margin:0 0 8px}.oct14-restoration .evaluation-message p{margin:0}
+@media(max-width:1000px){.oct14-restoration .evaluation-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:500px){.oct14-restoration .evaluation-card{padding:18px 16px}.oct14-restoration .evaluation-card>header{flex-direction:column}.oct14-restoration .evaluation-grade{align-items:flex-start}.oct14-restoration .evaluation-results-heading{flex-direction:column}.oct14-restoration .evaluation-card footer{align-items:flex-start;flex-direction:column}}
