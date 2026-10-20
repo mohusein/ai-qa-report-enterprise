@@ -149,3 +149,15 @@
   .app-shell.oct14-restoration .nav-sidebar .sidebar-filters { display:block; max-height:180px; overflow-y:auto; }
   .app-shell.oct14-restoration .main-content { grid-column:auto; width:100%; min-width:0; }
 }
+
+.grading-budget { margin-top: 20px; padding: 16px; border: 1px solid #ccd6de; border-radius: 8px; }
+.budget-table { overflow-x: auto; }
+.budget-table table { width: 100%; text-align: left; border-collapse: collapse; font-size: 13px; }
+.budget-table th, .budget-table td { padding: 10px; border-bottom: 1px solid #dce2e8; white-space: nowrap; }
+.grading-budget small { line-height: 1.6; }
+.cost-details { margin-top: 16px; }
+.cost-details summary, .development-mode-host details > summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.grading-budget > h3 { margin-top: 0; }
+.grading-budget > label { display: block; margin: 16px 0 8px; }
+.grading-budget > .budget-table { margin-top: 20px; }
+.cost-basis { display: block; margin-top: 4px; font-weight: 400; color: #627084; }

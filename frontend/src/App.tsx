@@ -1002,6 +1002,8 @@ function Drawer({
             </section>
             <section className="panel">
               <p className="eyebrow">CRITERIA & EVIDENCE</p>
+              <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
+              <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
               {criteria.length ? (
                 criteria.map((criterion, index) => (
                   <details key={criterion.key || index} open={index === 0}>

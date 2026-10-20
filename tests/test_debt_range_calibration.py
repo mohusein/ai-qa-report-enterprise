@@ -15,7 +15,7 @@ def metadata(transcript):
     }
 
 
-def response(*, data_status="fail", data_reason="Debt amount varied", other_fail=None):
+def response(*, data_status="pass", data_reason="Debt amount varied", other_fail=None):
     criteria = []
     for criterion in PROFILES["DEBT"].criteria:
         status = data_status if criterion.criterion_id == "DEBT_DATA_ACCURACY" else (
@@ -24,16 +24,16 @@ def response(*, data_status="fail", data_reason="Debt amount varied", other_fail
         criteria.append({
             "criterion_id": criterion.criterion_id,
             "status": status,
-            "evidence": "complete connected customer conversation" if status == "pass" else "",
+            "evidence": "complete connected customer conversation",
             "rationale": data_reason if criterion.criterion_id == "DEBT_DATA_ACCURACY" else "test",
         })
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
-        content=json.dumps({"criteria": criteria, "summary": "Debt audit"})
+        content=json.dumps({"criteria": criteria, "branch_answers": {"current_enrollment": {"value": "no", "evidence": "Customer confirms no current enrollment"}, "comparison_interest": {"value": "yes", "evidence": "Customer wants to compare programs"}, "payment_status": {"value": "behind", "evidence": "Customer is behind on payments"}}, "summary": "Debt audit"})
     ))])
 
 
 def grade(monkeypatch, transcript, **response_options):
-    complete = "complete connected customer conversation. " + transcript
+    complete = "complete connected customer conversation. Customer confirms no current enrollment. Customer wants to compare programs. Customer is behind on payments. " + transcript
     model_response = response(**response_options)
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
         create=lambda **_: model_response,
@@ -92,6 +92,6 @@ def test_other_debt_qualification_requirements_still_evaluate_normally(monkeypat
 def test_other_data_accuracy_problem_is_not_hidden_by_in_range_debt(monkeypatch):
     result = grade(
         monkeypatch, "The customer has $15,000 in debt and the email was recorded incorrectly.",
-        data_reason="Email information was invented",
+        data_reason="Email information was invented", data_status="fail",
     )
     assert criterion(result, "DEBT_DATA_ACCURACY")["status"] == "fail"

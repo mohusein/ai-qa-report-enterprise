@@ -45,24 +45,27 @@ def _transcript_token_rate() -> float:
 
 
 def _grading_estimate_settings() -> dict:
-    # Standard pricing verified against official model documentation, 2026-10-15.
+    # Standard pricing verified against official model documentation, 2026-10-20.
     documented = config.QA_PROVIDER == 'openai' and config.QA_MODEL in {
         'gpt-5.4-mini', 'gpt-5.4-mini-2026-03-17'}
     local = config.QA_PROVIDER == 'ollama'
     try:
         input_raw = os.getenv('QA_UNCACHED_INPUT_RATE_PER_MILLION', '0' if local else '0.75' if documented else '')
         output_raw = os.getenv('QA_OUTPUT_RATE_PER_MILLION', '0' if local else '4.50' if documented else '')
+        cached_raw = os.getenv('QA_CACHED_INPUT_RATE_PER_MILLION', '0' if local else '0.075' if documented else '')
         input_rate = Decimal(input_raw) if input_raw else None
         output_rate = Decimal(output_raw) if output_raw else None
+        cached_rate = Decimal(cached_raw) if cached_raw else None
         prompt_tokens = int(os.getenv('DEV_GRADING_PROMPT_TOKEN_ESTIMATE', '2000'))
         output_tokens = int(os.getenv('DEV_GRADING_OUTPUT_TOKEN_ESTIMATE', '1000'))
         if prompt_tokens < 0 or output_tokens < 0 or any(
-            value is not None and (not value.is_finite() or value < 0) for value in [input_rate, output_rate]
+            value is not None and (not value.is_finite() or value < 0) for value in [input_rate, output_rate, cached_rate]
         ):
             raise ValueError('Invalid estimate settings')
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(503, 'Invalid grading cost estimate configuration.') from exc
     return {'input_rate': str(input_rate) if input_rate is not None else None,
+            'cached_input_rate': str(cached_rate) if cached_rate is not None else None,
             'output_rate': str(output_rate) if output_rate is not None else None,
             'prompt_tokens_per_call': prompt_tokens, 'output_tokens_per_call': output_tokens,
             'pricing_url': 'https://developers.openai.com/api/docs/models/gpt-5.4-mini' if documented else None}
@@ -81,6 +84,49 @@ def _call_estimate(seconds: float, transcript_tokens: int, settings: dict | None
             'estimated_transcription_cost': str(transcription),
             'estimated_grading_cost': str(grading) if grading is not None else None,
             'estimated_total_cost': str(transcription + grading) if grading is not None else None}
+
+
+def _budget_projection(estimate: dict, balance: Decimal) -> list[dict]:
+    """Use unrounded Decimal costs; capacity is rounded down to whole calls."""
+    projections = []
+    for bucket in estimate['categories']:
+        count = bucket['recordings']
+        minutes = {'short': 7.5, 'medium': 22.5, 'long': 45}[bucket['category']]
+        costs = bucket if count else _call_estimate(minutes * 60, math.ceil(minutes * _transcript_token_rate()))
+        divisor = count or 1
+        row = {'category': bucket['category'], 'sample_calls': count,
+               'estimate_basis': 'inventory_average' if count else 'duration_example',
+               'example_minutes': minutes if not count else None}
+        for label, key in [('transcription', 'estimated_transcription_cost'), ('grading', 'estimated_grading_cost'), ('total', 'estimated_total_cost')]:
+            raw = costs.get(key)
+            cost = Decimal(raw) / divisor if raw is not None else None
+            row[f'{label}_cost_per_call'] = str(cost) if cost is not None else None
+            row[f'{label}_calls_affordable'] = int(balance * divisor // Decimal(raw)) if cost is not None and cost > 0 else None
+            row[f'{label}_zero_api_cost'] = cost == 0 if cost is not None else False
+        projections.append(row)
+    return projections
+
+
+def _measured_grading(balance: Decimal) -> dict:
+    """Historical charges for the configured provider/model, including repeat requests."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            'SELECT call_id, request_cost, uncached_input_tokens, cached_input_tokens, output_tokens '
+            'FROM TokenCostRecords WHERE provider = ? AND model = ?',
+            (config.QA_PROVIDER, config.QA_MODEL),
+        ).fetchall()
+    finally:
+        conn.close()
+    calls = len({str(row['call_id']) for row in rows})
+    cost = sum((Decimal(str(row['request_cost'])) for row in rows), Decimal('0'))
+    average = cost / calls if calls else None
+    return {'calls': calls, 'requests': len(rows), 'cost': str(cost) if rows else None,
+            'cost_per_call': str(average) if average is not None else None,
+            'calls_affordable': int(balance * calls // cost) if cost > 0 else None,
+            'zero_api_cost': average == 0 if average is not None else False,
+            **{key: sum(row[key] for row in rows) for key in
+               ['uncached_input_tokens', 'cached_input_tokens', 'output_tokens']}}
 
 
 def _transcription_estimate() -> dict:
@@ -230,6 +276,18 @@ def create_development_router(require_access: Callable) -> APIRouter:
         if viewer == 'anonymous':
             raise HTTPException(403, 'Sign in to use development controls.')
         return viewer
+
+    @router.get('/budget')
+    def budget(balance: str = Query(..., max_length=30), viewer: str = Depends(authenticated)) -> dict:
+        try:
+            amount = Decimal(balance)
+            if not amount.is_finite() or amount < 0 or amount > Decimal('1000000000'):
+                raise ValueError('Invalid balance')
+        except (ValueError, ArithmeticError) as exc:
+            raise HTTPException(400, 'Enter a finite USD balance between 0 and 1,000,000,000.') from exc
+        return {'balance': str(amount), 'balance_source': 'user_entered',
+                'categories': _budget_projection(_transcription_estimate(), amount),
+                'measured_grading': _measured_grading(amount)}
 
     @router.get('/options')
     def options(viewer: str = Depends(authenticated)) -> dict:

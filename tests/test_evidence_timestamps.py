@@ -24,10 +24,12 @@ def test_fabricated_excerpt_is_rejected_to_review():
     assert result["status"] == "review_required"
     assert result["evidence"] == []
 
-def test_missing_statement_is_absence_without_fake_timestamp():
+def test_unverified_omission_requires_review_without_fake_timestamp():
     result, error = validate_criterion_evidence(
         {"criterion_id": "disclosure", "status": "fail", "evidence": "", "rationale": "Required statement was not found in the complete transcript."}, SEGMENTS, 60)
-    assert error is None
+    assert error == "unverified_omission"
+    assert result["status"] == "review_required"
+    assert result["evidence_verified"] is False
     assert result["evidence_type"] == "ABSENCE"
     assert result["evidence"] == []
 
