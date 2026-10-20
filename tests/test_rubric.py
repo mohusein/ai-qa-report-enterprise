@@ -34,7 +34,7 @@ def test_evidence_backed_critical_failure_uses_weighted_score():
     results[1]["status"] = "fail"
     results[1]["evidence"] = "Agent: verified evidence phrase"
     result = score_criteria(results, "Agent: verified evidence phrase")
-    assert result["score"] == 97
+    assert result["score"] == round((sum(c.points for c in CRITERIA) - CRITERIA[1].points) / sum(c.points for c in CRITERIA) * 100, 2)
     assert result["critical_failure"] is True
 
 

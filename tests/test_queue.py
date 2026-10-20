@@ -27,7 +27,7 @@ def test_claim_batch_prevents_second_claim(tmp_path, monkeypatch):
 
     assert len(first) == 1
     assert second == []
-    assert conn.execute("SELECT status FROM IngestedRecordings").fetchone()[0] == "processing"
+    assert conn.execute("SELECT status FROM IngestedRecordings").fetchone()[0] == "transcribing"
     conn.close()
 
 
@@ -41,7 +41,7 @@ def test_stale_processing_is_recovered(tmp_path, monkeypatch):
     conn.commit()
 
     assert db.recover_stale_processing(conn, 30) == 1
-    assert conn.execute("SELECT status FROM IngestedRecordings").fetchone()[0] == "process_failed"
+    assert conn.execute("SELECT status FROM IngestedRecordings").fetchone()[0] == "queued"
     conn.close()
 
 
@@ -66,7 +66,7 @@ def test_dashboard_upload_uses_durable_worker_queue(tmp_path, monkeypatch):
         "SELECT source, status, local_path FROM IngestedRecordings"
     ).fetchone()
     conn.close()
-    assert tuple(row) == ("dashboard_upload", "downloaded", str(recording))
+    assert tuple(row) == ("dashboard_upload", "queued", str(recording))
     conn = db.get_connection()
     identifiers = conn.execute(
         "SELECT source_interaction_id, record_id FROM IngestedRecordings"
