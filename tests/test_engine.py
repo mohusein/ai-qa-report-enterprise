@@ -79,7 +79,7 @@ class DummyAI:
     chat = type("Chat", (), {"completions": DummyCompletions()})
 
 
-def test_evaluate_call_uses_deterministic_rubric(monkeypatch):
+def test_evaluate_call_without_verified_transfer_requires_review(monkeypatch):
     monkeypatch.setattr(engine, "ai_client", DummyAI())
     transcript = (
         "Speaker 0: Hello, I'm Jordan with Consumer Relief Group. This call is about a mortgage. "
@@ -91,7 +91,8 @@ def test_evaluate_call_uses_deterministic_rubric(monkeypatch):
         {"duration": 120, "hangup": "Customer", "transfer_ext": "Mortgage"},
     )
 
-    assert result["score"] == 50
+    assert result["score"] is None
+    assert result["overall_status"] == "REVIEW_REQUIRED"
     assert result["loan_type"] == "Mortgage"
     assert result["agent_name"] == "Jordan"
     assert result["calibration_eligible"] is False
@@ -118,11 +119,11 @@ def test_standard_grade_uses_transfer_and_program_equally():
     result = standard_transfer_scoring(
         scoring, True, "I will transfer you now", "Agent: I will transfer you now"
     )
-    assert result["score"] == 100
+    assert result["score"] == 100, result
     assert [item["status"] for item in result["criteria"]] == ["pass", "pass"]
 
 
-def test_explicit_agent_handoff_is_deterministic_transfer_evidence():
+def test_handoff_phrase_does_not_override_unverified_transfer_or_program_grade():
     transcript = (
         "Agent: Hey, I got a client for you, her phone number is 801-557-4782. "
         "Agent: Let me introduce you to her."
@@ -134,9 +135,29 @@ def test_explicit_agent_handoff_is_deterministic_transfer_evidence():
         "evidence_verified": False, "evidence": "",
     }]}
     result = standard_transfer_scoring(scoring, False, "", transcript)
-    assert result["criteria"][0]["status"] == "pass"
-    assert result["criteria"][0]["evidence"] == evidence
+    assert result["criteria"][0]["status"] == "review_required"
+    assert result["criteria"][0]["evidence"] == ""
+    assert result["criteria"][1]["status"] == "review_required"
+    assert result["score"] is None
 
 
 def test_proposed_transfer_alone_is_not_completed_transfer():
     assert completed_transfer_evidence("Agent: I am going to transfer you now.") == ""
+
+
+def test_verified_transfer_and_program_evidence_produce_numeric_grade(monkeypatch):
+    original = DummyCompletions.create
+    def create(*args, **kwargs):
+        payload = json.loads(original(*args, **kwargs).choices[0].message.content)
+        payload.update(transfer_completed=True, transfer_evidence="The specialist is on the line")
+        return DummyResponse(json.dumps(payload))
+    monkeypatch.setattr(DummyCompletions, "create", staticmethod(create))
+    monkeypatch.setattr(engine, "ai_client", DummyAI())
+    result = QAEngine().evaluate_call(
+        "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line.",
+        {"duration": 120, "timestamp_segments": [{"start": 0, "end": 15, "speaker": "Agent", "text": "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line."}]},
+    )
+    assert result["score"] == 100, result
+    assert all(c["evidence_verified"] for c in result["criteria"])
+
+
