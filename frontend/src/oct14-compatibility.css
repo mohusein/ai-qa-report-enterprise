@@ -146,7 +146,7 @@
     padding:0 12px!important; white-space:nowrap;
   }
   .app-shell.oct14-restoration .nav-sidebar .workspace-nav .nav-label { display:inline!important; }
-  .app-shell.oct14-restoration .nav-sidebar .sidebar-filters { display:block; max-height:180px; overflow-y:auto; }
+  .app-shell.oct14-restoration .nav-sidebar .sidebar-filters { display:block; flex:0 0 auto; max-height:180px; overflow-y:auto; }
   .app-shell.oct14-restoration .main-content { grid-column:auto; width:100%; min-width:0; }
 }
 
