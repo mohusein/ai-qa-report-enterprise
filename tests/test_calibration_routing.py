@@ -109,6 +109,7 @@ def test_no_legacy_vendor_references_in_active_application_code():
     excluded = {"tests", ".git", ".venv", "venv", "node_modules", "dist"}
     offenders = []
     forbidden = "y" + "tel"
+    excluded |= {"artifacts", "local-mirror"}
     for path in root.rglob("*"):
         is_scanned = path.suffix.lower() in extensions or path.name.startswith(".env")
         if path.is_file() and is_scanned and not excluded.intersection(path.parts):

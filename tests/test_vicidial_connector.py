@@ -67,6 +67,7 @@ def test_vicidial_download_enters_existing_queue(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(connector_module, "INGEST_DIR", tmp_path / "audio")
     monkeypatch.setattr(connector_module, "VICIDIAL_MAX_DOWNLOADS_PER_RUN", 10)
+    monkeypatch.setattr(connector_module.config, "ENABLE_VICIDIAL_FTP_RECORDINGS", False)
     connector = VicidialRecordingConnector()
     monkeypatch.setattr(connector, "connect_source", lambda: FakeSourceConnection())
     recording = VicidialRecording(
@@ -81,6 +82,8 @@ def test_vicidial_download_enters_existing_queue(tmp_path, monkeypatch):
         lead_id="123",
         agent_username="agent1",
         vicidial_id="call-1",
+        raw_disposition="XFER", canonical_disposition="TRANSFERRED",
+        disposition_resolution_status="RESOLVED", qa_disposition_eligible=True,
     )
     monkeypatch.setattr(connector, "discover", lambda source: [recording])
 

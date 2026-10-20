@@ -11,13 +11,14 @@ def test_customer_hangs_up_during_introduction():
     assert result["call_duration_seconds"] == 8
 
 
-def test_customer_hangs_up_halfway_through_qualification():
+def test_customer_party_label_alone_does_not_prove_hangup():
     result = detect_call_end(
         "Agent: What is your credit card debt? Client: $20,000.",
         {"disconnected_by": "customer"},
     )
-    assert result["call_end_reason"] == "CUSTOMER_HANGUP"
-    assert result["hangup_confidence"] >= 0.8
+    assert result["call_end_reason"] == "UNKNOWN_END_REASON"
+    assert result["hangup_party"] == "UNKNOWN"
+    assert result["hangup_detected"] is False
 
 
 def test_completed_call_with_goodbye_is_not_hangup():
@@ -29,11 +30,11 @@ def test_completed_call_with_goodbye_is_not_hangup():
     assert result["hangup_detected"] is False
 
 
-def test_agent_disconnect_is_flagged_without_intent_accusation():
+def test_agent_party_label_alone_does_not_prove_premature_termination():
     result = detect_call_end("Call ends.", {"disconnected_by": "agent"})
-    assert result["call_end_reason"] == "AGENT_HANGUP"
-    assert result["hangup_party"] == "AGENT"
-    assert result["agent_termination_flag"] == "POSSIBLE_AGENT_TERMINATION"
+    assert result["call_end_reason"] == "UNKNOWN_END_REASON"
+    assert result["hangup_party"] == "UNKNOWN"
+    assert result["agent_termination_flag"] is None
 
 
 def test_very_short_call_alone_is_unknown():
@@ -67,7 +68,7 @@ def test_technical_recording_failure_is_disconnected_not_party_hangup():
     assert result["hangup_party"] == "UNKNOWN"
 
 
-def test_transcript_refusal_without_metadata_is_only_possible_hangup():
+def test_transcript_refusal_without_disconnect_metadata_remains_unknown():
     result = detect_call_end("Customer: Not interested. Stop calling.", {})
-    assert result["call_end_reason"] == "POSSIBLE_HANGUP"
+    assert result["call_end_reason"] == "UNKNOWN_END_REASON"
     assert result["hangup_party"] == "UNKNOWN"

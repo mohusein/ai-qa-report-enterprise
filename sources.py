@@ -1,12 +1,7 @@
-"""""
-Purpose:
-abstract/interface class for retrieving Ytel call data
-"""
+"""Abstract interface for recording and call-metadata sources."""
 
 from abc import ABC, abstractmethod
 
-#an abstract class for recording and metadata, this is supposed
-#to be implemented into the YtelSource class
 class RecordingSource(ABC):
     """common interface for anything that supplies the recording to the QA pipeline"""
 
