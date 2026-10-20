@@ -355,6 +355,37 @@ def _canonicalize_result(row: dict) -> dict:
     return row
 
 
+def _recording_dimensions(row: dict, metadata: dict) -> dict:
+    """Use the same field precedence for dropdown options and recording rows."""
+    return {
+        "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
+        "client_names": metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else [],
+        "dialer": row.get("source_dialer") or _metadata_value(metadata, "source_dialer", "dialer", "vicidial_system", "source") or "unknown dialer",
+        "campaign": row.get("routed_campaign_id") or _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
+        "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
+        "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
+        "payout_code": _metadata_value(metadata, "payout_code"),
+    }
+
+
+def _recording_dimension_predicate(**filters) -> str | None:
+    active = {key: value.casefold() for key, value in filters.items()
+              if isinstance(value, str) and value and value != "all"}
+    if not active:
+        return None
+    def matches(row):
+        for key, value in active.items():
+            values = (row.get("client_names") or [row.get("client")]) if key == "client" else [row.get(key)]
+            if value not in {str(item or "").casefold() for item in values}:
+                return False
+        return True
+    # Reuse the normalized, short-lived dashboard snapshot that supplied the
+    # dropdowns. Apply IDs in SQL before pagination and counting. Only database
+    # integer IDs enter this literal list, avoiding bind limits on large pools.
+    identifiers = {int(row["evaluation_id"]) for row in _dashboard_rows() if matches(row)}
+    return "e.evaluation_id IN (" + ",".join(map(str, sorted(identifiers))) + ")" if identifiers else "1=0"
+
+
 def _dashboard_rows():
     from api.dashboard_performance import fetch_dashboard_records
     rows = fetch_dashboard_records(fetch_rows,
@@ -389,13 +420,8 @@ def _dashboard_rows():
         except (TypeError, json.JSONDecodeError):
             metadata = {}
         row.update({
-            "client": _metadata_value(metadata, "client", "client_name") or "Unmapped Client",
-            "client_names": metadata.get("client_names") if isinstance(metadata.get("client_names"), list) else [],
-            "dialer": row.get("source_dialer") or _metadata_value(metadata, "source_dialer", "dialer", "vicidial_system", "source") or "unknown dialer",
-            "campaign": row.get("routed_campaign_id") or _metadata_value(metadata, "campaign_id", "campaign") or "Unknown campaign",
+            **_recording_dimensions(row, metadata),
             "campaign_name": _metadata_value(metadata, "campaign_name", "friendly_campaign_name"),
-            "team": _metadata_value(metadata, "team", "user_group") or "Unassigned",
-            "agent": row.get("agent_name") or _metadata_value(metadata, "agent_display_name", "agent_username") or "Unknown agent",
             "lead_id": row.get("lead_id") or _metadata_value(metadata, "lead_id"),
             "source": row.get("source") or _metadata_value(metadata, "source_dialer", "vicidial_system", "source"),
             "calibration": row.get("calibration_program") or "Unmapped",
@@ -1151,20 +1177,12 @@ def calls(
     if program:
         where.append("UPPER(COALESCE(e.calibration_program,e.detected_loan_type,''))=UPPER(?)")
         params.append(program)
-    metadata_filters = {
-        "dialer": ("dialer", "vicidial_system", "source"),
-        "campaign": ("campaign_id", "campaign"), "client": ("client", "client_name"),
-        "team": ("team", "user_group"), "agent": ("agent_username", "agent_display_name"),
-    }
-    for value, keys in ((dialer, metadata_filters["dialer"]), (campaign, metadata_filters["campaign"]),
-                        (client, metadata_filters["client"]), (team, metadata_filters["team"]),
-                        (agent, metadata_filters["agent"])):
-        if value and value != "all":
-            where.append("LOWER(COALESCE(r.metadata_json,'')) LIKE ?")
-            params.append("%" + value.casefold() + "%")
-    if payout_code:
-        where.append("LOWER(COALESCE(r.metadata_json,'')) LIKE ?")
-        params.append(f'%"payout_code": "{payout_code.casefold()}%')
+    dimension_predicate = _recording_dimension_predicate(
+        dialer=dialer, campaign=campaign, client=client, team=team,
+        agent=agent, payout_code=payout_code,
+    )
+    if dimension_predicate:
+        where.append(dimension_predicate)
     if review_status:
         where.append("e.review_status=?")
         params.append(review_status)
@@ -1194,7 +1212,9 @@ def calls(
         params.append(selected_result)
     clause = " WHERE " + " AND ".join(where) if where else ""
     base = """ FROM CallEvaluations e
-             LEFT JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id"""
+             LEFT JOIN IngestedRecordings r ON r.ingestion_id=(
+               SELECT MIN(r2.ingestion_id) FROM IngestedRecordings r2
+               WHERE r2.call_group_id=e.call_group_id)"""
     rows = fetch_rows(
         """SELECT DISTINCT e.evaluation_id, e.call_uuid, e.call_group_id, e.agent_name,
            e.lead_phone, e.call_date, e.duration_seconds, e.detected_loan_type,
@@ -1237,13 +1257,15 @@ def calls(
             "disposition_source_call_id",
         ):
             row[key] = metadata.get(key)
-        row["source_dialer"] = row.get("source_dialer") or metadata.get("source_dialer") or metadata.get("vicidial_system")
+        dimensions = _recording_dimensions(row, metadata)
+        row.update(source_dialer=dimensions["dialer"], vicidial_system=dimensions["dialer"],
+                   campaign_id=dimensions["campaign"], agent_name=dimensions["agent"],
+                   user_group=dimensions["team"], client=dimensions["client"],
+                   client_names=dimensions["client_names"], payout_code=dimensions["payout_code"])
         identity = (str(row.get("source_dialer") or ""), str(row.get("lead_id") or ""))
         if search:
             row["lead_phone"] = authoritative_matches.get(identity, "***")
-        row["campaign_id"] = row.get("routed_campaign_id") or metadata.get("campaign_id")
         row.pop("routed_campaign_id", None)
-        row["client"] = _metadata_value(metadata, "client", "client_name") or "Unknown Client"
         _canonicalize_result(row)
         row.pop("grading_json", None)
     total = fetch_rows("SELECT COUNT(DISTINCT e.evaluation_id) AS total" + base + clause, tuple(params))[0]["total"]
