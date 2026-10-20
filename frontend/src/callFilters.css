@@ -14,3 +14,4 @@
 @media(max-width:1100px){.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:700px){.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.oct14-restoration .evaluation-filter-heading{flex-direction:column}}
 @media(max-width:420px){.oct14-restoration .evaluation-filters{padding:16px}.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:minmax(0,1fr)}}
+.oct14-restoration .evaluation-filters .filter-search{grid-column:auto}
