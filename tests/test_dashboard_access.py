@@ -19,7 +19,7 @@ def test_dashboard_access_remains_fail_closed_when_enabled(monkeypatch):
 def test_sensitive_api_dependency_never_accepts_anonymous(monkeypatch):
     monkeypatch.setattr(api, "DASHBOARD_AUTH_ENABLED", False)
     with pytest.raises(HTTPException) as caught:
-        api.require_api_key(x_api_key="", qa_session="")
+        api.require_reviewer(qa_session="")
     assert caught.value.status_code == 401
 
 

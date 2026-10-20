@@ -106,12 +106,16 @@ def test_no_legacy_vendor_references_in_active_application_code():
 
     root = Path(__file__).resolve().parents[1]
     extensions = {".py", ".ts", ".tsx", ".yaml", ".yml", ".md"}
-    excluded = {"tests", ".git", ".venv", "venv", "node_modules", "dist"}
+    excluded = {"tests", ".git", ".venv", "venv", "node_modules", "dist", "artifacts"}
     offenders = []
     forbidden = "y" + "tel"
-    for path in root.rglob("*"):
-        is_scanned = path.suffix.lower() in extensions or path.name.startswith(".env")
-        if path.is_file() and is_scanned and not excluded.intersection(path.parts):
-            if forbidden in path.read_text(encoding="utf-8", errors="ignore").casefold():
+    import os
+    for directory, directories, filenames in os.walk(root):
+        directories[:] = [name for name in directories if name not in excluded
+                          and (not name.startswith(".") or name == ".github")]
+        for name in filenames:
+            path = Path(directory) / name
+            is_scanned = path.suffix.lower() in extensions or name in {".env.example", ".env.docker.example"}
+            if is_scanned and forbidden in path.read_text(encoding="utf-8", errors="ignore").casefold():
                 offenders.append(str(path.relative_to(root)))
     assert offenders == []

@@ -91,7 +91,8 @@ def test_evaluate_call_uses_deterministic_rubric(monkeypatch):
         {"duration": 120, "hangup": "Customer", "transfer_ext": "Mortgage"},
     )
 
-    assert result["score"] == 50
+    assert result["score"] is None
+    assert result["review_required"] is True
     assert result["loan_type"] == "Mortgage"
     assert result["agent_name"] == "Jordan"
     assert result["calibration_eligible"] is False
@@ -122,7 +123,7 @@ def test_standard_grade_uses_transfer_and_program_equally():
     assert [item["status"] for item in result["criteria"]] == ["pass", "pass"]
 
 
-def test_explicit_agent_handoff_is_deterministic_transfer_evidence():
+def test_explicit_agent_handoff_is_verified_when_completion_is_confirmed():
     transcript = (
         "Agent: Hey, I got a client for you, her phone number is 801-557-4782. "
         "Agent: Let me introduce you to her."
@@ -133,7 +134,7 @@ def test_explicit_agent_handoff_is_deterministic_transfer_evidence():
         "key": "program_overview", "status": "fail",
         "evidence_verified": False, "evidence": "",
     }]}
-    result = standard_transfer_scoring(scoring, False, "", transcript)
+    result = standard_transfer_scoring(scoring, True, evidence, transcript)
     assert result["criteria"][0]["status"] == "pass"
     assert result["criteria"][0]["evidence"] == evidence
 

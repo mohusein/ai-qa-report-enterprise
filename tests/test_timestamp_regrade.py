@@ -24,7 +24,7 @@ def test_regrade_job_is_xfer_only_idr_disabled_and_has_no_duplicates(tmp_path, m
         db.save_evaluation(conn, group, {"call_group_id": group}, "transcript", {
             "program": program, "loan_type": program, "score": 90, "overall_status": "PASS",
         })
-    conn.close()
+    conn.commit(); conn.close()
     job = timestamp_regrade.create_regrade_job(batch_size=3)
     conn = db.get_connection()
     items = conn.execute("SELECT evaluation_id FROM RegradeItems WHERE job_id=?", (job["job_id"],)).fetchall()
@@ -51,7 +51,7 @@ def test_debt_only_regrade_uses_new_audit_version(tmp_path, monkeypatch):
         db.save_evaluation(conn, group, {"call_group_id": group}, "transcript", {
             "program": program, "loan_type": program, "score": 90, "overall_status": "PASS",
         })
-    conn.close()
+    conn.commit(); conn.close()
     job = timestamp_regrade.create_regrade_job(
         batch_size=10, program="DEBT",
     )
