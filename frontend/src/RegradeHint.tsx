@@ -9,6 +9,7 @@ export default function RegradeHint({ label, text, children, metric = false, end
   return <div className={`regrade-hint${metric ? " regrade-hint--metric" : ""}${end ? " regrade-hint--end" : ""}`}
     role="group" tabIndex={0} aria-label={`${label} help`} aria-describedby={id}
     data-dismissed={dismissed} onMouseEnter={() => setDismissed(false)}
+    onClickCapture={() => setDismissed(true)}
     onFocus={() => setDismissed(false)} onKeyDown={(event) => {
       if (event.key === "Escape") { setDismissed(true); event.stopPropagation(); }
     }}>
