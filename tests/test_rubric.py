@@ -46,4 +46,3 @@ def test_calibration_contains_all_workbook_sections_and_criteria():
     result = score_criteria(_results(), "Agent: verified evidence phrase")
     assert result["points_available"] == sum(c.points for c in CRITERIA) == 100
     assert [item["points_available"] for item in result["criteria"]] == [c.points for c in CRITERIA]
-

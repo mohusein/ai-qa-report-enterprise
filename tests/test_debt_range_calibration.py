@@ -15,7 +15,7 @@ def metadata(transcript):
     }
 
 
-def response(*, data_status="pass", data_reason="Debt amount varied", other_fail=None):
+def response(*, data_status="pass", data_reason="Debt amount varied", data_evidence=None, other_fail=None):
     criteria = []
     for criterion in PROFILES["DEBT"].criteria:
         status = data_status if criterion.criterion_id == "DEBT_DATA_ACCURACY" else (
@@ -24,7 +24,7 @@ def response(*, data_status="pass", data_reason="Debt amount varied", other_fail
         criteria.append({
             "criterion_id": criterion.criterion_id,
             "status": status,
-            "evidence": "complete connected customer conversation" if status == "pass" else "",
+            "evidence": data_evidence if criterion.criterion_id == "DEBT_DATA_ACCURACY" and data_evidence is not None else ("complete connected customer conversation" if status == "pass" else ""),
             "rationale": data_reason if criterion.criterion_id == "DEBT_DATA_ACCURACY" else "test",
         })
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
@@ -83,7 +83,7 @@ def test_fluctuation_and_missing_timeline_together_pass(monkeypatch):
     assert result["overall_status"] == "PASS"
 
 
-def test_other_debt_qualification_requirements_still_evaluate_normally(monkeypatch):
+def test_income_omission_requires_review_despite_accepted_debt_amount(monkeypatch):
     result = grade(
         monkeypatch, "The customer has $15,000 in credit card debt but income was never verified.",
         other_fail="DEBT_INCOME",
@@ -93,7 +93,7 @@ def test_other_debt_qualification_requirements_still_evaluate_normally(monkeypat
     assert result["score"] is None
 
 
-def test_other_data_accuracy_problem_is_not_hidden_by_in_range_debt(monkeypatch):
+def test_unsupported_data_accuracy_failure_requires_review_even_with_amount(monkeypatch):
     result = grade(
         monkeypatch, "The customer has $15,000 in debt and the email was recorded incorrectly.",
         data_status="fail", data_reason="Email information was invented",
@@ -106,3 +106,13 @@ def test_acceptable_amount_does_not_overturn_unsupported_adverse_label(monkeypat
     result = grade(monkeypatch, "I have $15,000 in credit card debt.", data_status="fail")
     assert criterion(result, "DEBT_DATA_ACCURACY")["status"] == "review_required"
     assert result["score"] is None
+
+
+def test_verified_data_accuracy_failure_is_not_overridden_by_accepted_amount(monkeypatch):
+    quote = "Customer said the agent entered an incorrect email address"
+    result = grade(monkeypatch, "I have $15,000 in debt. " + quote,
+                   data_status="fail", data_evidence=quote)
+    item = criterion(result, "DEBT_DATA_ACCURACY")
+    assert item["status"] == "fail"
+    assert item["evidence_verified"] is True
+    assert result["score"] < 100

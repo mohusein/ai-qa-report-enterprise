@@ -22,7 +22,8 @@ def response_for(profile, *, fail=None, partial=None):
         status = "fail" if item.criterion_id == fail else "partial" if item.criterion_id == partial else "pass"
         criteria.append({
             "criterion_id": item.criterion_id, "status": status,
-            "evidence": "complete connected customer conversation" if status != "fail" else "complete connected customer conversation",
+            # These model decisions exercise scoring, not semantic inference.
+            "evidence": "complete connected customer conversation" if status != "fail" else "The agent gave an incorrect answer",
             "timestamp": "00:00:01", "rationale": "test",
         })
     content = json.dumps({"criteria": criteria, "summary": "test result", "branch_answers": {
@@ -49,7 +50,7 @@ def metadata(program):
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
             "text": (
                 "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
-                "Hi specialist, I got Christine on the line here. "
+                "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
                 "My next step is to bring the specialist on to go over your options."
             ),
         }],
@@ -69,7 +70,7 @@ def test_critical_label_cannot_override_numeric_score(monkeypatch, program, crit
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     criterion = next(x for x in profile.criteria if x.criterion_id == criterion_id)
-    expected = "FAIL" if result["approved_auto_fail"] else (
+    expected = "FAIL" if program == "MAGNOLIA" and criterion.approved_auto_fail else (
         "PASS" if result["score"] > 50 else "FAIL"
     )
     assert result["overall_status"] == expected
@@ -151,7 +152,7 @@ def test_completed_transfer_outranks_callback_contingency(monkeypatch):
     install_response(monkeypatch, response_for(PROFILES["DEBT"]))
     transcript = (
         "If the call drops, my callback number is 555-0100. "
-        "Hi specialist, I got Christine on the line here. "
+        "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
         "Hey Christine, can you hear me? My name is Pete. "
         "complete connected customer conversation"
     )
