@@ -23,6 +23,6 @@ export function filterPresentation(data: FilterOptions): FilterOptions {
   return {
     ...data,
     dialers: data.dialers.filter(value => !legacyDialers.has(normalize(value))),
-    campaigns: data.campaigns.filter(value => !legacyCampaign(value)),
+    campaigns: data.campaigns.filter(value => !legacyCampaign(value) && normalize(value).replace(/[_\s]+/g, " ") !== "unknown campaign"),
   };
 }
