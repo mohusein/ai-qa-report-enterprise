@@ -69,7 +69,7 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
     transfer_completed: bool = (
         bool(completed_transfer_evidence(transcript))
         or metadata.get("transfer_completed") is True
-        or str(metadata.get("transfer_status") or "").strip().upper() == "XFER"
+        or str(metadata.get("transfer_status") or metadata.get("call_status") or "").strip().upper() == "XFER"
     )
     callback_requested = re.search(
         r"\b(?:call me back|call back later)\b",
