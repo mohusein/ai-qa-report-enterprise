@@ -141,3 +141,19 @@ def test_explicit_agent_handoff_is_verified_when_completion_is_confirmed():
 
 def test_proposed_transfer_alone_is_not_completed_transfer():
     assert completed_transfer_evidence("Agent: I am going to transfer you now.") == ""
+
+
+def test_verified_transfer_and_program_evidence_produce_numeric_grade(monkeypatch):
+    original = DummyCompletions.create
+    def create(*args, **kwargs):
+        payload = json.loads(original(*args, **kwargs).choices[0].message.content)
+        payload.update(transfer_completed=True, transfer_evidence="The specialist is on the line")
+        return DummyResponse(json.dumps(payload))
+    monkeypatch.setattr(DummyCompletions, "create", staticmethod(create))
+    monkeypatch.setattr(engine, "ai_client", DummyAI())
+    result = QAEngine().evaluate_call(
+        "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line.",
+        {"duration": 120, "timestamp_segments": [{"start": 0, "end": 15, "speaker": "Agent", "text": "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line."}]},
+    )
+    assert result["score"] == 100, result
+    assert all(c["evidence_verified"] for c in result["criteria"])
