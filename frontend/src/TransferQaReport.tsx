@@ -1,28 +1,45 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { validateTransferReport, type TransferReport } from "./transferReport";
 
-type TransferReport = {
-  summary: Record<"finalized" | "pass_count" | "fail_count" | "total_candidates" | "confirmed_xfer" | "blocked", number>;
-  contract: { approved: boolean };
-  decisions: Array<{ evaluation_id: number; final_decision: string; transfer: { disposition_label: string; completion: string } }>;
-  blockers: Array<{ evaluation_id: number; general_qa_decision?: string; blockers: Array<{ code: string; reasons?: string[] }> }>;
-};
-
-// Restored from the original Transfer QA interface deployed on October 13.
-export default function TransferQa() {
+export default function TransferQaReport({ refreshKey = 0 }: { refreshKey?: number }) {
   const [report, setReport] = useState<TransferReport | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+  const pending = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
-    api<TransferReport>("/api/v1/transfer-qa", { signal: controller.signal })
-      .then(setReport)
-      .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
-    return () => controller.abort();
-  }, []);
-  return <section className="subpage qa-workflow transfer-qa">
-    <h2>Transferred-call QA</h2>
-    {error && <p role="alert">{error}</p>}
-    {!report && !error && <p>Loading transfer evidence…</p>}
+    pending.current = true;
+    setLoading(true);
+    setReport(null);
+    setError("");
+    // Defer the GET so StrictMode can cancel its first setup before loading.
+    const timer = window.setTimeout(() => {
+      api<unknown>("/api/v1/transfer-qa", { signal: controller.signal, cache: "no-store" })
+        .then(value => { if (!controller.signal.aborted) setReport(validateTransferReport(value)); })
+        .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "QA decisions could not be loaded."); })
+        .finally(() => { if (!controller.signal.aborted) { pending.current = false; setLoading(false); } });
+    }, 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [refreshKey, refresh]);
+
+  function refreshDecisions() {
+    if (pending.current) return;
+    pending.current = true;
+    setLoading(true);
+    setRefresh(value => value + 1);
+  }
+  return <section className="subpage qa-workflow transfer-qa" aria-label="QA decisions report" aria-busy={loading}>
+    <div className="section-heading">
+      <h2>Transferred-call QA</h2>
+      <button type="button" className="refresh-button" aria-label="Refresh QA decisions" disabled={loading} onClick={refreshDecisions}>
+        {loading ? "Refreshing QA decisions…" : "Refresh QA decisions"}
+      </button>
+    </div>
+    {loading && <p role="status">Refreshing QA decisions…</p>}
+    {error && <p role="alert">{error} Use Refresh QA decisions to retry.</p>}
+    {report && !loading && <p role="status">QA decisions loaded.</p>}
     {report && <>
       <p>Finalized decisions: <b data-transfer-count="finalized">{report.summary.finalized}</b> · PASS: <b data-transfer-count="pass_count">{report.summary.pass_count}</b> · FAIL: <b data-transfer-count="fail_count">{report.summary.fail_count}</b></p>
       <p>XFER candidates: <b data-transfer-count="total_candidates">{report.summary.total_candidates}</b> · Call-bound XFER records: <b data-transfer-count="confirmed_xfer">{report.summary.confirmed_xfer}</b> · Evidence/policy blockers: <b data-transfer-count="blocked">{report.summary.blocked}</b></p>

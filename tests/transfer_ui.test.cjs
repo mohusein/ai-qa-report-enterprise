@@ -180,3 +180,12 @@ test('missing audio for a timestamp gives a visible error',async()=>{
   const tree=await h.select();h.nodes(tree,n=>n.props?.['aria-label']==='Play audio at 00:00:05')[0].props.onClick();
   assert.ok(h.nodes(h.render(),n=>n.props?.role==='alert' && n.props.children.includes('recording for this timestamp is unavailable')).length);
 });
+
+test('Refresh calls also reloads the open finalized decisions report', async () => {
+  const h=harness(); let tree=await h.ready();
+  h.nodes(tree,n=>n.type==='button' && n.props['aria-expanded']!==undefined)[0].props.onClick();
+  tree=h.render();
+  const before=h.nodes(tree,n=>n.type==='TransferQaReport')[0].props.refreshKey;
+  h.button(tree,'Refresh calls').props.onClick();tree=h.render();
+  assert.equal(h.nodes(tree,n=>n.type==='TransferQaReport')[0].props.refreshKey,before+1);
+});

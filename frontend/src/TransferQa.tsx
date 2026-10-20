@@ -274,6 +274,6 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
       </section>
     </div>
     {showReport && <button type="button" aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}>{reportOpen ? "Hide" : "Show"} finalized transfer report</button>}
-    {showReport && reportOpen && <TransferQaReport />}
+    {showReport && reportOpen && <TransferQaReport refreshKey={refresh} />}
   </section>;
 }
