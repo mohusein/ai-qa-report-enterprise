@@ -167,3 +167,24 @@ def test_dashboard_analytics_use_filtered_real_evaluation_results(monkeypatch):
     assert [item["criterion_id"] for item in result["scorecard"]] == ["INTRO", "DISCOVERY"]
     assert result["scorecard"][0]["percent"] == 50
     assert result["scorecard"][1]["percent"] == 75
+
+@pytest.mark.parametrize('selected,expected', [('PASS','PASS'),('FAIL','FAIL'),('REVIEW_REQUIRED','REVIEW_REQUIRED')])
+def test_recordings_result_filter_uses_displayed_final_result(monkeypatch, selected, expected):
+    import sqlite3
+    connection = sqlite3.connect(':memory:')
+    connection.execute('CREATE TABLE CallEvaluations (final_result TEXT, overall_status TEXT)')
+    connection.executemany('INSERT INTO CallEvaluations VALUES (?,?)', [('PASS','FAIL'),('FAIL','PASS'),('REVIEW_REQUIRED','PASS'),(None,'PASS')])
+    captured = []
+    def rows(sql, params=()):
+        captured.append((sql, params))
+        return [{'total': 0}] if 'COUNT(DISTINCT' in sql else []
+    monkeypatch.setattr(api, 'fetch_rows', rows)
+    call_search(result=selected)
+    sql, params = captured[0]
+    predicate = sql.split(' WHERE ')[1].split(' ORDER BY ')[0]
+    matches = connection.execute('SELECT final_result, overall_status FROM CallEvaluations e WHERE ' + predicate, params[:-2]).fetchall()
+    assert matches
+    assert all((final or original) == expected for final, original in matches)
+    assert params[-3] == expected
+    assert captured[1][1] == params[:-2]
+
