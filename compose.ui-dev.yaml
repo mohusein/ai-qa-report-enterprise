@@ -23,6 +23,7 @@ services:
         format: raw
     environment:
       DATABASE_URL: postgresql://qa_local:local_preview_only@database:5432/qa_local
+      FAILED_CALLS_REGRADING_ENABLED: "false"
       INGEST_DIR: /app/ingested_audio
       SPEAKER_PREVIEW_DIR: /data/state/speakers
       SPEAKER_PREVIEW_BACKGROUND_PROCESS: "true"
