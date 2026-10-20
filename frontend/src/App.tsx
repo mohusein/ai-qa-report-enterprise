@@ -174,6 +174,7 @@ function Bars({ title, items, expandable = false }: { title: string; items: Metr
       <div className="chart-title">
         <p className="eyebrow">ANALYTICS</p>
         <h3>{title}</h3>
+        {expandable && items.length > 8 && <button type="button" className="insights-ranking-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Show top 8" : `Show all ${items.length}`}</button>}
       </div>
       <div className="bar-list">
         {visible.map((item) => (
@@ -188,7 +189,6 @@ function Bars({ title, items, expandable = false }: { title: string; items: Metr
       </div>
       {expandable && <>
         <p className="insights-ranking-caption">{items.length ? `Showing ${visible.length} of ${items.length} · evaluated calls` : "No evaluated calls match these filters."}</p>
-        {items.length > 8 && <button type="button" className="insights-ranking-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Show top 8" : `Show all ${items.length}`}</button>}
       </>}
     </section>
   );

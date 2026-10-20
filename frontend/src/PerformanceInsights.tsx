@@ -24,7 +24,7 @@ export default function PerformanceInsights({ dashboard, quality, outcomes, brea
     <div className="insights-scope" role="status">
       <span><strong>{dashboard.summary.total.toLocaleString()}</strong> evaluated calls</span>
       <span>{activeFilterCount ? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter" : "filters"}` : "All available records"}</span>
-      <span>One filter context across every section</span>
+      <span>Filters apply to every section</span>
     </div>
     <nav className="insights-section-links" aria-label="Performance sections">
       <a href="#insights-quality">Quality &amp; outcomes <span>01</span></a>
