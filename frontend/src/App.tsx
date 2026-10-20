@@ -845,6 +845,16 @@ function Drawer({
     [reviewError, setReviewError] = useState(false),
     [savingReview, setSavingReview] = useState(false);
   const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
+  const evidencePanel = useRef<HTMLElement | null>(null);
+  function inspectEvidence() {
+    const panel = evidencePanel.current;
+    if (!panel) return;
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView({
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      block: "start",
+    });
+  }
   function seekEvidence(evidence: any) {
     const id = Number(evidence.ingestion_id || item?.recordings?.[0]?.ingestion_id);
     const player = audioPlayers.current[id];
@@ -938,6 +948,9 @@ function Drawer({
                 detail={item.rubric_version || "Version unavailable"}
               />
             </div>
+            <div className="review-actions">
+              <button type="button" className="secondary" aria-controls={`evaluation-evidence-${id}`} onClick={inspectEvidence}>Inspect Evidence</button>
+            </div>
             <section className="panel metadata-panel">
               <p className="eyebrow">CALIBRATION ROUTING</p>
               <div><span>Lead ID</span><b>{item.lead_id || "Unavailable"}</b></div>
@@ -1000,8 +1013,8 @@ function Drawer({
               </p>
               <a href={transcriptUrl(id)}>Download transcript</a>
             </section>
-            <section className="panel">
-              <p className="eyebrow">CRITERIA & EVIDENCE</p>
+            <section className="panel" id={`evaluation-evidence-${id}`} ref={evidencePanel} tabIndex={-1} role="region" aria-labelledby={`evaluation-evidence-heading-${id}`}>
+              <h3 className="eyebrow" id={`evaluation-evidence-heading-${id}`}>CRITERIA & EVIDENCE</h3>
               <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
               <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
               {criteria.length ? (
@@ -1164,7 +1177,7 @@ function App() {
     [calls, setCalls] = useState<Call[]>([]),
     [callsState, setCallsState] = useState<"idle" | "loading" | "ready" | "error">("idle"),
     [overviewCallsVisible, setOverviewCallsVisible] = useState(false),
-    [page, setPage] = useState<Page>("overview"),
+    [page, setCurrentPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
     [loading, setLoading] = useState(false),
     [refreshKey, setRefreshKey] = useState(0),
@@ -1173,6 +1186,10 @@ function App() {
     [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
     [loadErrors, setLoadErrors] = useState<Record<string,string>>({});
+  function setPage(nextPage: Page) {
+    if (nextPage !== page) setSelected(null);
+    setCurrentPage(nextPage);
+  }
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
@@ -1350,7 +1367,7 @@ function App() {
         {page === "regrade" && <RegradePage />}
       </main>
       {selected && (
-        <Drawer id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
+        <Drawer key={selected} id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
       )}
       <QaAssistant filters={filters} page={page} evaluationId={selected} onOpenEvaluation={setSelected} />
     </div>

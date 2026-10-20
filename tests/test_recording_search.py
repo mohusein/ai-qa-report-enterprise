@@ -75,6 +75,7 @@ def test_search_is_source_scoped_xfer_only_masked_and_filterable(monkeypatch):
         return []
 
     monkeypatch.setattr(api, "fetch_rows", rows)
+    monkeypatch.setattr(api, "_dashboard_rows", lambda: [{"evaluation_id": 9, "campaign": "VA"}])
     result = call_search(search="123", search_type="auto", campaign="VA")
     assert result["total"] == 1
     assert result["items"][0]["lead_id"] == "123"
@@ -83,7 +84,7 @@ def test_search_is_source_scoped_xfer_only_masked_and_filterable(monkeypatch):
     assert "COALESCE(r.raw_disposition,'')" in sql
     assert "r.source=? AND r.lead_id=?" in sql
     assert ("vicidial_red", "123") == tuple(params[:2])
-    assert "%va%" in params
+    assert "e.evaluation_id IN (9)" in sql
 
 
 def test_empty_authoritative_match_returns_no_graded_rows(monkeypatch):
