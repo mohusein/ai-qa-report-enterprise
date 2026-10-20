@@ -1,8 +1,12 @@
+import TransferQa from "./TransferQa";
+import RegradeHint from "./RegradeHint";
+import { dashboardPresentation, filterPresentation } from "./dashboardPresentation";
+import type { ReactNode } from "react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import DevelopmentPanel from "./DevelopmentPanel";
-import RegradeHint from "./RegradeHint";
-import TransferQa from "./TransferQa";
+import DebouncedSearch from "./DebouncedSearch";
+import TokenCosts from "./TokenCosts";
 import type {
   Call,
   ConnectorHealth,
@@ -17,41 +21,7 @@ import type {
   AssistantSource,
 } from "./types";
 
-type TokenCostSummary = {
-  total_cost: string;
-  request_count: number;
-  uncached_input_tokens: number;
-  cached_input_tokens: number;
-  output_tokens: number;
-  by_provider: Record<string, string>;
-};
-
-type WorkerOperationMetrics = {
-  started: number;
-  completed: number;
-  failed: number;
-  active: number;
-  total_seconds: number;
-  average_seconds: number;
-  min_seconds: number | null;
-  max_seconds: number | null;
-};
-
-type WorkerSnapshot = {
-  worker_id: string;
-  updated_at: string;
-  metrics: {
-    operations: Record<string, WorkerOperationMetrics>;
-    uptime_seconds: number;
-    throughput_per_hour: Record<string, number>;
-  };
-};
-
-type WorkerMetricsResponse = {
-  workers: WorkerSnapshot[];
-};
-
-type Page = "transfers" | "overview" | "evaluations" | "review" | "agents" | "teams" | "campaigns" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade";
+type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers";
 type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
 type TrendRange = "daily" | "weekly" | "monthly";
 
@@ -72,13 +42,9 @@ type Filters = {
 
 // only print the valid dialers
 const VALID_DIALERS = [
-  "vicidial_red",
-  "vicidial_green",
   "vicidial_blue",
 ] as const;
 const DIALER_LABELS: Record<string, string> = {
-  vicidial_red: "Red Vici (VA)",
-  vicidial_green: "Green Vici (Mortgage)",
   vicidial_blue: "Blue Vici (Debt)",
 };
 
@@ -240,11 +206,12 @@ function Trend({ items }: { items: MetricPoint[] }) {
   );
 }
 const NAV_ITEMS = [
-  ["overview", "⌂", "Dashboard"], ["transfers", "⇄", "Transfer QA"], ["evaluations", "◉", "Calls / Recordings"],
-  ["review", "✓", "Evaluations"], ["agents", "A", "Agents"],
-  ["teams", "T", "Teams"], ["campaigns", "C", "Campaigns"],
+  ["overview", "⌂", "Overview"], ["evaluations", "◉", "Call evaluations"],
+  ["review", "✓", "Human review"],
+  ["performance", "A", "Performance"],
   ["reports", "R", "Reports"], ["analytics", "↗", "Analytics"],
   ["calibrations", "◇", "Calibrations"],
+  ["transfers", "⇄", "Transfer QA"],
   ["intake", "ϟ", "Dialer Intake"],
   ["settings", "⚙", "Settings"],
 ] as const;
@@ -254,19 +221,21 @@ function Sidebar({
   setPage,
   collapsed,
   setCollapsed,
+  children,
 }: {
   page: Page;
   setPage: (page: Page) => void;
   collapsed: boolean;
   setCollapsed: (value: boolean) => void;
+  children?: ReactNode;
 }) {
   return (
     <aside className={`sidebar nav-sidebar ${collapsed ? "collapsed" : ""}`}>
-      <div className="brand-lockup">
+      <div className="brand-lockup sidebar-brand">
         <span className="brand-glyph">Q</span>
         <div>
-          <b>AI QA Command</b>
-          <small>Center</small>
+          <b>AI QA</b>
+          <small>COMMAND CENTER</small>
         </div>
       </div>
       <nav className="workspace-nav" aria-label="Workspace">
@@ -277,8 +246,9 @@ function Sidebar({
           </button>
         ))}
       </nav>
+      {children}
       <div className="sidebar-foot">
-        <button className="collapse-control" onClick={() => setCollapsed(!collapsed)} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+        <button className="collapse-control" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
           <span aria-hidden="true">{collapsed ? "›" : "‹"}</span><span className="nav-label">Collapse</span>
         </button>
       </div>
@@ -293,7 +263,7 @@ function formatDuration(seconds: number | null) {
 }
 
 function TrendChart({ dashboard, range, setRange }: { dashboard: Dashboard; range: TrendRange; setRange: (range: TrendRange) => void }) {
-  const buckets = new Map<string, { label: string; scores: number[]; count: number; pass: number; review: number }>();
+  const buckets = new Map<string, { label: string; scoreSum: number; scoredCount: number; count: number; pass: number; review: number }>();
   const sourcePoints = dashboard.trends || dashboard.over_time.map((point) => ({
     ...point, average_score: dashboard.summary.average_score,
     pass_rate: dashboard.summary.pass_rate, review_rate: dashboard.summary.review_rate,
@@ -304,14 +274,14 @@ function TrendChart({ dashboard, range, setRange }: { dashboard: Dashboard; rang
     if (range === "weekly") {
       const monday = new Date(date); monday.setDate(date.getDate() - ((date.getDay() + 6) % 7)); key = monday.toISOString().slice(0, 10);
     } else if (range === "monthly") key = point.label.slice(0, 7);
-    const bucket = buckets.get(key) || { label: key, scores: [], count: 0, pass: 0, review: 0 };
-    if (point.average_score != null) bucket.scores.push(...Array(point.count).fill(point.average_score));
+    const bucket = buckets.get(key) || { label: key, scoreSum: 0, scoredCount: 0, count: 0, pass: 0, review: 0 };
+    if (point.average_score != null) { bucket.scoreSum += point.average_score * point.count; bucket.scoredCount += point.count; }
     bucket.count += point.count; bucket.pass += point.pass_rate * point.count / 100; bucket.review += point.review_rate * point.count / 100;
     buckets.set(key, bucket);
   });
-  const points = [...buckets.values()].map((item) => ({ ...item, score: item.scores.length ? item.scores.reduce((a, b) => a + b, 0) / item.scores.length : 0 })).slice(-16);
+  const points = [...buckets.values()].map((item) => ({ ...item, score: item.scoredCount ? item.scoreSum / item.scoredCount : 0 })).slice(-16);
   const line = (metric: "score" | "pass" | "review") => points.flatMap((point, index) => {
-    if (metric === "score" && !point.scores.length) return [];
+    if (metric === "score" && !point.scoredCount) return [];
     const value = metric === "score" ? point.score : metric === "pass" ? point.pass / point.count * 100 : point.review / point.count * 100;
     return [`${points.length === 1 ? 50 : (index / (points.length - 1)) * 100},${100 - value}`];
   }).join(" ");
@@ -319,12 +289,12 @@ function TrendChart({ dashboard, range, setRange }: { dashboard: Dashboard; rang
   return <section className="analytics-card trend-card">
     <div className="card-heading"><div><span className="section-kicker">QUALITY OVER TIME</span><h3>QA Score &amp; Review Trends</h3></div><div className="segmented">{(["daily", "weekly", "monthly"] as TrendRange[]).map((item) => <button className={range === item ? "active" : ""} onClick={() => setRange(item)} key={item}>{item}</button>)}</div></div>
     <div className="trend-summary"><div><span>Average Evaluation Score</span><strong>{dashboard.summary.average_score == null ? "—" : `${dashboard.summary.average_score}%`}</strong></div><div><span>Pass Rate</span><strong>{dashboard.summary.pass_rate}%</strong></div><div><span>Review Rate</span><strong>{dashboard.summary.review_rate}%</strong></div></div>
-    <div className="line-chart" aria-label="Filtered QA score, pass rate, and review rate trends"><div className="chart-grid" />{points.length ? <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"><polyline points={scoreLine} fill="none" stroke="#655cf6" strokeWidth="2.2" vectorEffect="non-scaling-stroke"/><polyline points={passLine} fill="none" stroke="#16a879" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/><polyline points={reviewLine} fill="none" stroke="#f29a38" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/></svg> : <div className="empty-chart">No scored evaluations match these filters.</div>}<div className="trend-legend"><span className="score">QA score</span><span className="pass">Pass rate</span><span className="review">Review rate</span></div><div className="chart-labels">{points.map((point) => <span key={point.label}>{point.label.slice(5)}</span>)}</div></div>
+    <div className="line-chart" aria-label="Filtered QA score, pass rate, and review rate trends"><div className="chart-grid" />{points.length ? <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="QA score, pass rate and review rate, zero to one hundred percent"><polyline points={scoreLine} fill="none" stroke="#655cf6" strokeWidth="2.2" vectorEffect="non-scaling-stroke"/><polyline points={passLine} fill="none" stroke="#16a879" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/><polyline points={reviewLine} fill="none" stroke="#f29a38" strokeWidth="1.7" vectorEffect="non-scaling-stroke"/></svg> : <div className="empty-chart">No scored evaluations match these filters.</div>}<div className="trend-legend"><span className="score">QA score</span><span className="pass">Pass rate</span><span className="review">Review rate</span></div><div className="chart-labels">{points.map((point) => <span key={point.label} title={point.label}>{range === "monthly" ? point.label : point.label.slice(5)}</span>)}</div></div>
   </section>;
 }
 
 function Scorecard({ items }: { items: Dashboard["scorecard"] }) {
-  return <section className="analytics-card scorecard-card"><div className="card-heading"><div><span className="section-kicker">CALIBRATION RESULTS</span><h3>Scorecard Evaluation</h3></div><span className="count-pill">{items.length} questions</span></div><div className="scorecard-header"><span>Question</span><span>Percent of Total Calls</span><span>Count</span></div><div className="scorecard-list">{items.slice(0, 12).map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
+  return <section className="analytics-card scorecard-card"><div className="card-heading"><div><span className="section-kicker">CALIBRATION RESULTS</span><h3>Scorecard Evaluation</h3></div><span className="count-pill">{items.length} questions</span></div><div className="scorecard-header"><span>Question</span><span>Weighted pass rate</span><span>Rated results</span></div><div className="scorecard-list">{items.slice(0, 12).map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress" title="Passed plus half of partial results, divided by rated criterion results"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
 }
 
 function DispositionCard({ items }: { items: MetricPoint[] }) {
@@ -338,21 +308,19 @@ function DispositionCard({ items }: { items: MetricPoint[] }) {
 function TopFilters({ filters, setFilters, options }: { filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
   const set = (key: keyof Filters, value: string) => setFilters({ ...filters, [key]: value });
   const selects: Array<[keyof Filters, string, string[]]> = [
-    ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns.filter(
-      (value) => value.replaceAll("_", " ").trim().replace(/\s+/g, " ").toLowerCase() !== "16600 va",
-    )],
+    ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns.filter(value => value.replaceAll("_", " ").trim().replace(/\s+/g, " ").toLowerCase() !== "16600 va")],
     ["agent", "Agent", options.agents], ["team", "Team", options.teams],
     ["result", "Grade / Status", options.results], ["client", "Client", options.clients],
     ["raw_disposition", "Raw disposition", options.raw_dispositions],
     ["canonical_disposition", "Canonical disposition", options.canonical_dispositions],
     ["disposition_resolution_status", "Disposition resolution", options.disposition_resolution_statuses],
   ];
-  const active = Object.entries(filters).filter(([, value]) => value && value !== "all") as Array<[keyof Filters, string]>;
+  const active = Object.entries(filters).filter(([key, value]) => value !== emptyFilters[key as keyof Filters]) as Array<[keyof Filters, string]>;
   const pretty = (value: string) => DIALER_LABELS[value] || value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
   return <section className="filter-panel">
     <div className="filter-grid">
       {selects.map(([key, label, values]) => <label key={key}><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="all">All</option>{values.map((value) => <option key={value} value={value}>{pretty(value)}</option>)}</select></label>)}
-      <label className="filter-search"><span>Lead ID / phone</span><input type="search" value={filters.q} placeholder="Search records" onChange={(e) => set("q", e.target.value)} /></label>
+      <label className="filter-search"><span>Lead ID / phone</span><DebouncedSearch value={filters.q} placeholder="Search records" onChange={value => set("q", value)} /></label>
       <label><span>Date from</span><input type="date" value={filters.date_from} onChange={(e) => set("date_from", e.target.value)} /></label>
       <label><span>Date to</span><input type="date" value={filters.date_to} onChange={(e) => set("date_to", e.target.value)} /></label>
     </div>
@@ -867,7 +835,7 @@ function Drawer({
   close: () => void;
 }) {
   const [item, setItem] = useState<Evaluation | null>(null),
-    [detailError, setDetailError] = useState(""),
+    [loadError, setLoadError] = useState(""),
     [segments, setSegments] = useState<TranscriptSegment[]>([]),
     [reviewerName, setReviewerName] = useState(""),
     [notes, setNotes] = useState(""),
@@ -884,17 +852,12 @@ function Drawer({
   }
   useEffect(() => {
     const controller = new AbortController();
-    setItem(null);
-    setSegments([]);
-    setDetailError("");
+    setItem(null); setSegments([]); setLoadError("");
     api<Evaluation>(`/api/v1/evaluations/${id}`, { signal: controller.signal })
-      .then((evaluation) => { if (!controller.signal.aborted) setItem(evaluation); })
-      .catch((reason) => { if (!controller.signal.aborted) setDetailError(reason instanceof Error ? reason.message : "Evaluation unavailable"); });
+      .then(value => { if (!controller.signal.aborted) setItem(value); })
+      .catch(reason => { if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Evaluation unavailable"); });
     api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`, { signal: controller.signal })
-      .then((transcript) => {
-        if (!controller.signal.aborted) setSegments(transcript.items.filter((segment) =>
-          String(segment.text || segment.content || segment.utterance || "").trim()));
-      })
+      .then(value => { if (!controller.signal.aborted) setSegments(value.items.filter(segment => String(segment.text || segment.content || segment.utterance || "").trim())); })
       .catch(() => {});
     return () => controller.abort();
   }, [id]);
@@ -953,7 +916,7 @@ function Drawer({
           </button>
         </header>
         {!item ? (
-          <div className="loading" role="status">{detailError || "Loading evaluation..."}</div>
+          <div className="loading" role="status">{loadError || "Loading evaluation..."}</div>
         ) : (
           <>
             <div className="drawer-summary">
@@ -1172,6 +1135,7 @@ function QaAssistant({ filters, page, evaluationId, onOpenEvaluation }: {
 }
 
 function App() {
+  const callsPreviewRef = useRef<HTMLDivElement>(null);
   const [user, setUser] = useState<string | null>(null),
     [canReview, setCanReview] = useState(false),
     [checking, setChecking] = useState(true),
@@ -1189,26 +1153,33 @@ function App() {
       agents_by_team: {},
     }),
     [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
-    [tokenCosts, setTokenCosts] = useState<TokenCostSummary | null>(null),
-    [workerMetrics, setWorkerMetrics] = useState<WorkerMetricsResponse | null>(null),
-    [workerMetricsError, setWorkerMetricsError] = useState(""),
-    [costError, setCostError] = useState(""),
     [calls, setCalls] = useState<Call[]>([]),
+    [callsState, setCallsState] = useState<"idle" | "loading" | "ready" | "error">("idle"),
+    [overviewCallsVisible, setOverviewCallsVisible] = useState(false),
     [page, setPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
-    [searchDraft, setSearchDraft] = useState(""),
     [loading, setLoading] = useState(false),
     [refreshKey, setRefreshKey] = useState(0),
+    [filtersOpen, setFiltersOpen] = useState(true),
     [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("qa-sidebar-collapsed") === "true"),
     [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("insights"),
     [trendRange, setTrendRange] = useState<TrendRange>("daily"),
-    [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
-  const needsDashboard = ["overview", "agents", "teams", "campaigns", "analytics", "calibrations"].includes(page);
-  const needsCalls = ["overview", "evaluations", "review", "reports"].includes(page);
-  const optionsDialer = filters.dialer;
-  const optionsCampaign = filters.campaign;
-  const error = [needsDashboard ? requestErrors.dashboard : "", needsCalls ? requestErrors.calls : "", page === "overview" ? requestErrors.filters : ""].filter(Boolean).join(" ");
+    [loadErrors, setLoadErrors] = useState<Record<string,string>>({});
+  const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
+  const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
+  const optionDialer = filters.dialer, optionCampaign = filters.campaign;
+  const needsFilterOptions = page === "overview" && filtersOpen;
+  const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
+  useEffect(() => {
+    if (page !== "overview") { setOverviewCallsVisible(false); return; }
+    if (!user || checking || !callsPreviewRef.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setOverviewCallsVisible(true); observer.disconnect(); }
+    }, { rootMargin: "200px" });
+    observer.observe(callsPreviewRef.current);
+    return () => observer.disconnect();
+  }, [page, user, checking]);
   useEffect(() => {
     api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
       .then((x) => { setUser(x.username); setCanReview(x.can_review); })
@@ -1216,169 +1187,70 @@ function App() {
       .finally(() => setChecking(false));
   }, []);
   useEffect(() => {
-    setSearchDraft(filters.q);
-  }, [filters.q]);
-  useEffect(() => {
     if (!user || !needsDashboard) return;
     const controller = new AbortController();
-    const query = new URLSearchParams(
-      Object.entries(filters).filter(([, value]) => value && value !== "all"),
-    );
-    if (filters.q) {
-      query.delete("q");
-      query.set("search", filters.q);
-      query.set("search_type", "auto");
-    }
+    const query = new URLSearchParams(Object.entries(filters).filter(([,value]) => value && value !== "all"));
+    if (filters.q) { query.delete("q"); query.set("search", filters.q); query.set("search_type", "auto"); }
     setLoading(true);
-    api<Dashboard>(`/api/v1/dashboard?${query}`, { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setDashboard(data);
-        setRequestErrors((previous) => ({ ...previous, dashboard: "" }));
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setRequestErrors((previous) => ({ ...previous, dashboard: err instanceof Error ? err.message : "Dashboard unavailable" }));
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [user, filters, refreshKey, needsDashboard]);
+    api<Dashboard>(`/api/v1/dashboard?${query}`, {signal:controller.signal})
+      .then(data => { if (!controller.signal.aborted) {setDashboard(dashboardPresentation(data));setLoadErrors(previous=>({...previous,dashboard:""}));} })
+      .catch(reason => { if (!controller.signal.aborted) setLoadErrors(previous=>({...previous,dashboard:reason instanceof Error?reason.message:"Dashboard unavailable"})); })
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return ()=>controller.abort();
+  }, [user,filters,refreshKey,needsDashboard]);
   useEffect(() => {
     if (!user || !needsCalls) return;
     const controller = new AbortController();
-    const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value && value !== "all"));
-    if (filters.q) { query.delete("q"); query.set("search", filters.q); query.set("search_type", "auto"); }
-    api<{ items: Call[] }>(`/api/v1/calls?limit=100&${query}`, { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setCalls(data.items);
-        setRequestErrors((previous) => ({ ...previous, calls: "" }));
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setRequestErrors((previous) => ({ ...previous, calls: err instanceof Error ? err.message : "Calls unavailable" }));
-      });
-    return () => controller.abort();
-  }, [user, filters, refreshKey, needsCalls]);
-  useEffect(() => {
-    if (!user || page !== "overview") return;
-    const controller = new AbortController();
-    const query = new URLSearchParams();
-    if (optionsDialer !== "all") query.set("dialer", optionsDialer);
-    if (optionsCampaign !== "all") query.set("campaign", optionsCampaign);
-    api<FilterOptions>(`/api/v1/dashboard/filter-options?${query}`, { signal: controller.signal })
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setOptions(data);
-        setRequestErrors((previous) => ({ ...previous, filters: "" }));
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setRequestErrors((previous) => ({ ...previous, filters: err instanceof Error ? err.message : "Filters unavailable" }));
-      });
-    return () => controller.abort();
-  }, [user, optionsDialer, optionsCampaign, refreshKey, page]);
-  useEffect(() => {
-  if (!user || page !== "overview") return;
-
-  let active = true;
-
- const loadTokenCosts = async () => {
-    try {
-        const result = await api<TokenCostSummary>(
-            "/api/v1/costs/summary"
-        );
-
-        if (active) {
-            setTokenCosts(result);
-            setCostError("");
-        }
-    } catch (error) {
-        if (active) {
-            setCostError(
-                error instanceof Error
-                    ? error.message
-                    : "Cost data unavailable"
-            );
-        }
-    }
-};
-
-void loadTokenCosts();
-
-  const intervalId = window.setInterval(() => {
-    void loadTokenCosts();
-  }, 10000);
-
-  return () => {
-    active = false;
-    window.clearInterval(intervalId);
-  };
-}, [user, refreshKey, page]);
-
-useEffect(() => {
-  if (!user || page !== "overview") return;
-
-  let active = true;
-
-  const loadWorkerMetrics = async () => {
-    try {
-      const result = await api<WorkerMetricsResponse>(
-        "/api/v1/worker/metrics"
-      );
-
-      if (active) {
-        setWorkerMetrics(result);
-        setWorkerMetricsError("");
-      }
-    } catch (error) {
-      if (active) {
-        setWorkerMetrics(null);
-        setWorkerMetricsError(
-          error instanceof Error
-            ? error.message
-            : "Worker metrics unavailable"
-        );
-      }
-    }
-  };
-
-  void loadWorkerMetrics();
-
-  const intervalId = window.setInterval(() => {
-    void loadWorkerMetrics();
-  }, 10000);
-
-  return () => {
-    active = false;
-    window.clearInterval(intervalId);
-  };
-}, [user, page, refreshKey]);
-
-
+    setCallsState("loading");
+    const query = new URLSearchParams(Object.entries(filters).filter(([,value]) => value && value !== "all"));
+    if(filters.q){query.delete("q");query.set("search",filters.q);query.set("search_type","auto");}
+    api<{items:Call[]}>(`/api/v1/calls?limit=100&${query}`,{signal:controller.signal})
+      .then(data=>{if(!controller.signal.aborted){setCalls(data.items);setCallsState("ready");setLoadErrors(previous=>({...previous,calls:""}));}})
+      .catch(reason=>{if(!controller.signal.aborted){setCallsState("error");setLoadErrors(previous=>({...previous,calls:reason instanceof Error?reason.message:"Calls unavailable"}));}});
+    return ()=>controller.abort();
+  },[user,filters,refreshKey,needsCalls]);
+  useEffect(()=>{
+    if(!user || !needsFilterOptions)return;
+    const controller=new AbortController();const query=new URLSearchParams();
+    if(optionDialer!=="all")query.set("dialer",optionDialer);
+    if(optionCampaign!=="all")query.set("campaign",optionCampaign);
+    api<FilterOptions>(`/api/v1/dashboard/filter-options?${query}`,{signal:controller.signal})
+      .then(data=>{if(!controller.signal.aborted){setOptions(filterPresentation(data));setLoadErrors(previous=>({...previous,filters:""}));}})
+      .catch(reason=>{if(!controller.signal.aborted)setLoadErrors(previous=>({...previous,filters:reason instanceof Error?reason.message:"Filters unavailable"}));});
+    return ()=>controller.abort();
+  },[user,optionDialer,optionCampaign,refreshKey,needsFilterOptions]);
   if (checking) return <div className="app-loading">Loading...</div>;
   if (!user) return <Login done={(username, allowed) => { setUser(username); setCanReview(allowed); }} />;
   const summary = dashboard.summary;
-  const reviewCount = Math.round((summary.total * summary.review_rate) / 100);
+  const activeFilterCount = (Object.keys(filters) as Array<keyof Filters>).filter(key => filters[key] !== emptyFilters[key]).length;
   const pageTitle = NAV_ITEMS.find(([key]) => key === page)?.[2] || (page === "intake" ? "Dialer Intake" : "Timestamp Regrading");
   return (
-    <div className={`app-shell ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
-      <Sidebar page={page} setPage={setPage} collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed} />
+    <div className={`app-shell oct14-restoration ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
+      <Sidebar page={page} setPage={setPage} collapsed={sidebarCollapsed} setCollapsed={setSidebarCollapsed}>
+        {page === "overview" && <details className="sidebar-filters dashboard-filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
+          <summary>FILTERS{activeFilterCount ? ` · ${activeFilterCount} active` : ""}</summary>
+          <TopFilters filters={filters} setFilters={setFilters} options={options} />
+        </details>}
+      </Sidebar>
       <main className="main-content">
         <header className="topbar">
-          <div><span className="topbar-kicker">AI QA COMMAND CENTER</span><h1>{pageTitle}</h1></div>
+          <div><span className="topbar-kicker">AI QA COMMAND CENTER</span><h1>{page === "overview" ? "Overview" : pageTitle}</h1></div>
           <div className="topbar-meta">
             <span className="status-dot" />
-            Pipeline operational
+            Dashboard online
           </div>
         </header>
         {error && <div className="error-banner">{error}</div>}
         {page === "overview" && <>
-            <DevelopmentPanel />
+            <div className="development-mode-host"><DevelopmentPanel /></div>
 
-        <section className="dashboard-intro">
-          <div><span className="section-kicker">PERFORMANCE OVERVIEW</span><h2>Quality operations at a glance</h2><p>Live evaluation, calibration, and recording intelligence from the current production filters.</p></div>
+        <section className="dashboard-intro overview-hero">
+          <div className="welcome-content"><span className="welcome-glyph hero-glyph" aria-hidden="true">Q</span><h2>How is the call center performing?</h2><p>Your dialer recordings are collected and evaluated automatically. Review recent results, investigate exceptions, and keep every score auditable.</p></div>
+          <div className="overview-search report-search"><label><span className="sr-only">Search records by lead ID or phone</span><DebouncedSearch placeholder="Search lead ID or phone…" value={filters.q} onChange={q => setFilters({ ...filters, q })} /></label><button onClick={() => setPage("evaluations")}>View all</button></div>
           <button className="refresh-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "↻ Refresh data"}</button>
         </section>
-        <TopFilters filters={filters} setFilters={setFilters} options={options} />
-        <section className="metrics overview-metrics">
+        <p className="metrics-scope">{filters.dialer === "all" ? "All dialers" : DIALER_LABELS[filters.dialer] || filters.dialer} · {activeFilterCount ? "Filtered results" : "All available records"}</p>
+        <section className="metrics overview-metrics summary-metrics">
           <Metric
             label="Evaluated calls"
             value={summary.total.toLocaleString()}
@@ -1392,8 +1264,8 @@ useEffect(() => {
             tone="positive"
           />
           <Metric
-            label="Needs review"
-            value={reviewCount.toLocaleString()}
+            label="Review rate"
+            value={`${summary.review_rate}%`}
             detail=""
             tone="warning"
           />
@@ -1404,98 +1276,7 @@ useEffect(() => {
             tone="purple"
           />
 
-          <section className="calibration-section" aria-label="Worker performance">
-  <div className="analytics-heading">
-    <div>
-      <h2>Worker performance</h2>
-      <p>Transcription and grading telemetry across worker processes</p>
-    </div>
-  </div>
-
-  {workerMetricsError && <p className="form-error">{workerMetricsError}</p>}
-
-  {workerMetrics?.workers.length ? (
-    workerMetrics.workers.map((worker) => {
-      const fresh =
-        Date.now() - new Date(worker.updated_at).getTime() < 120000;
-
-      const transcription = worker.metrics.operations.transcription;
-      const grading = worker.metrics.operations.grading;
-
-      return (
-        <div key={worker.worker_id} className="panel">
-          <h3>
-            Worker {worker.worker_id.slice(0, 12)}
-            {" · "}
-            {fresh ? "Recently updated" : "Stale snapshot"}
-          </h3>
-
-          <p>
-            Last update: {new Date(worker.updated_at).toLocaleString()}
-          </p>
-
-          <div className="metrics overview-metrics">
-            {(["transcription", "grading"] as const).map((operation) => {
-              const stats =
-                operation === "transcription" ? transcription : grading;
-
-              return (
-                <Metric
-                  key={operation}
-                  label={operation === "transcription" ? "Transcription" : "Grading"}
-                  value={stats ? stats.completed.toLocaleString() : "0"}
-                  detail={
-                    stats
-                      ? `${stats.failed} failed · ${
-                          fresh ? stats.active : "—"
-                        } active · ${stats.average_seconds.toFixed(1)}s avg · ${
-                          (worker.metrics.throughput_per_hour[operation] ?? 0).toFixed(1)
-                        }/hour`
-                      : "No operations recorded"
-                  }
-                />
-              );
-            })}
-
-            <Metric
-              label="Worker uptime"
-              value={formatDuration(worker.metrics.uptime_seconds)}
-              detail="Uptime at last snapshot"
-            />
-          </div>
-        </div>
-      );
-    })
-  ) : (
-    <p>{workerMetricsError || "No worker metrics published yet."}</p>
-  )}
-</section>
-
-          <Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" />
         </section>
-        <section className="calibration-section" aria-label="AI token costs">
-          <div className="analytics-heading"><div><h2>AI token costs</h2><p>All recorded requests across providers (not filtered by dashboard selections)</p></div></div>
-          {tokenCosts ? <>
-            <div className="metrics overview-metrics">
-              <Metric label="Recorded API cost" value={`$${Number(tokenCosts.total_cost).toFixed(4)}`} detail="USD" tone="blue" />
-              <Metric label="Billed requests" value={tokenCosts.request_count.toLocaleString()} detail="" tone="purple" />
-              <Metric label="Input tokens" value={tokenCosts.uncached_input_tokens.toLocaleString()} detail="Uncached" tone="blue" />
-              <Metric label="Cached input tokens" value={tokenCosts.cached_input_tokens.toLocaleString()} detail="" tone="positive" />
-              <Metric label="Output tokens" value={tokenCosts.output_tokens.toLocaleString()} detail="" tone="coral" />
-            </div>
-            <p>Provider totals: {Object.entries(tokenCosts.by_provider).length
-              ? Object.entries(tokenCosts.by_provider).map(([provider, cost]) => `${provider}: $${Number(cost).toFixed(4)}`).join(" · ")
-              : "No recorded requests yet"}</p>
-          </> : <p>{costError || "Loading token costs…"}</p>}
-        </section>
-        <section className="analytics-tabs" aria-label="Analytics sections">
-          {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}
-        </section>
-        {analyticsTab === "insights" && <section className="analytics-primary"><Scorecard items={dashboard.scorecard || []} /><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
-        {analyticsTab === "agents" && <section className="analytics-primary single"><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
-        {analyticsTab === "campaigns" && <section className="analytics-primary single"><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
-        {analyticsTab === "dispositions" && <section className="analytics-primary single"><DispositionCard items={dashboard.by_disposition} /></section>}
-        {analyticsTab === "progress" && <section className="analytics-primary single"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
         <section className="calibration-section">
           <div className="analytics-heading"><div><h2>Dialer grading calibrations</h2></div></div>
           <div className="calibration-grid">
@@ -1509,10 +1290,38 @@ useEffect(() => {
             ))}
           </div>
         </section>
+        <div className="analytics-heading historical-heading"><h2>Performance analytics</h2><div className="range-buttons">{[7, 30, 90].map(days => {
+          const end = new Date(), start = new Date(); start.setDate(end.getDate() - (days - 1));
+          const date_from = start.toISOString().slice(0, 10), date_to = end.toISOString().slice(0, 10);
+          return <button type="button" key={days} className={filters.date_from === date_from && filters.date_to === date_to ? "active" : ""} onClick={() => setFilters({ ...filters, date_from, date_to })}>{days} days</button>;
+        })}</div></div>
+        <section className="charts historical-charts" aria-label="Historical performance analytics">
+          <Trend items={dashboard.over_time} />
+          <Bars title="Results by client" items={dashboard.by_client} />
+          <Bars title="Results by campaign" items={dashboard.by_campaign} />
+          <Bars title="Results by dialer" items={dashboard.by_dialer} />
+          <Bars title="Agent performance" items={dashboard.by_agent} />
+          <Bars title="Team performance" items={dashboard.by_team} />
+          <Bars title="Calibration usage" items={dashboard.by_calibration} />
+        </section>
+        <section className="supplemental-metrics"><Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" /></section>
+        <TokenCosts refreshKey={refreshKey} />
+        <section className="analytics-tabs" aria-label="Analytics sections">
+          {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}
+        </section>
+        {analyticsTab === "insights" && <section className="analytics-primary"><Scorecard items={dashboard.scorecard || []} /><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
+        {analyticsTab === "agents" && <section className="analytics-primary single"><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
+        {analyticsTab === "campaigns" && <section className="analytics-primary single"><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
+        {analyticsTab === "dispositions" && <section className="analytics-primary single"><DispositionCard items={dashboard.by_disposition} /></section>}
+        {analyticsTab === "progress" && <section className="analytics-primary single"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /></section>}
+
         <section className="analytics-secondary"><DispositionCard items={dashboard.by_disposition} /><Bars title="Team Performance" items={dashboard.by_team} /></section>
-        <Calls items={calls} onOpen={setSelected} />
+        <div ref={callsPreviewRef} aria-label="Recent transferred calls">
+          {overviewCallsVisible && (callsState === "ready" || calls.length > 0)
+            ? <><Calls items={calls} onOpen={setSelected} />{callsState === "loading" && <p role="status">Refreshing call records…</p>}</>
+            : <section className="section-block"><h2>Transferred calls</h2><p role="status">{!overviewCallsVisible ? "Call records load as you reach this section." : callsState === "error" ? "Call records could not be loaded. Refresh data to retry." : "Loading call records…"}</p></section>}
+        </div>
         </>}
-        {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "evaluations" && <section className="subpage">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
           <EvaluationRows items={calls} onOpen={setSelected} />
@@ -1522,13 +1331,12 @@ useEffect(() => {
           <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
           <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
-        {page === "agents" && <section className="subpage"><PageIntro title="Agents" copy="Filtered evaluated-call volume by agent." /><Bars title="Agent Performance" items={dashboard.by_agent} /></section>}
-        {page === "teams" && <section className="subpage"><PageIntro title="Teams" copy="Filtered evaluated-call volume by team." /><Bars title="Team Performance" items={dashboard.by_team} /></section>}
-        {page === "campaigns" && <section className="subpage"><PageIntro title="Campaigns" copy="Filtered evaluated-call volume by campaign." /><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section>}
+        {page === "performance" && <section className="subpage"><PageIntro title="Agents, Teams & Campaigns" copy="Filtered evaluated-call volume by agent, team and campaign." /><section className="charts historical-charts" aria-label="Agent, team and campaign performance"><Bars title="Agent Performance" items={dashboard.by_agent} /><Bars title="Team Performance" items={dashboard.by_team} /><Bars title="Campaign Performance" items={dashboard.by_campaign} /></section></section>}
         {page === "analytics" && <section className="subpage"><PageIntro title="Analytics" copy="Quality trends and real disposition outcomes." /><section className="analytics-primary"><TrendChart dashboard={dashboard} range={trendRange} setRange={setTrendRange} /><DispositionCard items={dashboard.by_disposition} /></section></section>}
         {page === "calibrations" && <section className="subpage"><PageIntro title="Calibrations" copy="Active dialer-specific grading calibrations." /><div className="calibration-grid">{dashboard.calibrations.map((item) => <article className="calibration-card" key={item.dialer}><b>{item.dialer}</b><h3>{item.program} calibration</h3><p>{item.evaluated} evaluated calls</p><small>{item.passed} pass · {item.partial} partial · {item.failed} fail · {item.needs_review} review</small></article>)}</div></section>}
         {page === "reports" && <section className="subpage"><PageIntro title="Reports" copy="Filtered evaluations ready for detailed inspection and export workflows." /><EvaluationRows items={calls} onOpen={setSelected} /></section>}
         {page === "settings" && <section className="subpage"><PageIntro title="Settings" copy="Operational controls remain protected by the existing backend authorization." /><div className="settings-links"><button onClick={() => setPage("intake")}>Dialer intake</button><button onClick={() => setPage("regrade")}>Timestamp regrading</button></div></section>}
+        {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "intake" && <IntakePage />}
         {page === "regrade" && <RegradePage />}
       </main>
