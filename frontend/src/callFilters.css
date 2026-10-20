@@ -1,0 +1,16 @@
+.oct14-restoration .evaluation-page{max-width:1400px;width:100%;margin:0 auto}
+.oct14-restoration .evaluation-filters{background:#fff;border:1px solid #dce2ed;border-radius:16px;padding:22px;margin:0 0 24px;color:#243249}
+.oct14-restoration .evaluation-filter-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:20px}
+.oct14-restoration .evaluation-filter-heading h3{font-size:18px;margin:0 0 6px}
+.oct14-restoration .evaluation-filter-heading p{margin:0;color:#59687c;font-size:13px;line-height:1.5}
+.oct14-restoration .evaluation-filters button{cursor:pointer;border:1px solid #d8dfeb;border-radius:8px;background:#f8f9fc;color:#344563;padding:9px 12px;font:inherit;font-size:12px}
+.oct14-restoration .evaluation-filters button:disabled{opacity:.5;cursor:default}
+.oct14-restoration .evaluation-filters .filter-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.oct14-restoration .evaluation-filters label{display:flex;flex-direction:column;gap:7px;min-width:0;color:#344563;font-size:12px;font-weight:600}
+.oct14-restoration .evaluation-filters label>span{text-transform:none;letter-spacing:0;color:#344563;font-size:12px}
+.oct14-restoration .evaluation-filters select,.oct14-restoration .evaluation-filters input{width:100%;min-width:0;height:42px;background:#fff;color:#172b4d;border:1px solid #cbd5e3;border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;box-sizing:border-box;color-scheme:light}
+.oct14-restoration .evaluation-filters .applied-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;border-top:1px solid #edf0f5;padding-top:16px;margin-top:20px;font-size:12px;color:#59687c}
+.oct14-restoration .evaluation-filters :is(button,select,input):focus-visible{outline:3px solid #9f9aff;outline-offset:2px}
+@media(max-width:1100px){.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:700px){.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.oct14-restoration .evaluation-filter-heading{flex-direction:column}}
+@media(max-width:420px){.oct14-restoration .evaluation-filters{padding:16px}.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:minmax(0,1fr)}}
