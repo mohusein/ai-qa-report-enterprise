@@ -1,20 +1,35 @@
 # Transfer QA development workspace
 
-Branch: `ui-dev`. Work remains local and uncommitted; the production frontend has not been deployed.
+Branch: `ui`. Development changes are committed on this branch and reviewed through a draft pull request. Main and production are not changed by preview work.
 
-Open http://127.0.0.1:5174/transfer-preview.html. The page now uses actual QA call records with explicit lead ID, evaluation ID, agent, campaign, dialer, disposition, and saved result labels. Sign in using the existing QA dashboard reviewer account to generate summaries and transfer grades.
+Open the Docker preview at http://127.0.0.1:5175/transfer-preview.html. The page now uses actual QA call records with explicit lead ID, evaluation ID, agent, campaign, dialer, disposition, and saved result labels. Sign in using the existing QA dashboard reviewer account to generate summaries and transfer grades.
 
 Search has four independent fields: Lead ID, Agent, Campaign, and Call ID. Any field works on its own; multiple populated fields are combined with AND. Lead ID is an exact match. Agent accepts a partial name or username; Campaign accepts a partial campaign name/ID (case insensitive). Call ID accepts the exact call/group UUID, evaluation ID, source call ID, or recording ID. Clear all empties every field, clears the selected call, resets pagination, and reloads all XFER calls. Search runs on the server before pagination using `/api/v1/transfer-workspace/calls`; it does not search transcript text or unrelated metadata values. Grouped calls appear once.
 
 ## Isolation
 
-The local Vite frontend proxies through an SSH tunnel on loopback 8506 to a separate server container, `qa-transfer-ui-dev`, on loopback 8512. The service uses the deployed QA image and existing authentication. Its database connections enforce `default_transaction_read_only=on`; audio mounts and container root are read-only. No worker or main API startup migrations run. Summary and grading requests call the configured QA model and return unsaved results. They may incur model charges. Existing saved grades and reviewer decisions are preserved.
+The local Docker frontend proxies through an SSH tunnel on loopback 8506 to a separate server container, `qa-transfer-ui-dev`, on loopback 8512. The service uses the deployed QA image and existing authentication. Its database connections enforce `default_transaction_read_only=on`; audio mounts and container root are read-only. No worker or main API startup migrations run. Summary and grading requests call the configured QA model and return unsaved results. They may incur model charges. Existing saved grades and reviewer decisions are preserved.
 
 Release files: `/home/itadmin/qa-report-git/deploy/transfer-ui-dev-20261020`. The current transcript reader is included as `transfer_grouping.py`: the older deployed grouping implementation writes cached timelines during reads, so it is unsuitable for this service. The current reader computes the timeline in memory.
 
 Production frontend files, nginx routes, ingestion workers, and regrade services are unchanged by this development setup. The finalized report remains in the main app; the standalone development page only shows the interactive call workspace.
 
-## Starting locally
+## Docker lifecycle
+
+The preview container is `qa-ui-dev-frontend-1`, bound only to loopback port 5175. Source edits refresh automatically through read-only bind mounts and Vite polling. Dependencies are installed in the image, separate from Windows node_modules. No production secrets or backend source are sent in this frontend-only build context. Existing local application containers are left running.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action start
+powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action status
+powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action check
+powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action stop
+```
+
+Use `logs` to inspect the container. Compose uses `deploy/ui-preview.defaults`, so it never parses the production .env. Keep the current SSH development tunnel running; restart it as below if needed. API/model changes must also be updated in the isolated server service before they can be tested; frontend edits reload immediately.
+
+GitHub workflow **UI preview checks** builds the frontend, runs 31 UI checks and 19 API checks, builds the Docker image, and checks the preview HTML. The existing broader Tests workflow also continues to run. Development uses a draft PR; merging main and deploying production require explicit user approval. Repository access has push/pull permissions but no admin permission, so branch protection settings cannot be changed by this account.
+
+## Development connection
 
 The preview and tunnel are running. If restarting, establish the SSH tunnel with the existing SSH account/agent, then run the frontend:
 
