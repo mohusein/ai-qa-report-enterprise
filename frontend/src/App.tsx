@@ -1,4 +1,5 @@
 import TransferQa from "./TransferQa";
+import FailedCalls from "./FailedCalls";
 import ScoreReview from "./ScoreReview";
 import RegradeHint from "./RegradeHint";
 import { dashboardPresentation, filterPresentation } from "./dashboardPresentation";
@@ -24,7 +25,7 @@ import type {
   AssistantSource,
 } from "./types";
 
-type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers";
+type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers" | "failed";
 type AnalyticsTab = "insights" | "agents" | "campaigns" | "dispositions" | "progress";
 type TrendRange = "daily" | "weekly" | "monthly";
 
@@ -217,6 +218,7 @@ function Trend({ items }: { items: MetricPoint[] }) {
 const NAV_ITEMS = [
   ["overview", "⌂", "Overview"], ["evaluations", "◉", "Call evaluations"],
   ["review", "✓", "Human review"],
+  ["failed", "!", "Failed Calls"],
   ["performance", "↗", "Performance & Insights"],
   ["reports", "R", "Reports"],
   ["transfers", "⇄", "Transfer QA"],
@@ -1407,6 +1409,7 @@ function App() {
         {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "intake" && <IntakePage />}
         {page === "regrade" && <RegradePage />}
+        {page === "failed" && <FailedCalls onOpen={setSelected} />}
       </main>
       {selected && (
         <Drawer key={selected} id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />

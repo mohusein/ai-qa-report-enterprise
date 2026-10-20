@@ -1641,6 +1641,8 @@ def review(
 
 
 # Register development routes before mounting the React frontend.
+from api.failed_calls import create_failed_calls_router
+app.include_router(create_failed_calls_router(require_dashboard_access))
 from api.development_api import create_development_router
 app.include_router(create_development_router(require_dashboard_access))
 from api.transfer_workspace import create_transfer_workspace_router

@@ -23,7 +23,7 @@ function harness(){
   const open=id=>{find(render(),'QaAssistant').props.onOpenEvaluation(id);return render();};
   render();return{render,nodes,find,navigate,open,async ready(){await new Promise(setImmediate);return render();}};
 }
-for(const page of ['overview','evaluations','review','reports','performance','analytics','calibrations','transfers','intake','regrade','settings']){
+for(const page of ['overview','evaluations','review','failed','reports','performance','analytics','calibrations','transfers','intake','regrade','settings']){
   test(`changing section to ${page} closes evidence and clears assistant call context`,async()=>{
     const h=harness();await h.ready();h.navigate(page==='overview'?'evaluations':'overview');
     let tree=h.open(7);assert.equal(h.find(tree,'Drawer').props.id,7);

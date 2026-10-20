@@ -1,0 +1,44 @@
+# Failed Calls
+
+Issue #25's former Processing Recovery section is exposed in the portal as
+**Failed Calls**. The list contains evaluations with processing/grading errors,
+not calls whose authoritative QA result is FAIL. Manual decisions and finalized
+results are excluded.
+
+Portal users can queue a single call using **Regrade call**. The server checks its
+current failure state, XFER/program scope, stored transcript and timestamp
+availability, and existing regrade work inside a transaction. Repeated requests
+reuse an active attempt; another running/paused job prevents starting a new one.
+The existing timestamp regrade worker processes the queue and preserves grade
+history. Original grades/errors are retained until the worker processes a call.
+
+The page polls the specific attempt without overlapping requests, reporting
+queued, processing, completed, review-required, or failed status. A successful
+queue submission is not presented as a successful grade. Refresh recovers a
+failed status request. Regrading can consume grading API credits.
+
+## Execution and deployment
+
+A button click queues one call and dispatches that exact job in an API background
+task using the existing timestamp regrade processor. It starts no ingestion
+workers and processes no unrelated jobs. Atomic item claims prevent duplicate
+grading if another worker is present. Clicking a queued call again can resume
+an attempt interrupted by an API restart.
+
+The default flag is false. At the user's explicit request to make the local
+button usable, compose.ui-dev.yaml enables FAILED_CALLS_REGRADING_ENABLED for
+this one action. This is an exception to the usual read-only preview setup;
+regrading only runs after a user clicks the button. Tests use mocked grading and
+must not click real paid regrades or start ingestion workers.
+
+For an approved production deployment, set FAILED_CALLS_REGRADING_ENABLED=true
+on the API service. Existing dashboard-access rules apply; there is no separate
+reviewer sign-in. No database migration is needed.
+
+The editable overall score is clamped to 0–100 during input and loading. The API
+also rejects out-of-range scores. Invalid stored historical scores are labelled
+invalid rather than displayed as percentages or silently rewritten.
+
+Use the ordinary release/deployment record and rollback process. Rolling back
+the UI/API does not undo an already queued job or a saved grade; existing job
+controls and audit history continue to apply.

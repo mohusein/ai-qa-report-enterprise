@@ -1,0 +1,8 @@
+.failed-calls > h2 { margin-bottom: 8px; }
+.failed-calls > p { margin: 12px 0; line-height: 1.5; }
+.failed-calls .panel { margin-top: 16px; }
+.failed-calls .panel p { margin: 12px 0; overflow-wrap: anywhere; }
+.failed-calls button { padding: 9px 14px; border: 1px solid #ccd6de; border-radius: 7px; background: #fff; color: #344563; font: inherit; font-size: 13px; cursor: pointer; }
+.failed-calls button:hover:enabled { background: #eef2ff; border-color: #7a76e8; }
+.failed-calls button:disabled { opacity: .5; cursor: not-allowed; }
+.failed-calls .table-pagination { display: flex; gap: 8px; margin-top: 16px; }

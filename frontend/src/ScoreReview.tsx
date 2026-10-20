@@ -4,7 +4,8 @@ import './ScoreReview.css';
 
 type Change = { revision: number; previous_score: number | null; revised_score: number; reason: string; changed_at: string };
 type ScoreState = { agent_name?: string; original_score: number | null; previous_score: number | null; final_score: number | null; revision: number; history: Change[] };
-const displayScore = (score: number | null) => score === null ? 'Not scored' : `${Number(score.toFixed(2))}%`;
+const displayScore = (score: number | null) => score === null ? 'Not scored' : !Number.isFinite(score) || score < 0 || score > 100 ? 'Invalid score' : `${Number(score.toFixed(2))}%`;
+const boundedScore = (value: string) => value.trim() === '' || !Number.isFinite(Number(value)) ? '' : Number(value) > 100 ? '100' : Number(value) < 0 ? '0' : value;
 
 export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: number; onSaved: () => void }) {
   const [state, setState] = useState<ScoreState | null>(null);
@@ -19,7 +20,7 @@ export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: n
     const controller = new AbortController();
     setState(null); setError(''); setSuccess(''); setReason(''); setScore('');
     api<ScoreState>(`/api/v1/evaluations/${evaluationId}/score-review`, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) { setState(value); setScore(value.final_score === null ? '' : String(value.final_score)); } })
+      .then(value => { if (!controller.signal.aborted) { setState(value); setScore(boundedScore(value.final_score === null ? '' : String(value.final_score))); } })
       .catch(error => { if (!controller.signal.aborted) setError(error.message || 'Unable to load the score review.'); });
     return () => controller.abort();
   }, [evaluationId, reload]);
@@ -36,7 +37,7 @@ export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: n
       const result = await api<ScoreState>(`/api/v1/evaluations/${evaluationId}/score-review`, {
         method: 'POST', body: JSON.stringify({ score: next, reason: reason.trim(), revision: state.revision }),
       });
-      setState(result); setScore(String(result.final_score)); setReason('');
+      setState(result); setScore(boundedScore(String(result.final_score))); setReason('');
       setSuccess(`Score saved. Final agent score: ${displayScore(result.final_score)}.`);
       onSaved();
     } catch (error) { setError(error instanceof Error ? error.message : 'Score could not be saved.'); }
@@ -54,7 +55,7 @@ export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: n
       </dl>
       <form onSubmit={save} noValidate>
         <label htmlFor="overall-score">Revised overall score (%)</label>
-        <input id="overall-score" type="number" min="0" max="100" step="0.01" value={score} disabled={saving} onChange={event => setScore(event.target.value)} aria-describedby="score-range" />
+        <input id="overall-score" type="number" min="0" max="100" step="0.01" value={score} disabled={saving} onChange={event => setScore(boundedScore(event.target.value))} aria-describedby="score-range" />
         <small id="score-range">Enter 0–100. Criterion results and pass/fail decisions are reviewed separately.</small>
         <label htmlFor="overall-score-reason">Reason for score change</label>
         <textarea id="overall-score-reason" value={reason} maxLength={2000} disabled={saving} onChange={event => setReason(event.target.value)} />
