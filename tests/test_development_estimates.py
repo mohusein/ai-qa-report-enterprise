@@ -100,7 +100,8 @@ def test_budget_uses_unrounded_cost_and_rounds_down():
     assert result[0]['grading_cost_per_call'] == '0.0075'
     assert result[0]['grading_calls_affordable'] == 133
     assert result[0]['total_calls_affordable'] == 14
-    assert result[1]['grading_calls_affordable'] is None
+    assert result[1]['estimate_basis'] == 'duration_example'
+    assert result[1]['example_minutes'] == 22.5
     assert result[2]['grading_cost_per_call'] is None
 
 
@@ -167,3 +168,33 @@ def test_no_measured_usage_is_unknown(monkeypatch):
     assert result['cost_per_call'] is None
     assert result['calls_affordable'] is None
     assert result['zero_api_cost'] is False
+
+
+
+def test_empty_long_category_uses_current_pipeline_rates(monkeypatch):
+    from decimal import Decimal
+    monkeypatch.setattr(development.config, 'QA_PROVIDER', 'openai')
+    monkeypatch.setattr(development.config, 'QA_MODEL', 'gpt-5.4-mini')
+    monkeypatch.setattr(development.config, 'TRANSCRIPTION_PROVIDER', 'openai')
+    monkeypatch.setattr(development.config, 'TRANSCRIPTION_MODEL', 'gpt-4o-transcribe')
+    for name, value in {'QA_UNCACHED_INPUT_RATE_PER_MILLION': '0.75',
+                        'QA_OUTPUT_RATE_PER_MILLION': '4.5',
+                        'DEV_GRADING_PROMPT_TOKEN_ESTIMATE': '2000',
+                        'DEV_GRADING_OUTPUT_TOKEN_ESTIMATE': '1000',
+                        'DEV_TRANSCRIPT_TOKENS_PER_MINUTE': '200',
+                        'DEV_TRANSCRIPTION_RATE_PER_MINUTE': '0.006'}.items():
+        monkeypatch.setenv(name, value)
+    result = development._budget_projection({'categories': [
+        {'category': 'long', 'recordings': 0, 'estimated_grading_cost': '0', 'estimated_total_cost': '0'}
+    ]}, Decimal('10'))[0]
+    assert result['sample_calls'] == 0
+    assert result['example_minutes'] == 45
+    assert result['estimate_basis'] == 'duration_example'
+    assert Decimal(result['transcription_cost_per_call']) == Decimal('0.27')
+    assert Decimal(result['grading_cost_per_call']) == Decimal('0.01275')
+    assert Decimal(result['total_cost_per_call']) == Decimal('0.28275')
+    assert result['total_calls_affordable'] == 35
+    monkeypatch.setattr(development.config, 'TRANSCRIPTION_PROVIDER', 'whisper_api')
+    local = development._budget_projection({'categories': [{'category': 'long', 'recordings': 0}]}, Decimal('10'))[0]
+    assert Decimal(local['transcription_cost_per_call']) == 0
+    assert local['total_cost_per_call'] == local['grading_cost_per_call']

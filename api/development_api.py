@@ -91,11 +91,17 @@ def _budget_projection(estimate: dict, balance: Decimal) -> list[dict]:
     projections = []
     for bucket in estimate['categories']:
         count = bucket['recordings']
-        row = {'category': bucket['category'], 'sample_calls': count}
-        for label, key in [('grading', 'estimated_grading_cost'), ('total', 'estimated_total_cost')]:
-            cost = Decimal(bucket[key]) / count if count and bucket[key] is not None else None
+        minutes = {'short': 7.5, 'medium': 22.5, 'long': 45}[bucket['category']]
+        costs = bucket if count else _call_estimate(minutes * 60, math.ceil(minutes * _transcript_token_rate()))
+        divisor = count or 1
+        row = {'category': bucket['category'], 'sample_calls': count,
+               'estimate_basis': 'inventory_average' if count else 'duration_example',
+               'example_minutes': minutes if not count else None}
+        for label, key in [('transcription', 'estimated_transcription_cost'), ('grading', 'estimated_grading_cost'), ('total', 'estimated_total_cost')]:
+            raw = costs.get(key)
+            cost = Decimal(raw) / divisor if raw is not None else None
             row[f'{label}_cost_per_call'] = str(cost) if cost is not None else None
-            row[f'{label}_calls_affordable'] = int(balance * count // Decimal(bucket[key])) if cost is not None and cost > 0 else None
+            row[f'{label}_calls_affordable'] = int(balance * divisor // Decimal(raw)) if cost is not None and cost > 0 else None
             row[f'{label}_zero_api_cost'] = cost == 0 if cost is not None else False
         projections.append(row)
     return projections

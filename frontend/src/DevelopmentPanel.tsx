@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import GradingBudget from "./GradingBudget";
+import { dollars } from "./money";
 
 type Category = "short" | "medium" | "long" | "continuous";
 type CostEstimate = {
@@ -10,7 +11,6 @@ type CostEstimate = {
   estimated_grading_cost: string | null;
   estimated_total_cost: string | null;
 };
-const dollars = (value: string | null) => value === null ? "Unavailable" : `$${Number(value).toFixed(4)}`;
 const categoryLabels: Record<string, string> = { short: "Short · 5–10 min", medium: "Medium · 15–under 30 min", long: "Long · 30–60 min" };
 type Options = {
   dialers: Array<{ value: string; label: string }>;
@@ -235,7 +235,7 @@ export default function DevelopmentPanel() {
         </button>
         <button disabled={!running && !candidate && !busy} onClick={stop}>Stop</button>
       </div>
-      {options && <GradingBudget settings={options.grading_estimate_settings} model={`${options.grading_model} (${options.grading_provider})`} refreshKey={options} />}
+      {options && <GradingBudget settings={options.grading_estimate_settings} model={`${options.grading_model} (${options.grading_provider})`} refreshKey={options} transcription={{ model: options.transcription_model, rate: options.transcription_rate_per_minute }} />}
       {estimate && <details aria-label="Estimated transcription tokens" style={{ marginTop: 16, padding: 16, border: "1px solid #607080", borderRadius: 8 }}>
         <summary>Recording inventory and estimates</summary>
         <p>Estimated tokens and USD cost for one transcription and grading pass over every recording in each category, including previously transcribed calls.</p>
@@ -262,11 +262,11 @@ export default function DevelopmentPanel() {
           finally { setRefreshingEstimate(false); }
         }}>{refreshingEstimate ? "Refreshing…" : "Refresh token estimates"}</button>
       </details>}
-      {options && <details className="cost-details"><summary>Processing configuration</summary><p><small>Transcription: {options.transcription_model} · estimated ${options.transcription_rate_per_minute}/minute. Grading: {options.grading_model} ({options.grading_provider}). {options.estimate_note}</small></p></details>}
+      {options && <details className="cost-details"><summary>Processing configuration</summary><p><small>Transcription: {options.transcription_model} · estimated {dollars(options.transcription_rate_per_minute)}/minute. Grading: {options.grading_model} ({options.grading_provider}). {options.estimate_note}</small></p></details>}
       {candidate && <div role="group" aria-label="Approve recording" style={{ marginTop: 16, padding: 16, border: "1px solid #607080", borderRadius: 8 }}>
         <strong>{candidate.filename}</strong>
         <p>Duration: {(candidate.duration_seconds / 60).toFixed(2)} minutes</p>
-        <p>Estimated transcription API cost: <strong>${Number(candidate.estimated_cost).toFixed(6)}</strong> USD</p>
+        <p>Estimated transcription API cost: <strong>{dollars(candidate.estimated_cost)}</strong> USD</p>
         <p>Estimated grading cost: <strong>{dollars(candidate.estimated_grading_cost)}</strong> · Estimated total: <strong>{dollars(candidate.estimated_total_cost)}</strong> USD</p>
         <p>Estimated grading tokens: {candidate.estimated_input_tokens.toLocaleString()} input + {candidate.estimated_output_tokens.toLocaleString()} output.</p>
         <p>Estimated transcript text tokens: {candidate.estimated_transcript_tokens.toLocaleString()}. This is an estimate, not measured usage.</p>
@@ -274,7 +274,7 @@ export default function DevelopmentPanel() {
         <button disabled={busy} onClick={() => void decide(true)}>Yes — pull and queue</button>{" "}
         <button disabled={busy} onClick={() => void decide(false)}>No — skip this call</button>
       </div>}
-      {costs && <p>Recorded API cost for {costs.reporting_date}: <strong>${Number(costs.recorded_daily_cost).toFixed(6)}</strong>. {costs.usage_records === 0 ? "No usage records are available yet; this is not confirmation of zero spending." : costs.note}</p>}
+      {costs && <p>Recorded API cost for {costs.reporting_date}: <strong>{dollars(costs.recorded_daily_cost)}</strong>. {costs.usage_records === 0 ? "No usage records are available yet; this is not confirmation of zero spending." : costs.note}</p>}
       {busy && <p role="status">Working…</p>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert" style={{ color: "#d84a4a" }}>{error}</p>}

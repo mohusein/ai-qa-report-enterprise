@@ -160,3 +160,4 @@
 .grading-budget > h3 { margin-top: 0; }
 .grading-budget > label { display: block; margin: 16px 0 8px; }
 .grading-budget > .budget-table { margin-top: 20px; }
+.cost-basis { display: block; margin-top: 4px; font-weight: 400; color: #627084; }
