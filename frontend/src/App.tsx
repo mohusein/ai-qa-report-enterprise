@@ -843,8 +843,10 @@ function Drawer({
     [notes, setNotes] = useState(""),
     [message, setMessage] = useState(""),
     [reviewError, setReviewError] = useState(false),
-    [savingReview, setSavingReview] = useState(false);
+    [savingReview, setSavingReview] = useState(false),
+    [audioError, setAudioError] = useState("");
   const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
+  const pendingSeek = useRef<{ player: HTMLAudioElement; listener: () => void } | null>(null);
   const evidencePanel = useRef<HTMLElement | null>(null);
   function inspectEvidence() {
     const panel = evidencePanel.current;
@@ -856,22 +858,44 @@ function Drawer({
     });
   }
   function seekEvidence(evidence: any) {
-    const id = Number(evidence.ingestion_id || item?.recordings?.[0]?.ingestion_id);
+    const id = Number(evidence.ingestion_id || (item?.recordings?.length === 1 ? item.recordings[0].ingestion_id : 0));
     const player = audioPlayers.current[id];
-    if (!player) return;
-    player.currentTime = Number(evidence.seek_seconds ?? evidence.start_seconds ?? 0);
-    void player.play();
+    if (!player) { setAudioError("The recording for this evidence is unavailable. Select an available recording below."); return; }
+    const seconds = Number(evidence.seek_seconds ?? evidence.start_seconds ?? 0);
+    if (!Number.isFinite(seconds) || seconds < 0) { setAudioError("This evidence has an invalid audio timestamp."); return; }
+    setAudioError("");
+    if (pendingSeek.current) pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
+    Object.values(audioPlayers.current).forEach(other => { if (other && other !== player) other.pause(); });
+    const seek = () => {
+      pendingSeek.current = null;
+      try { player.currentTime = Number.isFinite(player.duration) ? Math.min(seconds, player.duration) : seconds; }
+      catch { setAudioError("Unable to seek this recording. Reload audio and try again."); }
+    };
+    if (player.readyState >= 1) seek();
+    else {
+      pendingSeek.current = { player, listener: seek };
+      player.addEventListener("loadedmetadata", seek, { once: true });
+      player.load();
+    }
+    void player.play().catch(() => setAudioError("Playback could not start. Press Play on the recording, or reload audio and try again."));
+    player.scrollIntoView({ block: "nearest" });
   }
   useEffect(() => {
     const controller = new AbortController();
-    setItem(null); setSegments([]); setLoadError("");
+    setItem(null); setSegments([]); setLoadError(""); setAudioError("");
     api<Evaluation>(`/api/v1/evaluations/${id}`, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setItem(value); })
       .catch(reason => { if (!controller.signal.aborted) setLoadError(reason instanceof Error ? reason.message : "Evaluation unavailable"); });
     api<{ items: TranscriptSegment[] }>(`/api/v1/evaluations/${id}/segments`, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setSegments(value.items.filter(segment => String(segment.text || segment.content || segment.utterance || "").trim())); })
       .catch(() => {});
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (pendingSeek.current) {
+        pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
+        pendingSeek.current = null;
+      }
+    };
   }, [id]);
   async function review(decision: "PASS" | "FAIL") {
     const enteredReviewer = reviewerName.trim();
@@ -975,14 +999,6 @@ function Drawer({
                 <p>{item.client_names!.join(", ")}</p>
               </section>
             )}
-            {item.recordings?.map((recording) => (
-              <audio
-                key={recording.ingestion_id}
-                ref={(node) => { audioPlayers.current[recording.ingestion_id] = node; }}
-                controls
-                src={audioUrl(recording.ingestion_id, recording.playback_token)}
-              />
-            ))}
             <section className="panel">
               <p className="eyebrow">TIMESTAMPED TRANSCRIPT</p>
 
@@ -1015,6 +1031,22 @@ function Drawer({
             </section>
             <section className="panel" id={`evaluation-evidence-${id}`} ref={evidencePanel} tabIndex={-1} role="region" aria-labelledby={`evaluation-evidence-heading-${id}`}>
               <h3 className="eyebrow" id={`evaluation-evidence-heading-${id}`}>CRITERIA & EVIDENCE</h3>
+              {item.recordings?.length ? item.recordings.map((recording, index) => (
+                <div key={recording.ingestion_id}>
+                  <p>Recording {index + 1}</p>
+                  <audio
+                    ref={(node) => { audioPlayers.current[recording.ingestion_id] = node; }}
+                    controls preload="metadata" aria-label={`Evidence recording ${index + 1}`}
+                    src={audioUrl(recording.ingestion_id, recording.playback_token)}
+                    onError={() => setAudioError("Audio could not be loaded or decoded. Reload audio to retry; if it still fails, the recording may be unavailable or unsupported.")}
+                    onPlaying={() => setAudioError("")}
+                  />
+                </div>
+              )) : <p>No audio recording is available for this evaluation.</p>}
+              {audioError && <div role="alert"><p>{audioError}</p><button type="button" onClick={() => {
+                setAudioError("");
+                Object.values(audioPlayers.current).forEach(player => player?.load());
+              }}>Reload audio</button></div>}
               <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
               <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
               {criteria.length ? (
