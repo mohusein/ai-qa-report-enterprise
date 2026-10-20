@@ -1,6 +1,6 @@
 # Transfer QA development workspace
 
-Branch: `ui`. Development changes are committed on this branch and reviewed through a draft pull request. Main and production are not changed by preview work.
+Branch: `frontend`. Development changes are committed on this branch and reviewed through a draft pull request. Main and production are not changed by preview work.
 
 Open the Docker preview at http://127.0.0.1:5175/transfer-preview.html. The page now uses actual QA call records with explicit lead ID, evaluation ID, agent, campaign, dialer, disposition, and saved result labels. Sign in using the existing QA dashboard reviewer account to generate summaries and transfer grades.
 

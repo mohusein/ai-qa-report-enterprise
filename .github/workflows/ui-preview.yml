@@ -1,7 +1,7 @@
 name: UI preview checks
 on:
   push:
-    branches: [ui]
+    branches: [frontend]
   pull_request:
     branches: [main]
 permissions:
