@@ -164,6 +164,7 @@ class RegradeStartRequest(BaseModel):
     batch_size: int = Field(default=10, ge=1, le=100)
     sample: bool = True
     program: str | None = Field(default=None, max_length=20)
+    max_recordings: int | None = Field(default=None, ge=1, strict=True)
 
 
 class RegradeActionRequest(BaseModel):
@@ -1441,20 +1442,33 @@ def system_status(viewer: str = Depends(require_dashboard_access)):
     return _system_status_data(include_failure_details=viewer != "anonymous")
 
 
+@app.get("/api/v1/admin/regrade/capabilities", dependencies=[Depends(require_dashboard_access)])
+def regrade_capabilities():
+    # Read-only deployment wrappers must override this capability along with
+    # their write guard, so the UI never advertises actions the server rejects.
+    return {"writes_enabled": True, "reason": ""}
+
+
 @app.get("/api/v1/admin/regrade", dependencies=[Depends(require_dashboard_access)])
 def regrade_status(job_id: int | None = None):
-    return job_status(job_id)
+    from timestamp_regrade import regrade_availability
+    return {**job_status(job_id), "available_recordings": regrade_availability()}
 
 
 @app.post("/api/v1/admin/regrade", dependencies=[Depends(require_dashboard_access)])
 def start_regrade(request: RegradeStartRequest):
-    return create_regrade_job(request.batch_size, request.sample, request.program)
+    try:
+        return create_regrade_job(request.batch_size, request.sample, request.program, max_recordings=request.max_recordings)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/v1/admin/regrade/{job_id}/action", dependencies=[Depends(require_dashboard_access)])
 def regrade_action(job_id: int, request: RegradeActionRequest):
     try:
         return set_job_status(job_id, request.action)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1606,6 +1620,8 @@ def review(
 # Register development routes before mounting the React frontend.
 from api.development_api import create_development_router
 app.include_router(create_development_router(require_dashboard_access))
+from api.transfer_workspace import create_transfer_workspace_router
+app.include_router(create_transfer_workspace_router(require_dashboard_access, require_reviewer))
 
 
 # Keep this mount last so the API routes above take precedence. This lets the

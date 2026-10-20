@@ -1,0 +1,146 @@
+import { useEffect, useRef, useState } from "react";
+import { api, audioUrl, transcriptUrl } from "./api";
+import type { Call, Evaluation } from "./types";
+import TransferQaReport from "./TransferQaReport";
+import "./TransferQa.css";
+
+const emptySearch = { lead_id: "", agent: "", campaign: "", call_id: "" };
+type Analysis = { summary?: string; overall_status?: string; score?: number | null;
+  review_reason?: string; rubric_version?: string; program?: string;
+  criteria?: Array<{ key?: string; criterion_id?: string; name?: string; description?: string;
+    status?: string; rationale?: string; reason?: string; evidence?: unknown }> };
+
+export default function TransferQa({ canReview = false, onOpenEvaluation, showReport = true }: {
+  canReview?: boolean; onOpenEvaluation?: (id: number) => void; showReport?: boolean;
+}) {
+  const [query, setQuery] = useState(emptySearch);
+  const [search, setSearch] = useState(emptySearch);
+  const [offset, setOffset] = useState(0);
+  const [calls, setCalls] = useState<Call[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState("");
+  const [selected, setSelected] = useState<number | null>(null);
+  const [detail, setDetail] = useState<Evaluation | null>(null);
+  const [transcript, setTranscript] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const [transcriptError, setTranscriptError] = useState("");
+  const [analysisError, setAnalysisError] = useState("");
+  const [summary, setSummary] = useState("");
+  const [grade, setGrade] = useState<Analysis | null>(null);
+  const [busy, setBusy] = useState("");
+  const [reportOpen, setReportOpen] = useState(false);
+  const pending = useRef(false);
+  const revision = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setListError("");
+    const params = new URLSearchParams({ limit: "25", offset: String(offset) });
+    Object.entries(search).forEach(([key, value]) => { if (value.trim()) params.set(key, value.trim()); });
+    api<{ items: Call[]; total: number }>(`/api/v1/transfer-workspace/calls?${params}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) { setCalls(value.items); setTotal(value.total); } })
+      .catch(reason => { if (!controller.signal.aborted) setListError(reason.message || "Unable to load transfer calls."); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [search, offset, refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    revision.current += 1;
+    setDetail(null); setTranscript(""); setDetailError(""); setTranscriptError(""); setAnalysisError(""); setSummary(""); setGrade(null);
+    if (selected !== null) {
+      Promise.allSettled([
+        api<Evaluation>(`/api/v1/evaluations/${selected}`, { signal: controller.signal }),
+        api<{ text: string }>(`/api/v1/transfer-workspace/${selected}/transcript`, { signal: controller.signal }),
+      ]).then(([item, text]) => {
+        if (controller.signal.aborted) return;
+        if (item.status === "fulfilled") setDetail(item.value);
+        else setDetailError(item.reason.message || "Unable to open this call.");
+        if (text.status === "fulfilled") setTranscript(text.value.text);
+        else setTranscriptError(text.reason.message || "Transcript unavailable.");
+      });
+    }
+    return () => controller.abort();
+  }, [selected, refresh]);
+
+  async function analyze(action: "summary" | "grade") {
+    if (pending.current || !canReview || !transcript || selected === null) return;
+    const current = revision.current;
+    pending.current = true; setBusy(action); setAnalysisError("");
+    try {
+      const response = await api<{ result: Analysis }>(`/api/v1/transfer-workspace/${selected}/analyze`, {
+        method: "POST", body: JSON.stringify({ action }),
+      });
+      if (revision.current === current) {
+        if (action === "summary") setSummary(response.result.summary || "No summary returned.");
+        else setGrade(response.result);
+      }
+    } catch (reason) {
+      if (revision.current === current) setAnalysisError(reason instanceof Error ? reason.message : "Analysis failed.");
+    } finally { pending.current = false; setBusy(""); }
+  }
+
+  return <section className="subpage transfer-workspace">
+    <header><h2>Transfer QA</h2><p>Find an XFER call, listen and read its transcript, generate a summary, and test its transfer grade.</p></header>
+    <form className="transfer-search" onSubmit={event => { event.preventDefault(); setOffset(0); setSearch({ ...query }); setSelected(null); setRefresh(value => value + 1); }}>
+      <div className="transfer-search-fields">
+        <label>Lead ID<input name="lead_id" value={query.lead_id} maxLength={100} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, lead_id: event.target.value }))} placeholder="Enter exact lead ID" /></label>
+        <label>Agent<input name="agent" value={query.agent} maxLength={100} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, agent: event.target.value }))} placeholder="Agent name or username" /></label>
+        <label>Campaign<input name="campaign" value={query.campaign} maxLength={100} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, campaign: event.target.value }))} placeholder="Campaign name or ID" /></label>
+        <label>Call ID<input name="call_id" value={query.call_id} maxLength={200} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, call_id: event.target.value }))} placeholder="Call, recording, or evaluation ID" /></label>
+      </div>
+      <p className="transfer-search-help">Fill in any field to search. Multiple fields narrow the results together.</p>
+      <button type="submit" disabled={loading || !!busy}>Search</button>
+      <button type="button" disabled={!!busy} onClick={() => { setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button>
+      <button type="button" disabled={loading || !!busy} onClick={() => setRefresh(value => value + 1)}>Refresh calls</button>
+    </form>
+    {listError && <p role="alert">{listError}</p>}
+    <div className="transfer-columns">
+      <section className="panel transfer-call-list" aria-label="Transfer calls" aria-busy={loading}>
+        <h3>{total.toLocaleString()} transfer calls</h3>
+        {loading ? <p role="status">Loading calls…</p> : listError ? <p>Calls could not be loaded. Use Refresh calls to retry.</p> : !calls.length ? <p>No XFER calls match this search.</p> : calls.map(call => <button type="button" className={`transfer-call ${selected === call.evaluation_id ? "selected" : ""}`} key={call.evaluation_id} disabled={!!busy} onClick={() => setSelected(call.evaluation_id)} aria-pressed={selected === call.evaluation_id}>
+          <strong>Lead ID: {call.lead_id || "Unavailable"} · Evaluation ID: {call.evaluation_id}</strong>
+          <span>Agent: {call.agent_name || "Unknown agent"}</span>
+          <span>Campaign: {call.campaign_id || "Unmapped"} · Call date: {call.call_date || call.call_timestamp}</span>
+          <span>Dialer: {call.source_dialer || call.vicidial_system || "Unavailable"} · Disposition: {call.raw_disposition || call.disposition || "XFER"}</span>
+          <span>Saved result: {call.final_result || call.overall_status || "Not graded"}{call.qa_score != null ? ` · ${call.qa_score}%` : ""}</span>
+        </button>)}
+        <nav aria-label="Transfer call pages">
+          <button disabled={loading || !!busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button>
+          <span>{total ? `${offset + 1}–${Math.min(offset + 25, total)} of ${total}` : "0 calls"}</span>
+          <button disabled={loading || !!busy || offset + 25 >= total} onClick={() => setOffset(value => value + 25)}>Next</button>
+        </nav>
+      </section>
+      <section className="panel transfer-detail" aria-label="Selected transfer call">
+        {selected === null ? <p>Select a call to open its audio, transcript, summary, and grading controls.</p> : detailError ? <><p role="alert">{detailError}</p><button onClick={() => setRefresh(value => value + 1)}>Retry opening call</button></> : !detail ? <p role="status">Opening call…</p> : <>
+          <h3>Evaluation ID: {selected}</h3>
+          <p>Lead ID: {detail.lead_id || "Unavailable"} · Agent: {detail.agent_name || "Unknown agent"}</p>
+          <p>Call ID: {detail.call_uuid} · Dialer: {detail.source_dialer || detail.vicidial_system || "Unavailable"}</p>
+          <p>Campaign: {detail.campaign_id || "Unmapped"} · Calibration: {detail.selected_calibration || detail.calibration_program || "Unresolved"}</p>
+          {detail.recordings.map(recording => <div key={recording.ingestion_id}><p>{recording.filename}</p><audio controls preload="none" src={audioUrl(recording.ingestion_id, recording.playback_token)} /></div>)}
+          <h3>Transcript</h3>{transcriptError && <p role="alert">{transcriptError}</p>}<pre className="transfer-transcript">{transcript || "No transcript available."}</pre>
+          {transcript && <a href={transcriptUrl(selected)}>Download transcript</a>}
+          <div className="transfer-actions">
+            <button title="Summarize the complete transcript using the configured QA model. Model charges may apply." disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("summary")}>{busy === "summary" ? "Generating summary…" : "Generate summary"}</button>
+            <button title="Run the existing campaign calibration against the complete transcript. Model charges may apply. Saved grades are preserved." disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("grade")}>{busy === "grade" ? "Grading transfer…" : "Grade transfer"}</button>
+            {onOpenEvaluation && <button disabled={!!busy} onClick={() => onOpenEvaluation(selected)}>Open saved evaluation / review</button>}
+          </div>
+          {!canReview && <p role="status">Sign in with a QA reviewer account to generate summaries and grades.</p>}
+          <p>Generated results are previews. They do not replace saved grades or reviewer decisions.</p>
+          {analysisError && <p role="alert">{analysisError}</p>}
+          <h3>Call summary</h3><p className="transfer-summary">{summary || detail.qa_summary || detail.qa_feedback || "Choose Generate summary to summarize this transcript."}</p>
+          {grade && <section aria-label="Transfer grade preview" aria-live="polite">
+            <h3>Transfer grade preview: {grade.overall_status || "REVIEW_REQUIRED"}</h3>
+            <p>Score: {grade.score == null ? "Unavailable" : `${grade.score}%`} · Rubric: {grade.rubric_version || grade.program || "Unresolved"}</p>
+            <p>{grade.summary}</p>{grade.review_reason && <p>{grade.review_reason}</p>}
+            {grade.criteria?.map((criterion, index) => <details key={criterion.key || criterion.criterion_id || index} open><summary>{criterion.name || criterion.description || criterion.key || criterion.criterion_id} · {criterion.status}</summary><p>{criterion.rationale || criterion.reason}</p>{typeof criterion.evidence === "string" ? <p>{criterion.evidence}</p> : Array.isArray(criterion.evidence) ? criterion.evidence.map((evidence: { timestamp?: string; excerpt?: string; text?: string; speaker?: string }, evidenceIndex: number) => <blockquote key={evidenceIndex}><strong>{evidence.timestamp || "Time unavailable"}{evidence.speaker ? ` · ${evidence.speaker}` : ""}</strong><p>{evidence.excerpt || evidence.text || "Evidence excerpt unavailable."}</p></blockquote>) : null}</details>)}
+          </section>}
+        </>}
+      </section>
+    </div>
+    {showReport && <button type="button" aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}>{reportOpen ? "Hide" : "Show"} finalized transfer report</button>}
+    {showReport && reportOpen && <TransferQaReport />}
+  </section>;
+}

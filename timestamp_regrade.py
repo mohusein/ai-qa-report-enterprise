@@ -19,11 +19,50 @@ def _dict(row) -> dict:
     return row.as_dict() if hasattr(row, "as_dict") else dict(row)
 
 
+def _scope(program=None, grading_version=None):
+    requested_program = str(program or "").strip().upper()
+    version = str(grading_version or (DEBT_RANGE_GRADING_VERSION if requested_program == "DEBT" else GRADING_VERSION)).strip()
+    return requested_program, version
+
+
+def _eligible_rows(conn, requested_program, version):
+    rows = conn.execute(
+        """SELECT DISTINCT e.evaluation_id, e.grading_version,
+                  COALESCE(e.calibration_program,e.detected_loan_type,'UNKNOWN') AS calibration,
+                  COALESCE(e.overall_status,'UNKNOWN') AS result, r.filename
+           FROM CallEvaluations e JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
+           WHERE UPPER(COALESCE(r.raw_disposition,'')) = 'XFER'
+             AND UPPER(COALESCE(e.calibration_program,e.detected_loan_type,'')) <> 'IDR'
+             AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%%\"SOURCE_PROGRAM\": \"IDR\"%%'
+             AND (?='' OR UPPER(COALESCE(e.calibration_program,e.detected_loan_type,''))=?)
+             AND COALESCE(e.grading_version,'') <> ?
+             AND NOT EXISTS (SELECT 1 FROM RegradeItems i JOIN RegradeJobs j ON j.job_id=i.job_id
+                 WHERE i.evaluation_id=e.evaluation_id AND i.status IN ('queued','processing')
+                   AND j.status IN ('running','paused'))
+           ORDER BY e.evaluation_id"""
+        , (requested_program, requested_program, version)
+    ).fetchall()
+    # A grouped call may have several recordings. Queue each evaluation once
+    # and keep eligible_recordings consistent with the actual queue.
+    rows = list({row["evaluation_id"]: row for row in rows}.values())
+    return rows
+
+
+def regrade_availability(program=None, grading_version=None):
+    conn = get_connection()
+    try:
+        requested_program, version = _scope(program, grading_version)
+        return len(_eligible_rows(conn, requested_program, version))
+    finally:
+        conn.close()
+
+
 def create_regrade_job(
     batch_size: int = 10,
     sample: bool = False,
     program: str | None = None,
     grading_version: str | None = None,
+    max_recordings: int | None = None,
 ) -> dict:
     conn = get_connection()
     now = utc_now()
@@ -33,6 +72,8 @@ def create_regrade_job(
         or (DEBT_RANGE_GRADING_VERSION if requested_program == "DEBT" else GRADING_VERSION)
     ).strip()
     try:
+        if getattr(conn, "backend", "sqlite") == "postgres":
+            conn.execute("SELECT pg_advisory_xact_lock(48291038)")
         total = conn.execute("SELECT COUNT(*) FROM CallEvaluations").fetchone()[0]
         cursor = conn.execute(
             """INSERT INTO RegradeJobs(grading_version,status,batch_size,total_recordings,
@@ -43,19 +84,10 @@ def create_regrade_job(
         job_id = cursor.fetchone()[0]
         # XFER only; exclude explicitly identified IDR program data. A prior job/version
         # does not suppress insertion into a new auditable job.
-        rows = conn.execute(
-            """SELECT DISTINCT e.evaluation_id, e.grading_version,
-                      COALESCE(e.calibration_program,e.detected_loan_type,'UNKNOWN') AS calibration,
-                      COALESCE(e.overall_status,'UNKNOWN') AS result, r.filename
-               FROM CallEvaluations e JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
-               WHERE UPPER(COALESCE(r.raw_disposition,'')) = 'XFER'
-                 AND UPPER(COALESCE(e.calibration_program,e.detected_loan_type,'')) <> 'IDR'
-                 AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%%\"SOURCE_PROGRAM\": \"IDR\"%%'
-                 AND (?='' OR UPPER(COALESCE(e.calibration_program,e.detected_loan_type,''))=?)
-                 AND COALESCE(e.grading_version,'') <> ?
-               ORDER BY e.evaluation_id"""
-            , (requested_program, requested_program, version)
-        ).fetchall()
+        rows = _eligible_rows(conn, requested_program, version)
+        if max_recordings is not None:
+            if isinstance(max_recordings, bool) or not isinstance(max_recordings, int) or not 1 <= max_recordings <= len(rows):
+                raise ValueError(f"Number to regrade must be a whole number from 1 to {len(rows)} currently available calls.")
         if sample:
             selected, seen = [], set()
             for row in rows:
@@ -70,6 +102,8 @@ def create_regrade_job(
                 if len(selected) >= 12:
                     break
             rows = selected
+        if max_recordings is not None:
+            rows = rows[:max_recordings]
         for row in rows:
             conn.execute(
                 """INSERT INTO RegradeItems(job_id,evaluation_id,status,previous_grading_version,
@@ -77,9 +111,10 @@ def create_regrade_job(
                    ON CONFLICT(job_id,evaluation_id) DO NOTHING""",
                 (job_id, row["evaluation_id"], "queued", row["grading_version"], version, now),
             )
-        conn.execute("UPDATE RegradeJobs SET eligible_recordings=?,updated_at=? WHERE job_id=?", (len(rows), now, job_id))
+        status = "running" if rows else "completed"
+        conn.execute("UPDATE RegradeJobs SET eligible_recordings=?,status=?,completed_at=?,updated_at=? WHERE job_id=?", (len(rows), status, None if rows else now, now, job_id))
         conn.commit()
-        return {"job_id": job_id, "total_recordings": total, "eligible_recordings": len(rows), "status": "running"}
+        return {"job_id": job_id, "total_recordings": total, "eligible_recordings": len(rows), "status": status}
     finally:
         conn.close()
 
@@ -88,14 +123,35 @@ def set_job_status(job_id: int, action: str) -> dict:
     statuses = {"pause": "paused", "resume": "running"}
     conn = get_connection()
     try:
+        job = conn.execute("SELECT status FROM RegradeJobs WHERE job_id=?", (job_id,)).fetchone()
+        if not job:
+            raise LookupError("Regrade job not found")
+        if action == "stop":
+            if job["status"] not in {"running", "paused", "stopped"}:
+                raise ValueError(f"Cannot stop a {job['status']} regrade job")
+            now = utc_now()
+            conn.execute("UPDATE RegradeItems SET status='cancelled',completed_at=?,updated_at=? WHERE job_id=? AND status='queued'", (now, now, job_id))
+            conn.execute("UPDATE RegradeJobs SET status='stopped',completed_at=?,updated_at=? WHERE job_id=?", (now, now, job_id))
+            conn.commit()
+            return {"job_id": job_id, "status": "stopped"}
+        if job["status"] == "stopped":
+            raise ValueError("Stopped jobs cannot be resumed or retried. Start a new regrade instead.")
         if action == "retry_failed":
+            if job["status"] == "running":
+                raise ValueError("Pause the running job before retrying failed calls")
+            failed = conn.execute("SELECT COUNT(*) FROM RegradeItems WHERE job_id=? AND status='failed'", (job_id,)).fetchone()[0]
+            if not failed:
+                raise ValueError("This job has no failed calls to retry")
             conn.execute("UPDATE RegradeItems SET status='queued',error=NULL,updated_at=? WHERE job_id=? AND status='failed'", (utc_now(), job_id))
             status = "running"
         elif action in statuses:
+            allowed = {"pause": {"running", "paused"}, "resume": {"paused", "running"}}
+            if job["status"] not in allowed[action]:
+                raise ValueError(f"Cannot {action} a {job['status']} regrade job")
             status = statuses[action]
         else:
             raise ValueError("Unsupported regrade action")
-        conn.execute("UPDATE RegradeJobs SET status=?,updated_at=? WHERE job_id=?", (status, utc_now(), job_id))
+        conn.execute("UPDATE RegradeJobs SET status=?,completed_at=NULL,updated_at=? WHERE job_id=?", (status, utc_now(), job_id))
         conn.commit()
         return {"job_id": job_id, "status": status}
     finally:
@@ -121,14 +177,14 @@ def job_status(job_id: int | None = None) -> dict:
         conn.close()
 
 
-def process_regrade_batch(limit: int = 1) -> dict:
+def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
     conn = get_connection()
     stats = {"selected": 0, "completed": 0, "failed": 0, "review_required": 0, "skipped": 0}
     try:
         stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-        conn.execute("UPDATE RegradeItems SET status='queued',error='Recovered interrupted regrade lease',updated_at=? WHERE status='processing' AND updated_at<?", (utc_now(), stale))
+        conn.execute("UPDATE RegradeItems SET status='queued',error='Recovered interrupted regrade lease',updated_at=? WHERE status='processing' AND updated_at<? AND (?=0 OR job_id=?) AND EXISTS (SELECT 1 FROM RegradeJobs j WHERE j.job_id=RegradeItems.job_id AND j.status IN ('running','paused'))", (utc_now(), stale, job_id or 0, job_id or 0))
         conn.commit()
-        job = conn.execute("SELECT * FROM RegradeJobs WHERE status='running' ORDER BY job_id LIMIT 1").fetchone()
+        job = conn.execute("SELECT * FROM RegradeJobs WHERE status='running' AND (?=0 OR job_id=?) ORDER BY job_id LIMIT 1", (job_id or 0, job_id or 0)).fetchone()
         if not job:
             return stats
         rows = conn.execute(
@@ -139,7 +195,7 @@ def process_regrade_batch(limit: int = 1) -> dict:
         stats["selected"] = len(rows)
         for row in rows:
             now = utc_now()
-            claimed = conn.execute("UPDATE RegradeItems SET status='processing',attempts=attempts+1,started_at=?,updated_at=? WHERE item_id=? AND status='queued'", (now, now, row["item_id"]))
+            claimed = conn.execute("UPDATE RegradeItems SET status='processing',attempts=attempts+1,started_at=?,updated_at=? WHERE item_id=? AND status='queued' AND EXISTS (SELECT 1 FROM RegradeJobs j WHERE j.job_id=RegradeItems.job_id AND j.status='running')", (now, now, row["item_id"]))
             conn.commit()
             if claimed.rowcount != 1:
                 continue
@@ -180,7 +236,7 @@ def process_regrade_batch(limit: int = 1) -> dict:
                 stats["failed"] += 1
         remaining = conn.execute("SELECT COUNT(*) FROM RegradeItems WHERE job_id=? AND status IN ('queued','processing')", (job["job_id"],)).fetchone()[0]
         if not remaining:
-            conn.execute("UPDATE RegradeJobs SET status='completed',completed_at=?,updated_at=? WHERE job_id=?", (utc_now(), utc_now(), job["job_id"]))
+            conn.execute("UPDATE RegradeJobs SET status='completed',completed_at=?,updated_at=? WHERE job_id=? AND status='running'", (utc_now(), utc_now(), job["job_id"]))
             conn.commit()
         return stats
     finally:

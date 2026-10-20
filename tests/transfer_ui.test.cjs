@@ -1,0 +1,106 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('../frontend/node_modules/typescript');
+const source = fs.readFileSync(require('node:path').join(__dirname, '../frontend/src/TransferQa.tsx'), 'utf8');
+const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function harness({ canReview = true, fail = false, missing = false } = {}) {
+  const cells = [], effects = [], calls = []; let index = 0;
+  const hooks = {
+    useState(initial) { const i = index++; if (!(i in cells)) cells[i] = initial; return [cells[i], value => { cells[i] = typeof value === 'function' ? value(cells[i]) : value; }]; },
+    useRef(initial) { const i = index++; if (!(i in cells)) cells[i] = { current: initial }; return cells[i]; },
+    useEffect(effect, deps) { const i = index++; const old = cells[i]; if (!old || deps.some((d,j) => d !== old.deps[j])) { old?.cleanup?.(); const entry = { deps }; cells[i] = entry; effects.push(() => { entry.cleanup = effect(); }); } },
+  };
+  const jsx = (type, props) => ({ type, props });
+  const api = async (url, options = {}) => {
+    calls.push({ url, options });
+    if (url.startsWith('/api/v1/transfer-workspace/calls?')) return { items: [{ evaluation_id: 7, agent_name: 'Alex', review_status: 'needs_review' }], total: 26 };
+    if (url.endsWith('/transcript')) { if (missing) throw Error('Transcript missing'); return { text: 'Complete call transcript' }; }
+    if (options.method === 'POST') { if (fail) throw Error('Model unavailable'); return { result: { summary: 'Customer reached specialist', overall_status: 'REVIEW_REQUIRED', score: null, criteria: [] } }; }
+    return { evaluation_id: 7, recordings: [], qa_summary: 'Saved summary' };
+  };
+  const context = { exports: {}, AbortController, URLSearchParams, Error, JSON,
+    require(name) {
+      if (name === 'react') return hooks;
+      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
+      if (name === './api') return { api, audioUrl: id => `/audio/${id}`, transcriptUrl: id => `/transcript/${id}` };
+      if (name.endsWith('.css')) return {};
+      if (name === './TransferQaReport') return { default: 'TransferQaReport' };
+      throw Error(name);
+    },
+  };
+  vm.runInNewContext(code, context);
+  const nodes = (tree, predicate) => !tree || typeof tree !== 'object' ? [] : Array.isArray(tree) ? tree.flatMap(n => nodes(n, predicate)) : [...(predicate(tree) ? [tree] : []), ...nodes(tree.props?.children, predicate)];
+  const render = () => { index = 0; const tree = context.exports.default({ canReview }); while (effects.length) effects.shift()(); return tree; };
+  const button = (tree, label) => nodes(tree, n => n.type === 'button' && n.props.children === label)[0];
+  render();
+  return { calls, render, nodes, button, async ready() { await flush(); return render(); }, async select() { let tree = await this.ready(); nodes(tree,n => n.props?.className?.startsWith('transfer-call '))[0].props.onClick(); render(); await flush(); return render(); } };
+}
+
+test('list uses transfer-only search and resets pagination', async () => {
+  const h = harness(); let tree = await h.ready();
+  assert.ok(h.calls[0].url.startsWith('/api/v1/transfer-workspace/calls?'));
+  h.button(tree, 'Next').props.onClick(); h.render(); await flush(); tree = h.render();
+  h.nodes(tree,n => n.type === 'input')[0].props.onChange({ target: { value: 'lead123' } }); tree = h.render();
+  h.nodes(tree,n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} }); h.render(); await flush();
+  assert.ok(h.calls.at(-1).url.includes('lead_id=lead123'));
+  assert.ok(h.calls.at(-1).url.includes('offset=0'));
+});
+test('call selection loads evaluation and complete transcript', async () => {
+  const h = harness(), tree = await h.select();
+  assert.ok(h.calls.some(c => c.url === '/api/v1/evaluations/7'));
+  assert.ok(h.nodes(tree,n => n.type === 'pre' && n.props.children === 'Complete call transcript').length);
+});
+for (const [field, value] of [['lead_id','3122694'],['agent','Brewer'],['campaign','debt'],['call_id','cg-example']]) {
+  test(`${field} alone searches its own criterion`, async () => {
+    const h = harness(); let tree = await h.ready();
+    h.nodes(tree,n => n.type === 'input' && n.props.name === field)[0].props.onChange({ target: { value: ` ${value} ` } });
+    tree = h.render(); h.nodes(tree,n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} }); h.render(); await flush();
+    const params = new URL('http://local'+h.calls.at(-1).url).searchParams;
+    assert.equal(params.get(field),value);
+    for (const other of ['lead_id','agent','campaign','call_id'].filter(key => key !== field)) assert.equal(params.has(other),false);
+  });
+}
+test('combined fields persist on pagination and Clear all resets fields/results/page/selection', async () => {
+  const h = harness(); let tree = await h.select();
+  for (const [name,value] of [['agent','Brewer'],['campaign','debt']]) {
+    h.nodes(tree,n => n.type === 'input' && n.props.name === name)[0].props.onChange({ target: { value } }); tree = h.render();
+  }
+  h.nodes(tree,n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} }); h.render(); await flush(); tree = h.render();
+  h.button(tree,'Next').props.onClick(); h.render(); await flush(); tree = h.render();
+  let params = new URL('http://local'+h.calls.at(-1).url).searchParams;
+  assert.equal(params.get('agent'),'Brewer'); assert.equal(params.get('campaign'),'debt'); assert.equal(params.get('offset'),'25');
+  h.button(tree,'Clear all').props.onClick(); h.render(); await flush(); tree = h.render();
+  params = new URL('http://local'+h.calls.at(-1).url).searchParams;
+  assert.equal(params.get('offset'),'0'); assert.equal(params.has('agent'),false); assert.equal(params.has('campaign'),false);
+  for (const input of h.nodes(tree,n => n.type === 'input')) assert.equal(input.props.value,'');
+  assert.ok(h.nodes(tree,n => n.type === 'p' && n.props.children.startsWith?.('Select a call')).length);
+});
+for (const [label, action] of [['Generate summary','summary'],['Grade transfer','grade']]) {
+  test(`${label} posts correct action and prevents duplicate clicks`, async () => {
+    const h = harness(), tree = await h.select(), click = h.button(tree,label).props.onClick;
+    click(); click(); await flush(); const updated = h.render();
+    const posts = h.calls.filter(c => c.options.method === 'POST'); assert.equal(posts.length,1);
+    assert.equal(JSON.parse(posts[0].options.body).action, action);
+    if (action === 'grade') assert.ok(h.nodes(updated,n => n.props?.['aria-label'] === 'Transfer grade preview').length);
+  });
+}
+test('read-only users cannot run analysis', async () => {
+  const h = harness({ canReview: false }), tree = await h.select();
+  assert.equal(h.button(tree,'Grade transfer').props.disabled,true);
+  h.button(tree,'Grade transfer').props.onClick(); await flush();
+  assert.equal(h.calls.filter(c => c.options.method === 'POST').length,0);
+});
+test('missing transcripts show an error and disable grading', async () => {
+  const h = harness({ missing: true }), tree = await h.select();
+  assert.ok(h.nodes(tree,n => n.props?.role === 'alert' && n.props.children === 'Transcript missing').length);
+  assert.equal(h.button(tree,'Grade transfer').props.disabled,true);
+});
+test('model failures are visible and controls recover', async () => {
+  const h = harness({ fail: true }), tree = await h.select();
+  h.button(tree,'Grade transfer').props.onClick(); await flush(); const updated = h.render();
+  assert.ok(h.nodes(updated,n => n.props?.role === 'alert' && n.props.children === 'Model unavailable').length);
+  assert.equal(h.button(updated,'Grade transfer').props.disabled,false);
+});
