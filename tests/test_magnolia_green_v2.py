@@ -10,7 +10,7 @@ from calibration_routing import select_calibration
 def response(*, fail=None):
     criteria = [{"criterion_id": c.criterion_id,
                  "status": "fail" if c.criterion_id == fail else "pass",
-                 "evidence": "" if c.criterion_id == fail else "complete conversation",
+                 "evidence": "complete connected conversation",
                  "rationale": "test"} for c in PROFILES["MAGNOLIA"].criteria]
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
         content=json.dumps({"criteria": criteria, "summary": "Magnolia test"})))])
@@ -24,7 +24,7 @@ def setup(monkeypatch, transcript, *, fail=None, disposition="XFER"):
     return {"database_program": "MAGNOLIA", "source_dialer": "vicidial_green",
             "campaign_id": "MOR", "transfer_status": disposition, "duration": 300,
             "timestamp_segments": [{"start": 0, "end": 300, "speaker": "UNKNOWN",
-                                    "text": transcript + " complete conversation"}]}
+                                    "text": transcript if "complete connected conversation" in transcript else transcript + " complete connected conversation"}]}
 
 
 def test_green_mor_routes_exclusively_to_magnolia():
@@ -33,7 +33,7 @@ def test_green_mor_routes_exclusively_to_magnolia():
 
 
 def test_xfrena_missing_live_banker_is_not_a_failure(monkeypatch):
-    transcript = "complete conversation no banker answered specialist will call within 24 to 48 hours"
+    transcript = "complete connected conversation no banker answered specialist will call within 24 to 48 hours"
     result = grading.grade_program_call(transcript, setup(
         monkeypatch, transcript, fail="MAG-XFER-HANDOFF", disposition="XFRENA"))
     handoff = next(x for x in result["criteria"] if x["criterion_id"] == "MAG-XFER-HANDOFF")
@@ -42,9 +42,9 @@ def test_xfrena_missing_live_banker_is_not_a_failure(monkeypatch):
 
 
 @pytest.mark.parametrize("claim", ["you are qualified", "you are approved", "this will benefit you"])
-def test_documented_language_auto_fail_overrides_score_above_50(monkeypatch, claim):
-    transcript = "complete conversation " + claim
-    result = grading.grade_program_call(transcript, setup(monkeypatch, transcript))
+def test_evidence_backed_compliance_failure_overrides_score_above_50(monkeypatch, claim):
+    transcript = "complete connected conversation " + claim
+    result = grading.grade_program_call(transcript, setup(monkeypatch, transcript, fail="MAG-COMPLIANCE-LANGUAGE"))
     assert result["score"] > 50
     assert result["approved_auto_fail"] is True
     assert result["overall_status"] == "FAIL"
@@ -53,7 +53,7 @@ def test_documented_language_auto_fail_overrides_score_above_50(monkeypatch, cla
 
 
 def test_conditional_could_benefit_language_passes(monkeypatch):
-    transcript = "complete conversation this could benefit you"
+    transcript = "complete connected conversation this could benefit you"
     result = grading.grade_program_call(transcript, setup(monkeypatch, transcript))
     assert result["overall_status"] == "PASS"
 
@@ -67,16 +67,16 @@ def test_each_transfer_path_has_one_hundred_available_points():
     assert xfer == xfrena == 100
 
 
-def test_callback_number_formatting_is_accepted(monkeypatch):
-    transcript = "complete conversation my number is 833 800 1440"
+def test_callback_number_alone_does_not_override_model_failure(monkeypatch):
+    transcript = "complete connected conversation my number is 833 800 1440"
     result = grading.grade_program_call(transcript, setup(
         monkeypatch, transcript, fail="MAG-CALLBACK-NUMBER"))
     callback = next(x for x in result["criteria"] if x["criterion_id"] == "MAG-CALLBACK-NUMBER")
-    assert callback["status"] == "pass"
+    assert callback["status"] == "fail"
 
 
 def test_fha_path_does_not_require_va_disability(monkeypatch):
-    transcript = "complete conversation this is an FHA mortgage"
+    transcript = "complete connected conversation this is an FHA mortgage"
     result = grading.grade_program_call(transcript, setup(monkeypatch, transcript))
     assert result["overall_status"] == "PASS"
     assert result["program"] == "MAGNOLIA"

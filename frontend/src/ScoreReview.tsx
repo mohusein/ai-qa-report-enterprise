@@ -42,7 +42,7 @@ export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: n
     } catch (error) { setError(error instanceof Error ? error.message : 'Score could not be saved.'); }
     finally { inFlight.current = false; setSaving(false); }
   }
-  return <section className="panel score-review" aria-label="Overall score evaluation">
+  return <section id={`score-evaluation-${evaluationId}`} className="panel score-review" aria-label="Overall score evaluation">
     <p className="eyebrow">OVERALL SCORE EVALUATION</p>
     <h3>{state?.agent_name || 'Agent'} · Final score</h3>
     <p>Change the overall score without signing in. A reason is required and each change is recorded.</p>

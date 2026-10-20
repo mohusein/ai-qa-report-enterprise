@@ -1325,13 +1325,6 @@ def grading_failure_result(transcript: str, metadata: dict, error: Exception) ->
             "The complete call exceeds the configured grading input limit. "
             "Review is required; no partial-call grade was generated."
         )
-    elif isinstance(error, ValueError):
-        detail: str = str(error).strip()[:500]
-        message = (
-            f"Grading validation failed: {detail}"
-            if detail
-            else "Grading validation failed."
-        )
     else:
         message = f"Grading failed: {type(error).__name__}"
 
