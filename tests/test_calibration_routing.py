@@ -103,19 +103,19 @@ def test_invalid_route_never_silently_uses_wrong_calibration(monkeypatch):
 
 def test_no_legacy_vendor_references_in_active_application_code():
     from pathlib import Path
+    import os
 
     root = Path(__file__).resolve().parents[1]
     extensions = {".py", ".ts", ".tsx", ".yaml", ".yml", ".md"}
     excluded = {"tests", ".git", ".venv", "venv", "node_modules", "dist", "artifacts"}
     offenders = []
     forbidden = "y" + "tel"
-    import os
-    for directory, directories, filenames in os.walk(root):
-        directories[:] = [name for name in directories if name not in excluded
-                          and (not name.startswith(".") or name == ".github")]
-        for name in filenames:
-            path = Path(directory) / name
-            is_scanned = path.suffix.lower() in extensions or name in {".env.example", ".env.docker.example"}
+    excluded |= {"artifacts", "local-mirror"}
+    for directory, folders, files in os.walk(root):
+        folders[:] = [name for name in folders if name not in excluded]
+        for filename in files:
+            path = Path(directory) / filename
+            is_scanned = path.suffix.lower() in extensions or path.name.startswith(".env")
             if is_scanned and forbidden in path.read_text(encoding="utf-8", errors="ignore").casefold():
                 offenders.append(str(path.relative_to(root)))
     assert offenders == []

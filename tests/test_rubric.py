@@ -18,9 +18,10 @@ def test_unverifiable_evidence_cannot_earn_points():
     result = score_criteria(_results(evidence="invented quote"), "Different transcript")
     assert result["score"] is None
     assert result["review_required"] is True
+    assert result["points_earned"] == 0
 
 
-def test_partial_retains_half_credit():
+def test_partial_retains_half_of_weighted_points():
     result = score_criteria(
         _results(status="partial"), "Agent: verified evidence phrase"
     )
@@ -28,7 +29,7 @@ def test_partial_retains_half_credit():
     assert {item["status"] for item in result["criteria"]} == {"partial"}
 
 
-def test_critical_failure_preserves_weighted_score():
+def test_evidence_backed_critical_failure_uses_weighted_score():
     results = _results()
     results[1]["status"] = "fail"
     results[1]["evidence"] = "Agent: verified evidence phrase"
@@ -43,5 +44,5 @@ def test_calibration_contains_all_workbook_sections_and_criteria():
         "Connect", "Learn", "Options", "Sell", "Expectations"
     }
     result = score_criteria(_results(), "Agent: verified evidence phrase")
-    assert result["points_available"] == sum(c.points for c in CRITERIA)
+    assert result["points_available"] == sum(c.points for c in CRITERIA) == 100
     assert [item["points_available"] for item in result["criteria"]] == [c.points for c in CRITERIA]

@@ -1,6 +1,5 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
-import pytest
 
 import db
 import ingestion.sftp_connector as connector_module
@@ -18,6 +17,9 @@ def dialer_config(monkeypatch):
 class FakeSFTP:
     def __init__(self, payload: bytes):
         self.payload = payload
+
+    def stat(self, remote_path):
+        return SimpleNamespace(st_size=len(self.payload), st_mtime=1)
 
     def stat(self, remote_path):
         return SimpleNamespace(st_size=len(self.payload), st_mtime=1)
@@ -40,7 +42,7 @@ def test_two_unchanged_observations_download_once(tmp_path, monkeypatch):
         size=9,
         modified_at=1,
     )
-    connector = SFTPRecordingConnector("server_a")
+    connector = SFTPRecordingConnector("Red Vici")
     connector.sftp = FakeSFTP(b"test-data")
     monkeypatch.setattr(connector, "discover", lambda now=None: [remote])
 
@@ -62,7 +64,11 @@ def test_two_unchanged_observations_download_once(tmp_path, monkeypatch):
     assert row["source_call_id"] == "V7140747160003696729"
 
 
-def test_source_name_keeps_recording_servers_separate():
+def test_source_name_keeps_recording_servers_separate(monkeypatch):
+    monkeypatch.setattr(connector_module, "DIALER_SERVERS", {
+        "server_a": {"name": "server_a", "root": "/recordings/a", "program": "VA"},
+        "server_b": {"name": "server_b", "root": "/recordings/b", "program": "DEBT"},
+    })
     first = SFTPRecordingConnector("server_a")
     second = SFTPRecordingConnector("server_b")
     assert first.source_name == "server_a"

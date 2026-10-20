@@ -22,10 +22,14 @@ def response_for(profile, *, fail=None, partial=None):
         status = "fail" if item.criterion_id == fail else "partial" if item.criterion_id == partial else "pass"
         criteria.append({
             "criterion_id": item.criterion_id, "status": status,
-            "evidence": "complete connected customer conversation",
+            # These model decisions exercise scoring, not semantic inference.
+            "evidence": "complete connected customer conversation" if status != "fail" else "The agent gave an incorrect answer",
             "timestamp": "00:00:01", "rationale": "test",
         })
-    content = json.dumps({"criteria": criteria, "branch_answers": {"current_enrollment": {"value": "no", "evidence": "Customer confirms no current enrollment"}, "comparison_interest": {"value": "yes", "evidence": "Customer wants to compare programs"}, "payment_status": {"value": "behind", "evidence": "Customer is behind on payments"}}, "summary": "test result"})
+    content = json.dumps({"criteria": criteria, "summary": "test result", "branch_answers": {
+        "current_enrollment": {"value": "no", "evidence": "I am not currently enrolled in a debt relief program"},
+        "payment_status": {"value": "behind", "evidence": "I am behind on my payments"},
+    }})
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
@@ -45,9 +49,9 @@ def metadata(program):
         "timestamp_segments": [{
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
             "text": (
-                "yes this is a complete connected customer conversation. "
-                "Hi specialist, I got Christine on the line here. "
-                "My next step is to bring the specialist on to go over your options. Customer confirms no current enrollment. Customer wants to compare programs. Customer is behind on payments."
+                "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
+                "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
+                "My next step is to bring the specialist on to go over your options."
             ),
         }],
     }
@@ -66,20 +70,20 @@ def test_critical_label_cannot_override_numeric_score(monkeypatch, program, crit
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     criterion = next(x for x in profile.criteria if x.criterion_id == criterion_id)
-    expected = "FAIL" if program == "MAGNOLIA" and result["critical_failures"] else (
+    expected = "FAIL" if program == "MAGNOLIA" and criterion.approved_auto_fail else (
         "PASS" if result["score"] > 50 else "FAIL"
     )
     assert result["overall_status"] == expected
     assert result["pass_rate_credit"] is (expected == "PASS")
-    if criterion_id.endswith("_SAVINGS_TIMELINE"):
+    if criterion_id in {"DEBT_SAVINGS_TIMELINE", "IDRDEBT_SAVINGS_TIMELINE"}:
         assert not result["critical_failures"]
         assert next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)["status"] == "not_applicable"
     elif not (program == "MAGNOLIA" and criterion.conditional):
         assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
-    if criterion_id.endswith("_SAVINGS_TIMELINE"):
+    if criterion_id in {"DEBT_SAVINGS_TIMELINE", "IDRDEBT_SAVINGS_TIMELINE"}:
         assert result["score"] == 100
-    elif criterion.points == 0 or (program == "MAGNOLIA" and criterion.conditional and next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)["status"] == "not_applicable"):
+    elif criterion.points == 0 or (program == "MAGNOLIA" and criterion.conditional and not result["critical_failures"]):
         assert result["score"] == 100
     else:
         assert 0 <= result["score"] < 100
@@ -148,7 +152,7 @@ def test_completed_transfer_outranks_callback_contingency(monkeypatch):
     install_response(monkeypatch, response_for(PROFILES["DEBT"]))
     transcript = (
         "If the call drops, my callback number is 555-0100. "
-        "Hi specialist, I got Christine on the line here. "
+        "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
         "Hey Christine, can you hear me? My name is Pete. "
         "complete connected customer conversation"
     )
@@ -173,7 +177,7 @@ def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch)
     for criterion in profile.criteria
     if criterion.criterion_id.endswith("TRANSFER_CONSENT")
 ])
-def test_transfer_announcement_alone_does_not_verify_consent(monkeypatch, program, criterion_id):
+def test_unresolved_transfer_consent_is_not_overridden_by_announcement(monkeypatch, program, criterion_id):
     response = response_for(PROFILES[program])
     payload = json.loads(response.choices[0].message.content)
     item = next(x for x in payload["criteria"] if x["criterion_id"] == criterion_id)
@@ -188,14 +192,15 @@ def test_transfer_announcement_alone_does_not_verify_consent(monkeypatch, progra
     consent = next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)
     assert consent["status"] == "review_required"
     assert consent["evidence_verified"] is False
+    assert result["score"] is None
 
 
-def test_uncertain_phrase_alone_does_not_override_verified_grade(monkeypatch):
+def test_uncertain_wording_does_not_override_verified_branch_answers(monkeypatch):
     install_response(monkeypatch, response_for(PROFILES["DEBT"]))
     result = calibration.grade_program_call("yes, around that amount", metadata("DEBT"))
     assert result["score"] == 100
     assert result["overall_status"] == "PASS"
-    assert result["review_flags"] == []
+    assert not result["review_flags"]
 
 
 def test_clarified_uncertain_answer_can_pass(monkeypatch):
@@ -290,14 +295,25 @@ def test_unverifiable_adverse_label_requires_review(monkeypatch):
     assert result["overall_status"] == "REVIEW_REQUIRED"
 
 
-
-def test_missing_branch_answers_cannot_receive_numeric_debt_grade(monkeypatch):
+def test_missing_debt_branch_answers_require_review(monkeypatch):
     response = response_for(PROFILES["DEBT"])
     payload = json.loads(response.choices[0].message.content)
-    payload.pop("branch_answers")
+    del payload["branch_answers"]
     response.choices[0].message.content = json.dumps(payload)
     install_response(monkeypatch, response)
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("DEBT"))
     assert result["score"] is None
     assert result["overall_status"] == "REVIEW_REQUIRED"
-    assert any("branch answer" in x["rationale"] for x in result["review_flags"])
+    assert any("branch answer" in item["rationale"] for item in result["review_flags"])
+
+
+def test_unsupported_omission_cannot_become_a_numeric_failure(monkeypatch):
+    response = response_for(PROFILES["VA"], fail="VA_RECORDED_LINE")
+    payload = json.loads(response.choices[0].message.content)
+    payload["criteria"][0]["evidence"] = ""
+    response.choices[0].message.content = json.dumps(payload)
+    install_response(monkeypatch, response)
+    result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata("VA"))
+    assert result["score"] is None
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["criteria"][0]["evidence_validation_warning"]
