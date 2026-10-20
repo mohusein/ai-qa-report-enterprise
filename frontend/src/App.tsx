@@ -8,8 +8,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import DevelopmentPanel from "./DevelopmentPanel";
 import DebouncedSearch from "./DebouncedSearch";
-import TokenCosts from "./TokenCosts";
-import WorkerPerformance from "./WorkerPerformance";
+import DashboardOperations from "./DashboardOperations";
 import PerformanceInsights from "./PerformanceInsights";
 import DashboardInsights from "./DashboardInsights";
 import type {
@@ -1356,8 +1355,7 @@ function App() {
           activity={<Trend items={dashboard.over_time} />}
           bars={(title, items) => <Bars title={title} items={items} expandable />}
         />
-        <TokenCosts refreshKey={refreshKey} />
-        <WorkerPerformance refreshKey={refreshKey} />
+        <DashboardOperations refreshKey={refreshKey} />
         <div ref={callsPreviewRef} aria-label="Recent transferred calls">
           {overviewCallsVisible && (callsState === "ready" || calls.length > 0)
             ? <><Calls items={calls} onOpen={setSelected} />{callsState === "loading" && <p role="status">Refreshing call records…</p>}</>
