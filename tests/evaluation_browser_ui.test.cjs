@@ -40,3 +40,5 @@ test('empty and limited results describe loaded rows without claiming a total',(
  const tree=h.render(h.exports.default,{...props,items:Array.from({length:100},(_,i)=>({...call,evaluation_id:i}))});
  assert.match(text(tree),/First 100 matches/);assert.equal(nodes(tree).filter(n=>n.type==='article').length,100);
 });
+
+test("date-only metadata does not shift to the previous day",()=>{const h=load("frontend/src/EvaluationBrowser.tsx", "\nexport { callTime };");assert.equal(h.exports.callTime("2026-09-14"),new Date("2026-09-14T00:00:00").toLocaleDateString());});
