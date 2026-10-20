@@ -122,3 +122,8 @@ def test_click_dispatches_only_its_job_without_starting_ingestion(store,monkeypa
     response=client().post('/api/v1/failed-calls/1/regrade')
     assert response.status_code==200
     assert dispatched==[(1,response.json()['job_id'])]
+
+def test_paused_attempt_returns_actionable_error_instead_of_waiting_forever(store):
+    result=failed.queue_failed_call(1)
+    conn=db.get_connection();conn.execute("UPDATE RegradeJobs SET status='paused' WHERE job_id=?",(result['job_id'],));conn.commit();conn.close()
+    with pytest.raises(HTTPException,match='paused regrade job'):failed.queue_failed_call(1)
