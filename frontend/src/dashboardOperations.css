@@ -6,6 +6,7 @@
 .dashboard-operations-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
 .oct14-restoration .dashboard-operations .calibration-section{width:100%;min-width:0;margin:0;padding:20px;border:1px solid #e0e4ec;border-radius:14px;background:#fff;box-shadow:0 1px 3px #1018280d}
 .oct14-restoration .dashboard-operations .analytics-heading{display:block;margin:0 0 18px}
+.oct14-restoration .dashboard-operations .analytics-heading>div{display:block}
 .dashboard-operations .analytics-heading h2{font:700 16px/1.5 "Space Grotesk",sans-serif;color:#1d2939;margin:0 0 6px}
 .dashboard-operations .analytics-heading p,.dashboard-operations .calibration-section>p{font-size:12px;line-height:1.7;color:#667085;margin:0}
 .oct14-restoration .dashboard-operations .cost-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 16px}
