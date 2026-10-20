@@ -26,3 +26,15 @@
 
 .transfer-field-error { display:block; margin-top:6px; color:#b91c1c; font-size:.85rem; }
 .transfer-search input[aria-invalid="true"] { border:1px solid #b91c1c; background:#fff5f5; }
+.transfer-counters { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:24px 0 10px; }
+.transfer-counter { --counter-accent:#6366f1; --counter-tint:#eef2ff; padding:20px 22px; border:1px solid #e2e8f0; border-radius:16px; background:linear-gradient(145deg,#fff 65%,var(--counter-tint)); box-shadow:0 4px 16px #0f172a08; min-width:0; }
+.transfer-counter.pass { --counter-accent:#15803d; --counter-tint:#ecfdf5; }
+.transfer-counter.fail { --counter-accent:#dc2626; --counter-tint:#fff1f2; }
+.transfer-counter.bound { --counter-accent:#0369a1; --counter-tint:#eff6ff; }
+.transfer-counter-top { display:flex; gap:12px; justify-content:space-between; align-items:center; min-height:40px; font-weight:600; color:#475569; font-size:.9rem; }
+.transfer-counter-icon { display:grid; place-items:center; flex-shrink:0; height:36px; width:36px; border-radius:10px; background:var(--counter-tint); color:var(--counter-accent); font-size:1.3rem; }
+.transfer-counter strong { display:block; font-size:2.3rem; font-weight:750; letter-spacing:-.04em; color:#0f172a; line-height:1.25; margin:14px 0 10px; font-variant-numeric:tabular-nums; }
+.transfer-counter small { color:#64748b; font-size:.8rem; }
+.transfer-counter-note { color:#64748b; font-size:.8rem; margin:0 0 22px; }
+@media(max-width:1100px) { .transfer-counters { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:480px) { .transfer-counters { grid-template-columns:1fr; } }

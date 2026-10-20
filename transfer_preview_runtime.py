@@ -1,5 +1,7 @@
 """Separate real-call UI workspace: production reads and unsaved model analysis."""
 from fastapi import FastAPI
+import os
+os.environ.setdefault('TRANSFER_QA_REPORT_URL', 'http://qa-speed-transfer-20261019t230210z:8505/api/v1/transfer-qa')
 from api.main import app as dashboard, require_dashboard_access, require_reviewer
 from transfer_workspace import create_transfer_workspace_router
 import ingestion.call_grouping as deployed_grouping

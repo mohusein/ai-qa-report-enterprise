@@ -8,7 +8,7 @@ try {
         if ($LASTEXITCODE) { throw 'Frontend build failed.' }
         & node --test tests/transfer_ui.test.cjs tests/regrade_ui.test.cjs
         if ($LASTEXITCODE) { throw 'UI checks failed.' }
-        & "$repoRoot/.venv/Scripts/python.exe" -m pytest tests/test_transfer_search.py tests/test_transfer_workspace.py -q
+        & "$repoRoot/.venv/Scripts/python.exe" -m pytest tests/test_transfer_summary.py tests/test_transfer_search.py tests/test_transfer_workspace.py -q
         if ($LASTEXITCODE) { throw 'API checks failed.' }
         return
     }

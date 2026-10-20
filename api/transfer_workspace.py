@@ -4,6 +4,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+import os
+import gzip
+import time
+import urllib.request
 import threading
 from collections.abc import Callable
 
@@ -13,6 +17,37 @@ from pydantic import BaseModel
 
 class TransferAnalysisRequest(BaseModel):
     action: str
+
+
+_summary_lock = threading.Lock()
+_summary_cached = None
+_summary_at = 0.0
+
+
+def load_transfer_summary():
+    """Return authoritative transfer outcomes, not general QA grades."""
+    global _summary_cached, _summary_at
+    with _summary_lock:
+        if _summary_cached is not None and time.monotonic() - _summary_at < 30:
+            return dict(_summary_cached)
+        url = os.getenv('TRANSFER_QA_REPORT_URL', '')
+        if not url:
+            raise HTTPException(503, 'Transfer summary source is not configured.')
+        try:
+            request = urllib.request.Request(url, headers={'Accept-Encoding': 'gzip'})
+            with urllib.request.urlopen(request, timeout=20) as response:
+                payload = response.read()
+                if response.headers.get('Content-Encoding') == 'gzip':
+                    payload = gzip.decompress(payload)
+            source = json.loads(payload)['summary']
+            result = {key: source[key] for key in ('pass_count', 'fail_count', 'total_candidates', 'confirmed_xfer')}
+            if any(type(value) is not int or value < 0 for value in result.values()):
+                raise ValueError('Invalid summary counts')
+        except Exception as exc:
+            logging.getLogger(__name__).warning('Transfer summary unavailable: %s', type(exc).__name__)
+            raise HTTPException(502, 'Transfer counters are temporarily unavailable. Refresh to retry.') from exc
+        _summary_cached, _summary_at = result, time.monotonic()
+        return dict(result)
 
 
 def search_transfer_calls(lead_id="", agent="", campaign="", call_id="", limit=25, offset=0):
@@ -120,11 +155,15 @@ def load_transfer(evaluation_id: int) -> tuple[str, dict]:
 
 def create_transfer_workspace_router(require_access: Callable, require_reviewer: Callable,
                                      *, loader=load_transfer, summarizer=summarize_transcript,
-                                     grader=grade_transcript) -> APIRouter:
+                                     grader=grade_transcript, summary_loader=load_transfer_summary) -> APIRouter:
     router = APIRouter(prefix="/api/v1/transfer-workspace", tags=["transfer-qa"])
     # Prevent double-clicks from billing the same call twice in this process.
     lock = threading.Lock()
     active: set[int] = set()
+
+    @router.get('/summary')
+    def summary(viewer=Depends(require_access)):
+        return summary_loader()
 
     @router.get('/calls')
     def search_calls(lead_id: str = Query(default='', max_length=100),

@@ -55,3 +55,7 @@ npm.cmd --prefix frontend run build
 .venv/Scripts/python.exe -m pytest tests/test_transfer_workspace.py
 node --test tests/transfer_ui.test.cjs tests/regrade_ui.test.cjs
 ```
+
+## Transfer counter cards
+
+Pass, Fail, Transfers, and Call-bound transfer records are shown above the search fields. These are global transfer-report totals, not general QA grades or filtered search counts. The compact authenticated-access endpoint `/api/v1/transfer-workspace/summary` reads the existing authoritative report using `TRANSFER_QA_REPORT_URL`, caches only its four counts for 30 seconds, and shows a visible retry message instead of fake zeros on failure. The isolated runtime points this setting at the existing internal transfer report container.

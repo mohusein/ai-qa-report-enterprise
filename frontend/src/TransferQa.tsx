@@ -13,6 +13,8 @@ type Analysis = { summary?: string; overall_status?: string; score?: number | nu
 export default function TransferQa({ canReview = false, onOpenEvaluation, showReport = true }: {
   canReview?: boolean; onOpenEvaluation?: (id: number) => void; showReport?: boolean;
 }) {
+  const [counters, setCounters] = useState<Record<string, number> | null>(null);
+  const [counterError, setCounterError] = useState("");
   const [query, setQuery] = useState(emptySearch);
   const [search, setSearch] = useState(emptySearch);
   const [submitted, setSubmitted] = useState(false);
@@ -40,6 +42,15 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
   const pending = useRef(false);
   const revision = useRef(0);
   const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setCounterError("");
+    api<Record<string, number>>("/api/v1/transfer-workspace/summary", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]) })
+      .then(value => { if (!controller.signal.aborted) setCounters(value); })
+      .catch(() => { if (!controller.signal.aborted) { setCounters(null); setCounterError("Transfer counters are unavailable. Use Refresh calls to retry."); } });
+    return () => controller.abort();
+  }, [refresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -91,6 +102,20 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
 
   return <section className="subpage transfer-workspace">
     <header><h2>Transfer QA</h2><p>Find an XFER call, listen and read its transcript, generate a summary, and test its transfer grade.</p></header>
+    <section className="transfer-counters" aria-label="Transfer QA totals" aria-busy={!counters && !counterError}>
+      {([
+        ["pass_count", "Pass", "Finalized transfer decisions", "✓", "pass"],
+        ["fail_count", "Fail", "Finalized transfer decisions", "×", "fail"],
+        ["total_candidates", "Transfers", "All XFER candidates", "⇄", "transfers"],
+        ["confirmed_xfer", "Call-bound transfer records", "Confirmed call identity", "↗", "bound"],
+      ] as const).map(([key, label, description, icon, tone]) => <article className={`transfer-counter ${tone}`} key={key}>
+        <div className="transfer-counter-top"><span>{label}</span><span className="transfer-counter-icon" aria-hidden="true">{icon}</span></div>
+        <strong data-transfer-count={key}>{counters?.[key] == null ? "—" : counters[key].toLocaleString()}</strong>
+        <small>{description}</small>
+      </article>)}
+    </section>
+    <p className="transfer-counter-note">Totals cover all transferred calls and do not change with search filters.</p>
+    {counterError && <p role="alert">{counterError}</p>}
     <form className="transfer-search" noValidate onSubmit={event => { event.preventDefault(); setSubmitted(true); if (Object.keys(fieldErrors).length || busy) return; setOffset(0); setSearch({ ...query }); setSelected(null); setRefresh(value => value + 1); }}>
       <div className="transfer-search-fields">
         {([["lead_id", "Lead ID", "Enter exact lead ID"], ["agent", "Agent", "Agent name or username"], ["campaign", "Campaign", "Campaign name or ID"]] as const).map(([field, label, placeholder]) => <label key={field}>{label}

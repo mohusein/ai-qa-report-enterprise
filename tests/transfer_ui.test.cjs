@@ -6,7 +6,7 @@ const ts = require('../frontend/node_modules/typescript');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../frontend/src/TransferQa.tsx'), 'utf8');
 const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function harness({ canReview = true, fail = false, missing = false, listFail = false } = {}) {
+function harness({ canReview = true, fail = false, missing = false, listFail = false, summaryFail = false } = {}) {
   const cells = [], effects = [], calls = []; let index = 0;
   const hooks = {
     useState(initial) { const i = index++; if (!(i in cells)) cells[i] = initial; return [cells[i], value => { cells[i] = typeof value === 'function' ? value(cells[i]) : value; }]; },
@@ -15,6 +15,7 @@ function harness({ canReview = true, fail = false, missing = false, listFail = f
   };
   const jsx = (type, props) => ({ type, props });
   const api = async (url, options = {}) => {
+    if(url.endsWith('/summary')) { if(summaryFail) throw Error('Summary unavailable'); return {pass_count:502,fail_count:28,total_candidates:3237,confirmed_xfer:3138}; }
     calls.push({ url, options });
     if (url.startsWith('/api/v1/transfer-workspace/calls?') && listFail) throw Error('QA service unavailable');
     if (url.startsWith('/api/v1/transfer-workspace/calls?')) return { items: [{ evaluation_id: 7, agent_name: 'Alex', review_status: 'needs_review' }], total: 26 };
@@ -70,6 +71,17 @@ for (const [field,value,message] of [['lead_id','abc-123','digits only'],['agent
 test('Call ID field is removed', async () => {
   const h=harness(),tree=await h.ready();
   assert.equal(h.nodes(tree,n=>n.type==='input' && n.props.name==='call_id').length,0);
+});
+test('page cards show authoritative transfer counts instead of search totals',async()=>{
+  const h=harness(),tree=await h.ready();
+  for(const [key,value] of Object.entries({pass_count:'502',fail_count:'28',total_candidates:'3,237',confirmed_xfer:'3,138'})) {
+    assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']===key)[0].props.children,value);
+  }
+});
+test('unavailable counters show placeholders and a retry message, never invented zeros',async()=>{
+  const h=harness({summaryFail:true}),tree=await h.ready();
+  assert.ok(h.nodes(tree,n=>n.props?.role==='alert' && n.props.children.includes('counters are unavailable')).length);
+  for(const node of h.nodes(tree,n=>n.props?.['data-transfer-count'])) assert.equal(node.props.children,'—');
 });
 for (const [field, value] of [['lead_id','3122694'],['agent','Brewer'],['campaign','debt']]) {
   test(`${field} alone searches its own criterion`, async () => {
