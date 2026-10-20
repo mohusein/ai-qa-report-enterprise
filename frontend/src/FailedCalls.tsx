@@ -4,7 +4,7 @@ import "./failedCalls.css";
 
 type FailedCall = { evaluation_id: number; qa_score?: number | null; agent_name?: string; call_date?: string; processing_error?: string; regrade_error?: string; retry_status?: string; retry_error?: string };
 type Listing = { items: FailedCall[]; total: number; writes_enabled: boolean; reason?: string };
-type Attempt = { evaluationId: number; jobId: number; status: string; error?: string; final_result?: string };
+type Attempt = { evaluationId: number; jobId: number; status: string; error?: string; final_result?: string; non_gradable_reason_detail?: string };
 const active = (status: string) => ["queued", "processing"].includes(status);
 
 export default function FailedCalls({ onOpen, refreshKey = 0 }: { onOpen: (id: number) => void; refreshKey?: number }) {
@@ -32,7 +32,7 @@ export default function FailedCalls({ onOpen, refreshKey = 0 }: { onOpen: (id: n
     if (!attempt || !active(attempt.status)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      api<{ status: string; error?: string; final_result?: string }>(`/api/v1/failed-calls/${attempt.evaluationId}/regrade/${attempt.jobId}`, { signal: controller.signal })
+      api<{ status: string; error?: string; final_result?: string; non_gradable_reason_detail?: string }>(`/api/v1/failed-calls/${attempt.evaluationId}/regrade/${attempt.jobId}`, { signal: controller.signal })
         .then(value => {
           if (controller.signal.aborted) return;
           setAttempt({ ...attempt, ...value }); setError("");
@@ -42,11 +42,11 @@ export default function FailedCalls({ onOpen, refreshKey = 0 }: { onOpen: (id: n
     }, 3000);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [attempt, refresh]);
-  async function regrade(evaluationId: number) {
+  async function regrade(evaluationId: number, ringingOnly = false) {
     if (pending.current || !data?.writes_enabled || (attempt && active(attempt.status))) return;
     pending.current = true; setBusy(evaluationId); setError(""); setActionError(null);
     try {
-      const result = await api<{ job_id: number; status: string }>(`/api/v1/failed-calls/${evaluationId}/regrade`, { method: "POST" });
+      const result = await api<{ job_id: number; status: string }>(`/api/v1/failed-calls/${evaluationId}/regrade${ringingOnly ? "?ringing_only_confirmed=true" : ""}`, { method: "POST" });
       if (alive.current) setAttempt({ evaluationId, jobId: result.job_id, status: result.status });
     } catch (reason) { if (alive.current) setActionError({ id: evaluationId, message: reason instanceof Error ? reason.message : "Regrade could not be queued." }); }
     finally { pending.current = false; if (alive.current) setBusy(null); }
@@ -59,7 +59,7 @@ export default function FailedCalls({ onOpen, refreshKey = 0 }: { onOpen: (id: n
     {error && <p role="alert">{error}</p>}
     {data && !data.writes_enabled && <p role="status">{data.reason}</p>}
     {attempt && <p role={attempt.status === "failed" ? "alert" : "status"}>
-      Call {attempt.evaluationId}: {attempt.status === "queued" ? "Regrade queued. Waiting for the worker." : attempt.status === "processing" ? "Regrading in progress; recovering transcription if needed…" : attempt.status === "completed" ? `Regrade completed. Result: ${attempt.final_result || "available in the evaluation"}.` : attempt.status === "review_required" ? "Regrade completed; human review is required." : attempt.status === "failed" ? `Regrade failed: ${attempt.error || "Open the call for details."}` : `Regrade ${attempt.status}.`}
+      Call {attempt.evaluationId}: {attempt.status === "queued" ? "Regrade queued. Waiting for the worker." : attempt.status === "processing" ? "Regrading in progress; recovering transcription if needed…" : attempt.status === "completed" && attempt.final_result === "NON_GRADABLE" ? `Not gradable. ${attempt.non_gradable_reason_detail || "No usable conversation was available; no AI grade was assigned."}` : attempt.status === "completed" ? `Regrade completed. Result: ${attempt.final_result || "available in the evaluation"}.` : attempt.status === "review_required" ? "Regrade completed; human review is required." : attempt.status === "failed" ? `Regrade failed: ${attempt.error || "Open the call for details."}` : `Regrade ${attempt.status}.`}
     </p>}
     {data && <><p>{data.total.toLocaleString()} failed calls</p>
       {data.items.map(call => <section className="panel" key={call.evaluation_id}>
@@ -71,6 +71,10 @@ export default function FailedCalls({ onOpen, refreshKey = 0 }: { onOpen: (id: n
         <button type="button" onClick={() => void regrade(call.evaluation_id)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || call.retry_status === "processing"}>
           {busy === call.evaluation_id ? "Queueing regrade…" : "Regrade call"}
         </button>
+        {[call.retry_error, call.regrade_error, call.processing_error].some(value => value?.startsWith("EmptyTranscriptionError:")) && <>
+          <p>If you listened and heard only ringing, confirm below. This saves “Not gradable” with no score and preserves the previous grade.</p>
+          <button type="button" onClick={() => void regrade(call.evaluation_id, true)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || call.retry_status === "processing"}>Mark ringing only</button>
+        </>}
         {actionError?.id === call.evaluation_id && <p role="alert">{actionError.message}</p>}
       </section>)}
       {!data.items.length && <p>No failed calls on this page.</p>}

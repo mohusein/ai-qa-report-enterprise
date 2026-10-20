@@ -200,11 +200,13 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
             if claimed.rowcount != 1:
                 continue
             try:
-                if job["grading_version"] == "failed-call-recovery-v1":
+                recovery = None
+                if job["grading_version"] in {"failed-call-recovery-v1", "failed-call-ringing-confirmed-v1"}:
                     from ingestion.failed_call_recovery import recover_call_recordings
-                    recover_call_recordings(conn, row["call_group_id"])
+                    recovery = recover_call_recordings(conn, row["call_group_id"], ringing_confirmed=job["grading_version"] == "failed-call-ringing-confirmed-v1")
                 transcript, _, metadata = combined_group_transcript(conn, row["call_group_id"])
-                if not metadata.get("timestamp_segments"):
+                ringing_only = bool(recovery and recovery.get("ringing_only"))
+                if not ringing_only and not metadata.get("timestamp_segments"):
                     raise RuntimeError("No stored Whisper segment timestamps are available; retranscription is required")
                 snapshot = _dict(row)
                 conn.execute(
@@ -212,7 +214,11 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
                        snapshot_json,replaced_at,regrade_job_id) VALUES(?,?,?,?,?,?)""",
                     (row["evaluation_id"], row["call_uuid"], row["grading_version"], json.dumps(snapshot, default=str), utc_now(), job["job_id"]),
                 )
-                analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
+                if ringing_only:
+                    from ingestion.ringback import ringing_only_result
+                    analysis = ringing_only_result()
+                else:
+                    analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
                 analysis["grading_version"] = job["grading_version"]
                 save_evaluation(conn, row["call_uuid"], metadata, transcript, analysis)
                 final = analysis.get("overall_status")

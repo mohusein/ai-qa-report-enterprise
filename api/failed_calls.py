@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from db import get_connection, utc_now
 from timestamp_regrade import process_regrade_batch
 from ingestion.failed_call_recovery import RECOVERY_GRADING_VERSION as GRADING_VERSION
+from ingestion.failed_call_recovery import RINGING_CONFIRMED_VERSION
 
 
 FAILED = """COALESCE(e.decision_source,'automatic') <> 'manual'
@@ -34,7 +35,7 @@ def failed_calls_page(limit=25, offset=0):
         conn.close()
 
 
-def queue_failed_call(evaluation_id):
+def queue_failed_call(evaluation_id, *, ringing_only_confirmed=False):
     conn = get_connection()
     try:
         # Serialize against other regrade starts, then recheck eligibility.
@@ -57,12 +58,13 @@ def queue_failed_call(evaluation_id):
         if not recording or str(row["calibration_program"] or row["detected_loan_type"] or "").upper() == "IDR":
             raise HTTPException(409, "This call is outside the supported XFER regrade scope.")
         now = utc_now()
+        version = RINGING_CONFIRMED_VERSION if ringing_only_confirmed else GRADING_VERSION
         cursor = conn.execute("""INSERT INTO RegradeJobs(grading_version,status,batch_size,total_recordings,
           eligible_recordings,created_at,started_at,updated_at) VALUES(?,'running',1,1,1,?,?,?) RETURNING job_id""",
-          (GRADING_VERSION, now, now, now))
+          (version, now, now, now))
         job_id = cursor.fetchone()[0]
         conn.execute("""INSERT INTO RegradeItems(job_id,evaluation_id,status,previous_grading_version,new_grading_version,updated_at)
-          VALUES(?,?,'queued',?,?,?)""", (job_id, evaluation_id, row["grading_version"], GRADING_VERSION, now))
+          VALUES(?,?,'queued',?,?,?)""", (job_id, evaluation_id, row["grading_version"], version, now))
         conn.commit()
         return {"job_id": job_id, "status": "queued", "already_queued": False}
     finally:
@@ -79,10 +81,10 @@ def create_failed_calls_router(viewer):
                 "reason": "" if enabled else "Regrading is disabled on this service."}
 
     @router.post("/{evaluation_id}/regrade", dependencies=[Depends(viewer)])
-    def regrade(evaluation_id: int, background: BackgroundTasks):
+    def regrade(evaluation_id: int, background: BackgroundTasks, ringing_only_confirmed: bool = Query(False)):
         if os.getenv("FAILED_CALLS_REGRADING_ENABLED", "false").lower() not in {"true", "1", "yes"}:
             raise HTTPException(403, "Failed-call regrading is disabled on this service.")
-        result = queue_failed_call(evaluation_id)
+        result = queue_failed_call(evaluation_id, ringing_only_confirmed=ringing_only_confirmed)
         if result["status"] == "queued":
             # Only the explicitly selected job runs; no ingestion or queue-wide
             # worker is started. Existing atomic item claims prevent duplicates.
@@ -93,7 +95,7 @@ def create_failed_calls_router(viewer):
     def progress(evaluation_id: int, job_id: int):
         conn = get_connection()
         try:
-            row = conn.execute("""SELECT i.status,i.error,i.final_result,e.processing_error FROM RegradeItems i
+            row = conn.execute("""SELECT i.status,i.error,i.final_result,e.processing_error,e.non_gradable_reason_detail FROM RegradeItems i
               JOIN CallEvaluations e ON e.evaluation_id=i.evaluation_id
               WHERE i.evaluation_id=? AND i.job_id=?""", (evaluation_id, job_id)).fetchone()
             if row is None:

@@ -52,3 +52,20 @@ test('manual score refresh updates the list while keeping the active AI attempt'
  h.parentRefresh();tree=await h.resolve(2,{...h.listing,items:[{...h.listing.items[0],qa_score:85}]});
  assert.match(JSON.stringify(tree),/Current score:.*85%/);assert.match(JSON.stringify(tree),/Waiting for the worker/);assert.equal(h.timers.size,1);
 });
+
+test('ringing-only completion shows a clear no-score outcome and stops polling',async()=>{
+ const h=harness();h.button(await h.ready(),'Regrade call').props.onClick();
+ await h.resolve(1,{job_id:12,status:'queued'});h.tick();
+ const tree=await h.resolve(2,{status:'completed',final_result:'NON_GRADABLE',non_gradable_reason_detail:'Ringing only; no conversation was transcribed. No AI grade was assigned.'});
+ assert.match(JSON.stringify(tree),/Not gradable.*Ringing only/);
+ assert.doesNotMatch(JSON.stringify(tree),/Regrade failed/);
+ assert.equal(h.timers.size,0);
+});
+
+test('empty transcription offers an explicit human ringing-only confirmation',async()=>{
+ const h=harness();h.listing.items[0].regrade_error='EmptyTranscriptionError: no speech';
+ const tree=await h.ready();assert.match(JSON.stringify(tree),/If you listened and heard only ringing/);
+ h.button(tree,'Mark ringing only').props.onClick();
+ assert.equal(h.calls[1].url,'/api/v1/failed-calls/7/regrade?ringing_only_confirmed=true');
+ assert.equal(h.calls[1].options.method,'POST');
+});

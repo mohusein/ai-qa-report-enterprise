@@ -17,7 +17,7 @@ def store(tmp_path,monkeypatch):
         conn.execute('''INSERT INTO CallEvaluations(evaluation_id,call_uuid,call_group_id,overall_status,final_result,processing_error,calibration_program) VALUES(?,?,?,?,?,?,?)''',(number,f'g{number}',f'g{number}',result,result,error,'DEBT'))
         conn.execute('''INSERT INTO IngestedRecordings(source,remote_path,filename,call_group_id,remote_size,remote_modified_at,status,raw_disposition,metadata_json,discovered_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',('test',f'r{number}',f'{number}.mp3',f'g{number}',1,1,'completed','XFER','{}',db.utc_now(),db.utc_now()))
     conn.commit();conn.close()
-    monkeypatch.setattr(recovery,'recover_call_recordings',lambda *args:None)
+    monkeypatch.setattr(recovery,'recover_call_recordings',lambda *args,**kwargs:None)
 
 def test_failed_list_excludes_qa_fail_and_success(store):
     page=failed.failed_calls_page()
@@ -187,3 +187,71 @@ def test_valid_transcript_is_reused_without_transcription_request(store,monkeypa
     monkeypatch.setattr(recovery,'transcribe_validated_audio',forbidden)
     conn=db.get_connection();conn.execute('UPDATE IngestedRecordings SET transcription_text=?,transcription_segments_json=?,metadata_json=? WHERE ingestion_id=1',('Example',json.dumps([{'start':0,'end':1,'text':'Example'}]),json.dumps({'audio_duration_seconds':10})));conn.commit()
     original_recover(conn,'g1');conn.close()
+
+
+def test_ringback_with_previous_empty_asr_finishes_without_model_and_preserves_history(store,monkeypatch,tmp_path):
+    import json
+    import timestamp_regrade
+    audio=tmp_path/'ring.wav';audio.write_bytes(b'test-fixture')
+    monkeypatch.setattr(recovery,'INGEST_DIR',str(tmp_path))
+    monkeypatch.setattr(recovery,'has_ringback',lambda path:True)
+    monkeypatch.setattr(recovery,'recover_call_recordings',original_recover)
+    def forbidden(*args):raise AssertionError('No transcription or grading model should run')
+    monkeypatch.setattr(recovery,'QAEngine',forbidden)
+    monkeypatch.setattr(timestamp_regrade,'QAEngine',forbidden)
+    monkeypatch.setattr(timestamp_regrade,'combined_group_transcript',lambda *args:('',[],{'call_group_id':'g1'}))
+    conn=db.get_connection()
+    conn.execute("UPDATE IngestedRecordings SET local_path=? WHERE ingestion_id=1",(str(audio),))
+    conn.execute("UPDATE CallEvaluations SET qa_score=100,regrade_error='EmptyTranscriptionError: No usable speech' WHERE evaluation_id=1")
+    conn.commit();conn.close()
+    job=failed.queue_failed_call(1,ringing_only_confirmed=True)
+    report=timestamp_regrade.process_regrade_batch(1,job_id=job['job_id'])
+    assert report['completed']==1 and report['failed']==0
+    conn=db.get_connection()
+    row=conn.execute('SELECT * FROM CallEvaluations WHERE evaluation_id=1').fetchone()
+    assert row['final_result']=='NON_GRADABLE' and row['qa_score'] is None
+    assert row['processing_error'] is None and row['regrade_error'] is None
+    history=conn.execute('SELECT snapshot_json FROM EvaluationGradeHistory WHERE evaluation_id=1').fetchone()
+    assert json.loads(history[0])['qa_score']==100
+    recording=conn.execute('SELECT processing_token,transcription_text FROM IngestedRecordings WHERE ingestion_id=1').fetchone()
+    assert recording['processing_token'] is None and recording['transcription_text'] is None
+    conn.close()
+    assert failed.failed_calls_page()['total']==0
+    progress=client().get(f"/api/v1/failed-calls/1/regrade/{job['job_id']}").json()
+    assert progress['status']=='completed' and 'Ringing only' in progress['non_gradable_reason_detail']
+
+
+def test_ringback_without_empty_asr_still_requires_transcription(store,monkeypatch,tmp_path):
+    audio=tmp_path/'ring.wav';audio.write_bytes(b'test-fixture')
+    monkeypatch.setattr(recovery,'INGEST_DIR',str(tmp_path))
+    monkeypatch.setattr(recovery,'has_ringback',lambda path:True)
+    monkeypatch.setattr(recovery,'QAEngine',lambda:object())
+    def unavailable(*args):raise RuntimeError('Provider unavailable')
+    monkeypatch.setattr(recovery,'transcribe_validated_audio',unavailable)
+    conn=db.get_connection();conn.execute('UPDATE IngestedRecordings SET local_path=? WHERE ingestion_id=1',(str(audio),));conn.commit()
+    with pytest.raises(RuntimeError,match='Provider unavailable'):original_recover(conn,'g1')
+    conn.close()
+
+
+def test_ringback_and_empty_asr_do_not_automatically_discard_call(store,monkeypatch,tmp_path):
+    audio=tmp_path/'ring.wav';audio.write_bytes(b'test-fixture')
+    monkeypatch.setattr(recovery,'INGEST_DIR',str(tmp_path))
+    monkeypatch.setattr(recovery,'has_ringback',lambda path:True)
+    monkeypatch.setattr(recovery,'QAEngine',lambda:object())
+    def empty(*args):raise recovery.EmptyTranscriptionError('No speech')
+    monkeypatch.setattr(recovery,'transcribe_validated_audio',empty)
+    conn=db.get_connection();conn.execute('UPDATE IngestedRecordings SET local_path=? WHERE ingestion_id=1',(str(audio),));conn.commit()
+    with pytest.raises(recovery.EmptyTranscriptionError,match='Mark ringing only'):original_recover(conn,'g1')
+    assert conn.execute('SELECT final_result FROM CallEvaluations WHERE evaluation_id=1').fetchone()[0]=='REVIEW_REQUIRED'
+    conn.close()
+
+
+def test_confirmation_cannot_bypass_audio_verification_or_invoke_models(store,monkeypatch,tmp_path):
+    audio=tmp_path/'voice.wav';audio.write_bytes(b'test-fixture')
+    monkeypatch.setattr(recovery,'INGEST_DIR',str(tmp_path))
+    monkeypatch.setattr(recovery,'has_ringback',lambda path:False)
+    def forbidden(*args):raise AssertionError('Confirmation must never invoke a model')
+    monkeypatch.setattr(recovery,'QAEngine',forbidden)
+    conn=db.get_connection();conn.execute('UPDATE IngestedRecordings SET local_path=? WHERE ingestion_id=1',(str(audio),));conn.commit()
+    with pytest.raises(RuntimeError,match='confirmation requires'):original_recover(conn,'g1',ringing_confirmed=True)
+    conn.close()
