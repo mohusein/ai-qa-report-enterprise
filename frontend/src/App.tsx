@@ -8,6 +8,7 @@ import { api, audioUrl, transcriptUrl } from "./api";
 import DevelopmentPanel from "./DevelopmentPanel";
 import DebouncedSearch from "./DebouncedSearch";
 import TokenCosts from "./TokenCosts";
+import WorkerPerformance from "./WorkerPerformance";
 import type {
   Call,
   ConnectorHealth,
@@ -1001,6 +1002,8 @@ function Drawer({
             </section>
             <section className="panel">
               <p className="eyebrow">CRITERIA & EVIDENCE</p>
+              <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
+              <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
               {criteria.length ? (
                 criteria.map((criterion, index) => (
                   <details key={criterion.key || index} open={index === 0}>
@@ -1311,6 +1314,7 @@ function App() {
         </section>
         <section className="supplemental-metrics"><Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" /></section>
         <TokenCosts refreshKey={refreshKey} />
+        <WorkerPerformance refreshKey={refreshKey} />
         <section className="analytics-tabs" aria-label="Analytics sections">
           {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}
         </section>

@@ -332,27 +332,6 @@ def metrics():
 
 @app.get(
     "/api/v1/worker/metrics",
-    dependencies=[Depends(require_dashboard_access)]
-)
-def get_worker_metrics() -> dict:
-    """Return transcription and grading performance metrics."""
-
-    return {
-        "operations": worker_metrics.snapshot(),
-        "throughput_per_hour": {
-            "transcription": worker_metrics.throughput_per_hour(
-                "transcription"
-            ),
-            "grading": worker_metrics.throughput_per_hour(
-                "grading"
-            ),
-        },
-        "uptime_seconds": worker_metrics.uptime_seconds(),
-    }
-
-
-@app.get(
-    "/api/v1/worker/metrics",
     dependencies=[Depends(require_dashboard_access)],
 )
 def get_worker_metrics() -> dict[str, Any]:
