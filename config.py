@@ -39,6 +39,14 @@ TRANSCRIPTION_PROMPT = os.getenv(
     "equity disbursement, federal tax debt, unsecured personal loans",
 ).strip()
 LOCAL_WHISPER_MODEL = os.getenv("LOCAL_WHISPER_MODEL", "small.en").strip()
+# Optional batch provider; selecting it still requires an explicit API key.
+XAI_API_KEY = os.getenv("XAI_API_KEY", "").strip()
+XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+XAI_STT_LANGUAGE = os.getenv("XAI_STT_LANGUAGE", "en").strip()
+XAI_STT_FORMAT = os.getenv("XAI_STT_FORMAT", "true").strip().lower() in {"1", "true", "yes", "on"}
+XAI_STT_MULTICHANNEL = os.getenv("XAI_STT_MULTICHANNEL", "false").strip().lower() in {"1", "true", "yes", "on"}
+XAI_STT_TIMEOUT_SECONDS = max(1.0, float(os.getenv("XAI_STT_TIMEOUT_SECONDS", "1800")))
+XAI_STT_MAX_RETRIES = max(0, min(5, int(os.getenv("XAI_STT_MAX_RETRIES", "2"))))
 LOCAL_WHISPER_DEVICE = os.getenv("LOCAL_WHISPER_DEVICE", "cpu").strip().lower()
 LOCAL_WHISPER_COMPUTE_TYPE = os.getenv("LOCAL_WHISPER_COMPUTE_TYPE", "int8").strip()
 LOCAL_WHISPER_CPU_THREADS = max(0, int(os.getenv("LOCAL_WHISPER_CPU_THREADS", "4")))
