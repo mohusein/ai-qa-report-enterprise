@@ -65,6 +65,8 @@ def recover_call_recordings(conn, group_id, *, ringing_confirmed=False):
                     return {"ringing_only": True}
                 if ringing_confirmed:
                     raise RuntimeError("Ringing-only confirmation requires an empty transcription and matching ringback audio. The saved grade was not changed.")
+                if ringback and empty_before:
+                    raise EmptyTranscriptionError("Ringing detected with no usable transcription. Listen to the recording; if there is no conversation, use Mark ringing only. No grade was changed.")
                 engine = QAEngine()
                 # Chunking needs writable scratch space. Never write beside the
                 # source recording, which is mounted read-only in the API.

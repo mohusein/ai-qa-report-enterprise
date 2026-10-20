@@ -255,3 +255,17 @@ def test_confirmation_cannot_bypass_audio_verification_or_invoke_models(store,mo
     conn=db.get_connection();conn.execute('UPDATE IngestedRecordings SET local_path=? WHERE ingestion_id=1',(str(audio),));conn.commit()
     with pytest.raises(RuntimeError,match='confirmation requires'):original_recover(conn,'g1',ringing_confirmed=True)
     conn.close()
+
+
+def test_repeated_regrade_of_known_empty_ringback_does_not_spend_more_credits(store,monkeypatch,tmp_path):
+    audio=tmp_path/'ring.wav';audio.write_bytes(b'test-fixture')
+    monkeypatch.setattr(recovery,'INGEST_DIR',str(tmp_path))
+    monkeypatch.setattr(recovery,'has_ringback',lambda path:True)
+    def forbidden(*args):raise AssertionError('Known ringing must not be retranscribed')
+    monkeypatch.setattr(recovery,'QAEngine',forbidden)
+    conn=db.get_connection()
+    conn.execute('UPDATE IngestedRecordings SET local_path=? WHERE ingestion_id=1',(str(audio),))
+    conn.execute("UPDATE CallEvaluations SET regrade_error='EmptyTranscriptionError: No speech' WHERE evaluation_id=1")
+    conn.commit()
+    with pytest.raises(recovery.EmptyTranscriptionError,match='Mark ringing only'):original_recover(conn,'g1')
+    conn.close()
