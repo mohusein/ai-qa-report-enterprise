@@ -103,6 +103,7 @@ def test_invalid_route_never_silently_uses_wrong_calibration(monkeypatch):
 
 def test_no_legacy_vendor_references_in_active_application_code():
     from pathlib import Path
+    import os
 
     root = Path(__file__).resolve().parents[1]
     extensions = {".py", ".ts", ".tsx", ".yaml", ".yml", ".md"}
@@ -110,9 +111,11 @@ def test_no_legacy_vendor_references_in_active_application_code():
     offenders = []
     forbidden = "y" + "tel"
     excluded |= {"artifacts", "local-mirror"}
-    for path in root.rglob("*"):
-        is_scanned = path.suffix.lower() in extensions or path.name.startswith(".env")
-        if path.is_file() and is_scanned and not excluded.intersection(path.parts):
-            if forbidden in path.read_text(encoding="utf-8", errors="ignore").casefold():
+    for directory, folders, files in os.walk(root):
+        folders[:] = [name for name in folders if name not in excluded]
+        for filename in files:
+            path = Path(directory) / filename
+            is_scanned = path.suffix.lower() in extensions or path.name.startswith(".env")
+            if is_scanned and forbidden in path.read_text(encoding="utf-8", errors="ignore").casefold():
                 offenders.append(str(path.relative_to(root)))
     assert offenders == []
