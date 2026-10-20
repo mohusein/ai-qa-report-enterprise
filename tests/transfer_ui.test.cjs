@@ -29,6 +29,7 @@ function harness({ canReview = true, fail = false, missing = false, listFail = f
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === './api') return { api, audioUrl: id => `/audio/${id}`, transcriptUrl: id => `/transcript/${id}` };
       if (name.endsWith('.css')) return {};
+      if (name === './RegradeHint') return { default: 'RegradeHint' };
       if (name === './TransferQaReport') return { default: 'TransferQaReport' };
       throw Error(name);
     },
@@ -71,6 +72,14 @@ for (const [field,value,message] of [['lead_id','abc-123','digits only'],['agent
 test('Call ID field is removed', async () => {
   const h=harness(),tree=await h.ready();
   assert.equal(h.nodes(tree,n=>n.type==='input' && n.props.name==='call_id').length,0);
+});
+test('transfer tooltips provide help without question-mark markers',async()=>{
+  const h=harness(),tree=await h.ready();
+  const hints=h.nodes(tree,n=>n.type==='RegradeHint');
+  for(const label of ['Pass','Fail','Transfers','Call-bound transfer records','Lead ID','Agent','Campaign','Search','Clear all','Refresh calls','Previous page','Next page']) {
+    const hint=hints.find(n=>n.props.label===label);
+    assert.ok(hint,label);assert.equal(hint.props.marker,false);assert.ok(hint.props.text.length>20);
+  }
 });
 test('page cards show authoritative transfer counts instead of search totals',async()=>{
   const h=harness(),tree=await h.ready();

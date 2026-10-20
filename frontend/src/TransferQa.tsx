@@ -2,8 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import type { Call, Evaluation } from "./types";
 import TransferQaReport from "./TransferQaReport";
+import RegradeHint from "./RegradeHint";
 import "./TransferQa.css";
 
+const counterHelp: Record<string, string> = {
+  pass_count: "Finalized PASS decisions in the transfer report. Calls awaiting evidence or review are excluded.",
+  fail_count: "Finalized FAIL decisions in the transfer report. These are transfer outcomes, not general QA grades.",
+  total_candidates: "All calls with an XFER disposition, including those still awaiting confirmation or a final decision.",
+  confirmed_xfer: "Transfer records linked to a confirmed call identity. Confirmation alone does not mean the call passed QA.",
+};
+const fieldHelp: Record<string, string> = {
+  lead_id: "Enter a complete numeric lead ID. This is an exact match; leave blank to search by another field.",
+  agent: "Search by all or part of an agent name or username. Matching ignores capitalization.",
+  campaign: "Search by all or part of the campaign name or ID. Multiple populated fields narrow the results together.",
+};
 const emptySearch = { lead_id: "", agent: "", campaign: "" };
 type Analysis = { summary?: string; overall_status?: string; score?: number | null;
   review_reason?: string; rubric_version?: string; program?: string;
@@ -108,25 +120,25 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
         ["fail_count", "Fail", "Finalized transfer decisions", "×", "fail"],
         ["total_candidates", "Transfers", "All XFER candidates", "⇄", "transfers"],
         ["confirmed_xfer", "Call-bound transfer records", "Confirmed call identity", "↗", "bound"],
-      ] as const).map(([key, label, description, icon, tone]) => <article className={`transfer-counter ${tone}`} key={key}>
+      ] as const).map(([key, label, description, icon, tone]) => <RegradeHint key={key} label={label} text={counterHelp[key]} marker={false} metric end={key === "confirmed_xfer"}><article className={`transfer-counter ${tone}`}>
         <div className="transfer-counter-top"><span>{label}</span><span className="transfer-counter-icon" aria-hidden="true">{icon}</span></div>
         <strong data-transfer-count={key}>{counters?.[key] == null ? "—" : counters[key].toLocaleString()}</strong>
         <small>{description}</small>
-      </article>)}
+      </article></RegradeHint>)}
     </section>
     <p className="transfer-counter-note">Totals cover all transferred calls and do not change with search filters.</p>
     {counterError && <p role="alert">{counterError}</p>}
     <form className="transfer-search" noValidate onSubmit={event => { event.preventDefault(); setSubmitted(true); if (Object.keys(fieldErrors).length || busy) return; setOffset(0); setSearch({ ...query }); setSelected(null); setRefresh(value => value + 1); }}>
       <div className="transfer-search-fields">
-        {([["lead_id", "Lead ID", "Enter exact lead ID"], ["agent", "Agent", "Agent name or username"], ["campaign", "Campaign", "Campaign name or ID"]] as const).map(([field, label, placeholder]) => <label key={field}>{label}
+        {([["lead_id", "Lead ID", "Enter exact lead ID"], ["agent", "Agent", "Agent name or username"], ["campaign", "Campaign", "Campaign name or ID"]] as const).map(([field, label, placeholder]) => <RegradeHint key={field} label={label} text={fieldHelp[field]} marker={false} metric end={field === "campaign"}><label>{label}
           <input name={field} value={query[field]} inputMode={field === "lead_id" ? "numeric" : "text"} disabled={!!busy} aria-invalid={submitted && !!fieldErrors[field]} aria-describedby={submitted && fieldErrors[field] ? `transfer-${field}-error` : undefined} onChange={event => setQuery(value => ({ ...value, [field]: event.target.value }))} placeholder={placeholder} />
           {submitted && fieldErrors[field] && <span id={`transfer-${field}-error`} className="transfer-field-error" role="alert">{fieldErrors[field]}</span>}
-        </label>)}
+        </label></RegradeHint>)}
       </div>
       <p className="transfer-search-help">Fill in any field to search. Multiple fields narrow the results together.</p>
-      <button type="submit" disabled={loading || !!busy}>Search</button>
-      <button type="button" disabled={!!busy} onClick={() => { setSubmitted(false); setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button>
-      <button type="button" disabled={loading || !!busy} onClick={() => setRefresh(value => value + 1)}>Refresh calls</button>
+      <RegradeHint label="Search" text="Find calls using the populated fields. Leave all fields blank to show every transferred call." marker={false}><button type="submit" disabled={loading || !!busy}>Search</button></RegradeHint>
+      <RegradeHint label="Clear all" text="Clear all search values and validation errors, return to the first page, and show all transferred calls." marker={false}><button type="button" disabled={!!busy} onClick={() => { setSubmitted(false); setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button></RegradeHint>
+      <RegradeHint label="Refresh calls" text="Reload the current search and page-wide counters. Transfer totals may be cached for up to 30 seconds." marker={false}><button type="button" disabled={loading || !!busy} onClick={() => setRefresh(value => value + 1)}>Refresh calls</button></RegradeHint>
     </form>
     {listError && <p role="alert">{listError}</p>}
     <div className="transfer-columns">
@@ -140,9 +152,9 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
           <span>Saved result: {call.final_result || call.overall_status || "Not graded"}{call.qa_score != null ? ` · ${call.qa_score}%` : ""}</span>
         </button>)}
         <nav aria-label="Transfer call pages">
-          <button disabled={loading || !!busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button>
+          <RegradeHint label="Previous page" text="Show the previous 25 matching calls. Available after the first page." marker={false}><button disabled={loading || !!busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button></RegradeHint>
           <span>{total ? `${offset + 1}–${Math.min(offset + 25, total)} of ${total}` : "0 calls"}</span>
-          <button disabled={loading || !!busy || offset + 25 >= total} onClick={() => setOffset(value => value + 25)}>Next</button>
+          <RegradeHint label="Next page" text="Show the next 25 matching calls while keeping the current search filters." marker={false} end><button disabled={loading || !!busy || offset + 25 >= total} onClick={() => setOffset(value => value + 25)}>Next</button></RegradeHint>
         </nav>
       </section>
       <section className="panel transfer-detail" aria-label="Selected transfer call">
@@ -153,11 +165,11 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
           <p>Campaign: {detail.campaign_id || "Unmapped"} · Calibration: {detail.selected_calibration || detail.calibration_program || "Unresolved"}</p>
           {detail.recordings.map(recording => <div key={recording.ingestion_id}><p>{recording.filename}</p><audio controls preload="none" src={audioUrl(recording.ingestion_id, recording.playback_token)} /></div>)}
           <h3>Transcript</h3>{transcriptError && <p role="alert">{transcriptError}</p>}<pre className="transfer-transcript">{transcript || "No transcript available."}</pre>
-          {transcript && <a href={transcriptUrl(selected)}>Download transcript</a>}
+          {transcript && <RegradeHint label="Download transcript" text="Download the saved transcript for this selected call as a text file." marker={false}><a href={transcriptUrl(selected)}>Download transcript</a></RegradeHint>}
           <div className="transfer-actions">
-            <button title="Summarize the complete transcript using the configured QA model. Model charges may apply." disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("summary")}>{busy === "summary" ? "Generating summary…" : "Generate summary"}</button>
-            <button title="Run the existing campaign calibration against the complete transcript. Model charges may apply. Saved grades are preserved." disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("grade")}>{busy === "grade" ? "Grading transfer…" : "Grade transfer"}</button>
-            {onOpenEvaluation && <button disabled={!!busy} onClick={() => onOpenEvaluation(selected)}>Open saved evaluation / review</button>}
+            <RegradeHint label="Generate summary" text="Summarize the complete transcript using the configured QA model. Model charges may apply." marker={false}><button disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("summary")}>{busy === "summary" ? "Generating summary…" : "Generate summary"}</button></RegradeHint>
+            <RegradeHint label="Grade transfer" text="Run the existing campaign calibration against the complete transcript. Model charges may apply. Saved grades are preserved." marker={false}><button disabled={!canReview || !!busy || !transcript} onClick={() => void analyze("grade")}>{busy === "grade" ? "Grading transfer…" : "Grade transfer"}</button></RegradeHint>
+            {onOpenEvaluation && <RegradeHint label="Saved evaluation" text="Open the existing saved evaluation and its review controls. Preview grades do not replace saved results." marker={false} end><button disabled={!!busy} onClick={() => onOpenEvaluation(selected)}>Open saved evaluation / review</button></RegradeHint>}
           </div>
           {!canReview && <p role="status">Sign in with a QA reviewer account to generate summaries and grades.</p>}
           <p>Generated results are previews. They do not replace saved grades or reviewer decisions.</p>

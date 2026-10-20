@@ -1,8 +1,8 @@
 import { useId, useState, type ReactNode } from "react";
 import "./RegradeHint.css";
 
-export default function RegradeHint({ label, text, children, metric = false, end = false }: {
-  label: string; text: string; children: ReactNode; metric?: boolean; end?: boolean;
+export default function RegradeHint({ label, text, children, metric = false, end = false, marker = true }: {
+  label: string; text: string; children: ReactNode; metric?: boolean; end?: boolean; marker?: boolean;
 }) {
   const id = useId();
   const [dismissed, setDismissed] = useState(false);
@@ -13,7 +13,7 @@ export default function RegradeHint({ label, text, children, metric = false, end
       if (event.key === "Escape") { setDismissed(true); event.stopPropagation(); }
     }}>
     {children}
-    <span className="regrade-hint-marker" aria-hidden="true">?</span>
+    {marker && <span className="regrade-hint-marker" aria-hidden="true">?</span>}
     <span className="regrade-hint-popup" role="tooltip" id={id}>{text}</span>
   </div>;
 }

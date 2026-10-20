@@ -59,3 +59,5 @@ node --test tests/transfer_ui.test.cjs tests/regrade_ui.test.cjs
 ## Transfer counter cards
 
 Pass, Fail, Transfers, and Call-bound transfer records are shown above the search fields. These are global transfer-report totals, not general QA grades or filtered search counts. The compact authenticated-access endpoint `/api/v1/transfer-workspace/summary` reads the existing authoritative report using `TRANSFER_QA_REPORT_URL`, caches only its four counts for 30 seconds, and shows a visible retry message instead of fake zeros on failure. The isolated runtime points this setting at the existing internal transfer report container.
+
+Transfer tooltips appear on hover or keyboard focus over cards, fields, and controls, with no question-mark badges. Escape dismisses them. Summary/grading help includes the configured model-charge and unsaved-result behavior.
