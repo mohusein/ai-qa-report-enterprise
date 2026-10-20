@@ -12,9 +12,9 @@ def test_chunker_uses_ffmpeg_from_path(monkeypatch):
     assert chunker.ffmpeg_path == Path("/usr/bin/ffmpeg")
 
 
-def test_chunker_honors_existing_explicit_ffmpeg_path(tmp_path):
+def test_chunker_honors_explicit_ffmpeg_path(tmp_path):
     executable = tmp_path / "ffmpeg"
-    executable.touch()
+    executable.write_bytes(b"mock executable")
     chunker = Audio_Chunker(ffmpeg_path=str(executable))
     assert chunker.ffmpeg_path == executable
 

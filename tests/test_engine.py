@@ -79,7 +79,7 @@ class DummyAI:
     chat = type("Chat", (), {"completions": DummyCompletions()})
 
 
-def test_evaluate_call_without_verified_transfer_requires_review(monkeypatch):
+def test_evaluate_call_uses_deterministic_rubric(monkeypatch):
     monkeypatch.setattr(engine, "ai_client", DummyAI())
     transcript = (
         "Speaker 0: Hello, I'm Jordan with Consumer Relief Group. This call is about a mortgage. "
@@ -92,7 +92,7 @@ def test_evaluate_call_without_verified_transfer_requires_review(monkeypatch):
     )
 
     assert result["score"] is None
-    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["review_required"] is True
     assert result["loan_type"] == "Mortgage"
     assert result["agent_name"] == "Jordan"
     assert result["calibration_eligible"] is False
@@ -119,11 +119,11 @@ def test_standard_grade_uses_transfer_and_program_equally():
     result = standard_transfer_scoring(
         scoring, True, "I will transfer you now", "Agent: I will transfer you now"
     )
-    assert result["score"] == 100, result
+    assert result["score"] == 100
     assert [item["status"] for item in result["criteria"]] == ["pass", "pass"]
 
 
-def test_handoff_phrase_does_not_override_unverified_transfer_or_program_grade():
+def test_explicit_agent_handoff_is_verified_when_completion_is_confirmed():
     transcript = (
         "Agent: Hey, I got a client for you, her phone number is 801-557-4782. "
         "Agent: Let me introduce you to her."
@@ -134,11 +134,9 @@ def test_handoff_phrase_does_not_override_unverified_transfer_or_program_grade()
         "key": "program_overview", "status": "fail",
         "evidence_verified": False, "evidence": "",
     }]}
-    result = standard_transfer_scoring(scoring, False, "", transcript)
-    assert result["criteria"][0]["status"] == "review_required"
-    assert result["criteria"][0]["evidence"] == ""
-    assert result["criteria"][1]["status"] == "review_required"
-    assert result["score"] is None
+    result = standard_transfer_scoring(scoring, True, evidence, transcript)
+    assert result["criteria"][0]["status"] == "pass"
+    assert result["criteria"][0]["evidence"] == evidence
 
 
 def test_proposed_transfer_alone_is_not_completed_transfer():

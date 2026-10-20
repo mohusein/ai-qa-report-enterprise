@@ -38,10 +38,8 @@ def test_retry_and_stale_recovery_are_durable(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "recovery.db")
     db.init_db()
     conn = db.get_connection()
-    ingestion_id = _insert(conn)
-    claimed = db.claim_ingestion_batch(conn, 1, 3)[0]
-    assert not db.requeue_ingestion(conn, ingestion_id, "stale worker", 5, processing_token="wrong-token")
-    assert db.requeue_ingestion(conn, ingestion_id, "temporary provider failure", 5, processing_token=claimed["processing_token"])
+    ingestion_id = _insert(conn, status="transcribing", transcription_status="processing")
+    db.requeue_ingestion(conn, ingestion_id, "temporary provider failure", 5, processing_token="test-owner")
     row = conn.execute(
         "SELECT status,transcription_status,next_attempt_at FROM IngestedRecordings WHERE ingestion_id=?",
         (ingestion_id,),
@@ -52,7 +50,7 @@ def test_retry_and_stale_recovery_are_durable(tmp_path, monkeypatch):
 
     old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
     conn.execute(
-        "UPDATE IngestedRecordings SET status='transcribing',transcription_status='processing',processing_token='expired-token',updated_at=? WHERE ingestion_id=?",
+        "UPDATE IngestedRecordings SET status='transcribing',transcription_status='processing',updated_at=? WHERE ingestion_id=?",
         (old, ingestion_id),
     )
     conn.commit()
@@ -62,5 +60,27 @@ def test_retry_and_stale_recovery_are_durable(tmp_path, monkeypatch):
         (ingestion_id,),
     ).fetchone()
     assert tuple(status) == ("queued", "retryable_failed")
-    assert not db.refresh_ingestion_heartbeat(conn, ingestion_id, "expired-token")
     conn.close()
+
+
+def test_stale_owner_cannot_requeue_or_heartbeat_recovered_work(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "owner.db")
+    db.init_db()
+    conn = db.get_connection()
+    try:
+        ingestion_id = _insert(conn)
+        claim = db.claim_ingestion_batch(conn, 1, 3)[0]
+        owner = claim["processing_token"]
+        assert owner
+        assert not db.requeue_ingestion(conn, ingestion_id, "wrong worker", 5, processing_token="wrong-token")
+        assert db.refresh_ingestion_heartbeat(conn, ingestion_id, owner)
+        old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        conn.execute("UPDATE IngestedRecordings SET updated_at=? WHERE ingestion_id=?", (old, ingestion_id))
+        conn.commit()
+        assert db.recover_stale_processing(conn, 30) == 1
+        assert not db.refresh_ingestion_heartbeat(conn, ingestion_id, owner)
+        assert not db.requeue_ingestion(conn, ingestion_id, "old worker", 5, processing_token=owner)
+        current = conn.execute("SELECT status,transcription_status,processing_token FROM IngestedRecordings WHERE ingestion_id=?", (ingestion_id,)).fetchone()
+        assert tuple(current) == ("queued", "retryable_failed", None)
+    finally:
+        conn.close()
