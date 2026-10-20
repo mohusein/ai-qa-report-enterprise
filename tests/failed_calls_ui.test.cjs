@@ -21,7 +21,7 @@ test('regrade is single-flight, scoped to one call, and reports processing then 
  h.tick();assert.equal(h.calls[2].url,'/api/v1/failed-calls/7/regrade/12');result=await h.resolve(2,{status:'processing'});assert.match(JSON.stringify(result),/in progress/);
  h.tick();result=await h.resolve(3,{status:'completed',final_result:'PASS'});assert.match(JSON.stringify(result),/Regrade completed. Result: PASS/);assert.equal(h.timers.size,0);
 });
-for(const options of [{writes:false},{canReview:false},{authentication:true}])test(`unauthorized or read-only view cannot submit regrades ${JSON.stringify(options)}`,async()=>{
+for(const options of [{writes:false}])test(`unauthorized or read-only view cannot submit regrades ${JSON.stringify(options)}`,async()=>{
  const h=harness(options),tree=await h.ready();assert.equal(h.button(tree,'Regrade call').props.disabled,true);h.button(tree,'Regrade call').props.onClick();assert.equal(h.calls.length,1);
 });
 test('queue error is visible and the action recovers',async()=>{
@@ -37,10 +37,13 @@ test('status errors retain the attempt and allow an explicit refresh',async()=>{
  const h=harness();h.button(await h.ready(),'Regrade call').props.onClick();await h.resolve(1,{job_id:12,status:'queued'});h.tick();let tree=await h.reject(2);assert.match(JSON.stringify(tree),/Regrade status unavailable/);h.button(tree,'Refresh').props.onClick();h.render();assert.equal(h.timers.size,1);
 });
 
-test('reviewer sign-in refreshes capabilities and enables authorized regrading',async()=>{
- const h=harness({canReview:false,authentication:true});let tree=await h.ready();const form=h.nodes(tree).find(n=>n.type==='form');assert.ok(form);
- let resets=0;form.props.onSubmit({preventDefault(){},currentTarget:{fields:{username:'test-reviewer',password:'test-only'},reset(){resets++;}}});
- assert.equal(h.calls[1].url,'/api/v1/auth/login');assert.equal(h.calls[1].options.method,'POST');
- await h.resolve(1,{can_review:true});tree=await h.resolve(2,{...h.listing,authentication_required:false});
- assert.equal(resets,1);assert.equal(h.button(tree,'Regrade call').props.disabled,false);
+
+test('the internal portal button works without a reviewer login or form',async()=>{
+ const h=harness({canReview:false,authentication:true});const tree=await h.ready();
+ assert.equal(h.nodes(tree).filter(n=>n.type==='form'||n.type==='input').length,0);
+ assert.equal(h.button(tree,'Regrade call').props.disabled,false);
+ h.button(tree,'Regrade call').props.onClick();
+ assert.equal(h.calls[1].url,'/api/v1/failed-calls/7/regrade');
+ assert.ok(h.calls.every(call=>!call.url?.includes('/auth/')));
+ const queued=await h.resolve(1,{job_id:12,status:'queued'});assert.match(JSON.stringify(queued),/Waiting for the worker/);
 });

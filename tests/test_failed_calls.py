@@ -49,15 +49,15 @@ def test_idr_is_not_enabled_by_recovery(store):
     conn=db.get_connection();conn.execute("UPDATE CallEvaluations SET calibration_program='IDR' WHERE evaluation_id=1");conn.commit();conn.close()
     with pytest.raises(HTTPException,match='scope'):failed.queue_failed_call(1)
 
-def client(reviewer=lambda:'reviewer'):
-    app=FastAPI();app.include_router(failed.create_failed_calls_router(lambda:'viewer',reviewer));return TestClient(app)
+def client(viewer=lambda:'anonymous'):
+    app=FastAPI();app.include_router(failed.create_failed_calls_router(viewer));return TestClient(app)
 
 def test_readonly_service_does_not_accept_regrades(store,monkeypatch):
     monkeypatch.delenv('FAILED_CALLS_REGRADING_ENABLED',raising=False)
     c=client();assert c.get('/api/v1/failed-calls').json()['writes_enabled'] is False
     assert c.post('/api/v1/failed-calls/1/regrade').status_code==403
 
-def test_reviewer_authorization_is_required(store,monkeypatch):
+def test_dashboard_authorization_is_still_required(store,monkeypatch):
     monkeypatch.setenv('FAILED_CALLS_REGRADING_ENABLED','true')
     def denied():raise HTTPException(401,'Authentication required')
     assert client(denied).post('/api/v1/failed-calls/1/regrade').status_code==401
@@ -102,3 +102,14 @@ def test_unrelated_active_job_blocks_new_attempt(store):
     conn=db.get_connection();now=db.utc_now()
     conn.execute("INSERT INTO RegradeJobs(grading_version,status,created_at,updated_at) VALUES(?,'paused',?,?)",('test',now,now));conn.commit();conn.close()
     with pytest.raises(HTTPException,match='Another regrade job'):failed.queue_failed_call(1)
+
+
+def test_internal_anonymous_dashboard_can_queue_without_reviewer_login(store,monkeypatch):
+    monkeypatch.setenv('FAILED_CALLS_REGRADING_ENABLED','true')
+    c=client()
+    listing=c.get('/api/v1/failed-calls').json()
+    assert listing['writes_enabled'] is True
+    assert 'authentication_required' not in listing
+    result=c.post('/api/v1/failed-calls/1/regrade')
+    assert result.status_code==200
+    assert result.json()['status']=='queued'

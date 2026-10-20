@@ -1399,7 +1399,7 @@ function App() {
         {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "intake" && <IntakePage />}
         {page === "regrade" && <RegradePage />}
-        {page === "failed" && <FailedCalls canReview={canReview} onOpen={setSelected} />}
+        {page === "failed" && <FailedCalls onOpen={setSelected} />}
       </main>
       {selected && (
         <Drawer key={selected} id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />

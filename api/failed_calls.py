@@ -74,16 +74,16 @@ def queue_failed_call(evaluation_id):
         conn.close()
 
 
-def create_failed_calls_router(viewer, reviewer):
+def create_failed_calls_router(viewer):
     router = APIRouter(prefix="/api/v1/failed-calls")
 
     @router.get("")
-    def listing(limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0), username: str = Depends(viewer)):
+    def listing(limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0), _viewer: str = Depends(viewer)):
         enabled = os.getenv("FAILED_CALLS_REGRADING_ENABLED", "false").lower() in {"true", "1", "yes"}
-        return {**failed_calls_page(limit, offset), "writes_enabled": enabled, "authentication_required": username == "anonymous",
+        return {**failed_calls_page(limit, offset), "writes_enabled": enabled,
                 "reason": "" if enabled else "Regrading is disabled on this service. A configured regrade runner is required."}
 
-    @router.post("/{evaluation_id}/regrade", dependencies=[Depends(reviewer)])
+    @router.post("/{evaluation_id}/regrade", dependencies=[Depends(viewer)])
     def regrade(evaluation_id: int):
         if os.getenv("FAILED_CALLS_REGRADING_ENABLED", "false").lower() not in {"true", "1", "yes"}:
             raise HTTPException(403, "Failed-call regrading is disabled on this service.")
