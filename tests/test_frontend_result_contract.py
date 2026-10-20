@@ -21,8 +21,8 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
 
 def test_frontend_layout_keeps_content_clear_of_sidebar_and_formats_transcript_rows():
     styles = (Path(__file__).parents[1] / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
-    assert ".app-shell{grid-template-columns:315px 1fr" in styles
-    assert ".main-content{grid-column:2;min-width:0" in styles
+    layout = (Path(__file__).parents[1] / "frontend" / "src" / "oct14-compatibility.css").read_text(encoding="utf-8")
+    assert "grid-template-columns:260px minmax(0,1fr)" in layout
     assert ".timestamped-transcript" in styles
     assert ".transcript-row" in styles
 

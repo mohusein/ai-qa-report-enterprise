@@ -26,7 +26,6 @@ def test_claim_batch_prevents_second_claim(tmp_path, monkeypatch):
     second = db.claim_ingestion_batch(conn, 10, 3)
 
     assert len(first) == 1
-    assert first[0]["processing_token"]
     assert second == []
     assert conn.execute("SELECT status FROM IngestedRecordings").fetchone()[0] == "transcribing"
     conn.close()

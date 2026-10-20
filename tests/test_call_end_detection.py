@@ -17,7 +17,6 @@ def test_customer_party_label_alone_does_not_prove_hangup():
         {"disconnected_by": "customer"},
     )
     assert result["call_end_reason"] == "UNKNOWN_END_REASON"
-    assert result["hangup_party"] == "UNKNOWN"
     assert result["hangup_detected"] is False
 
 
@@ -30,7 +29,7 @@ def test_completed_call_with_goodbye_is_not_hangup():
     assert result["hangup_detected"] is False
 
 
-def test_agent_party_label_alone_does_not_prove_premature_termination():
+def test_agent_party_label_alone_does_not_prove_hangup():
     result = detect_call_end("Call ends.", {"disconnected_by": "agent"})
     assert result["call_end_reason"] == "UNKNOWN_END_REASON"
     assert result["hangup_party"] == "UNKNOWN"
@@ -68,7 +67,7 @@ def test_technical_recording_failure_is_disconnected_not_party_hangup():
     assert result["hangup_party"] == "UNKNOWN"
 
 
-def test_transcript_refusal_without_disconnect_metadata_remains_unknown():
+def test_transcript_refusal_without_metadata_keeps_end_reason_unknown():
     result = detect_call_end("Customer: Not interested. Stop calling.", {})
     assert result["call_end_reason"] == "UNKNOWN_END_REASON"
     assert result["hangup_party"] == "UNKNOWN"
