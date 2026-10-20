@@ -29,32 +29,41 @@ export default function GradingBudget({ settings, model, refreshKey }: { setting
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [balance, valid, refreshKey]);
   return <section aria-label="Grading cost and balance calculator" className="grading-budget">
-    <h3>Grading cost and account capacity</h3>
-    <p>Model: <strong>{model}</strong>. USD rates:</p>
-    <div className="budget-table"><table>
-      <thead><tr><th>Token type</th><th>Per token</th><th>Per 1,000 tokens</th><th>Per 1 million tokens</th></tr></thead>
-      <tbody>{[["Input · uncached", settings.input_rate], ["Input · cached", settings.cached_input_rate ?? null], ["Output · including reasoning", settings.output_rate]].map(([label, rate]) => <tr key={label}><th>{label}</th><td>{usd(rate, 1e6)}</td><td>{usd(rate, 1000)}</td><td>{usd(rate)}</td></tr>)}</tbody>
-    </table></div>
-    <p><small>Grading cost = (input tokens × input rate + output tokens × output rate) ÷ 1,000,000. Estimates assume uncached input, {settings.prompt_tokens_per_call.toLocaleString()} prompt tokens plus transcript tokens, and {settings.output_tokens_per_call.toLocaleString()} output tokens per call. Cached input may cost less; reasoning, retries and additional passes may cost more.</small></p>
-    <label>Available account balance (USD, entered manually)<br /><input type="number" min="0" max="1000000000" step="0.01" placeholder="Enter balance from billing" value={balance} onChange={event => setBalance(event.target.value)} /></label>
-    <p><small>This app does not read your live billing balance. Enter the current amount available for this model's provider. This value does not update billing. Recorded daily spending is not subtracted again. Other account activity can reduce capacity.</small></p>
+    <h3>How many calls can I grade?</h3>
+    <label>Account balance · USD<br /><input type="number" min="0" max="1000000000" step="0.01" placeholder="e.g. 25.00" value={balance} onChange={event => setBalance(event.target.value)} /></label>
+    <p><small>Enter your current billing balance to see estimated call counts.</small></p>
     {balance !== "" && !valid && <p role="alert">Enter a USD balance between 0 and 1,000,000,000.</p>}
     {valid && !result && !error && <p role="status">Calculating capacity…</p>}
-    {result && <><p>Estimated capacity for <strong>${Number(result.balance).toFixed(2)}</strong>, if spent entirely on one category:</p>
-      <div className="budget-table"><table><thead><tr><th>Call category</th><th>Calls in estimate</th><th>Grading / call</th><th>Transcription + grading / call</th><th>Grading calls affordable</th><th>Full processing calls affordable</th></tr></thead>
-        <tbody>{result.categories.map(row => <tr key={row.category}><th>{labels[row.category]}</th><td>{row.sample_calls.toLocaleString()}</td><td>{usd(row.grading_cost_per_call)}</td><td>{usd(row.total_cost_per_call)}</td><td>{capacity(row.grading_calls_affordable, row.grading_zero_api_cost)}</td><td>{capacity(row.total_calls_affordable, row.total_zero_api_cost)}</td></tr>)}</tbody>
+    {result && <>
+      <div className="budget-table"><table>
+        <thead><tr><th>Call length</th><th>Grading cost / call</th><th>Calls your balance covers</th></tr></thead>
+        <tbody>{result.categories.map(row => <tr key={row.category}><th>{labels[row.category]}</th><td>{row.grading_cost_per_call === null ? "Unavailable" : `$${Number(row.grading_cost_per_call).toFixed(4)}`}</td><td><strong>{capacity(row.grading_calls_affordable, row.grading_zero_api_cost)}</strong></td></tr>)}</tbody>
       </table></div>
-      <h4>Measured grading history · current provider and model</h4>
-      {result.measured_grading.calls > 0 ? <>
-        <p>{result.measured_grading.calls.toLocaleString()} distinct calls · {result.measured_grading.requests.toLocaleString()} requests · {usd(result.measured_grading.cost)} recorded charges.</p>
-        <p>Measured tokens: {result.measured_grading.uncached_input_tokens.toLocaleString()} uncached input + {result.measured_grading.cached_input_tokens.toLocaleString()} cached input + {result.measured_grading.output_tokens.toLocaleString()} output.</p>
-        <p>Historical average: <strong>{usd(result.measured_grading.cost_per_call)} / call</strong>. Estimated grading capacity at this average: <strong>{capacity(result.measured_grading.calls_affordable, result.measured_grading.zero_api_cost)}</strong> calls.</p>
-      </> : <p>No measured grading usage is recorded for this provider and model. Actual cost is unknown.</p>}
-      <p><small>History uses recorded provider token usage and the rates saved with each request, including repeat grading requests for the same call. It covers all recorded dates and call lengths for this provider/model; it is not specific to the three categories. Missing usage records and external spending are excluded. Historical averages may differ from future calls.</small></p>
-      <p><small>Per-call costs are category totals divided by calls in that category. Capacity uses unrounded costs and rounds down to whole calls; it is not capped to inventory. Empty categories and unknown prices show Unavailable. These are estimates, not guaranteed counts. Exact charges require measured provider usage. Local API charges exclude compute costs.</small></p>
+      <p><small>Estimates for grading only. Each row assumes the full balance is spent on that call length. Actual charges may vary.</small></p>
     </>}
     {error && <p role="alert">{error}</p>}
+    <details className="cost-details">
+      <summary>Token pricing and cost details</summary>
+      <p>Model: <strong>{model}</strong>. USD rates:</p>
+      <div className="budget-table"><table>
+        <thead><tr><th>Token type</th><th>Per token</th><th>Per 1,000 tokens</th><th>Per 1 million tokens</th></tr></thead>
+        <tbody>{[["Input · uncached", settings.input_rate], ["Input · cached", settings.cached_input_rate ?? null], ["Output · including reasoning", settings.output_rate]].map(([label, rate]) => <tr key={label}><th>{label}</th><td>{usd(rate, 1e6)}</td><td>{usd(rate, 1000)}</td><td>{usd(rate)}</td></tr>)}</tbody>
+      </table></div>
+      <p><small>Estimates use {settings.prompt_tokens_per_call.toLocaleString()} prompt tokens plus transcript tokens, and {settings.output_tokens_per_call.toLocaleString()} output tokens per call. Cost = (input tokens × input rate + output tokens × output rate) ÷ 1,000,000. Cached input may cost less; reasoning and repeat grades may cost more.</small></p>
+      {result && <>
+        <h4>Including transcription</h4>
+        <div className="budget-table"><table><thead><tr><th>Call length</th><th>Calls in estimate</th><th>Total cost / call</th><th>Calls balance covers</th></tr></thead>
+          <tbody>{result.categories.map(row => <tr key={row.category}><th>{labels[row.category]}</th><td>{row.sample_calls.toLocaleString()}</td><td>{usd(row.total_cost_per_call)}</td><td>{capacity(row.total_calls_affordable, row.total_zero_api_cost)}</td></tr>)}</tbody>
+        </table></div>
+        <h4>Recorded grading history</h4>
+        {result.measured_grading.calls > 0 ? <>
+          <p>{result.measured_grading.calls.toLocaleString()} distinct calls · {result.measured_grading.requests.toLocaleString()} requests · {usd(result.measured_grading.cost)} recorded charges.</p>
+          <p>Tokens: {result.measured_grading.uncached_input_tokens.toLocaleString()} uncached input + {result.measured_grading.cached_input_tokens.toLocaleString()} cached input + {result.measured_grading.output_tokens.toLocaleString()} output.</p>
+          <p>Historical average: {usd(result.measured_grading.cost_per_call)} / call. Balance covers approximately {capacity(result.measured_grading.calls_affordable, result.measured_grading.zero_api_cost)} calls at this average.</p>
+        </> : <p>No measured grading usage is recorded for this provider and model. Actual cost is unknown.</p>}
+        <p><small>History includes saved requests and repeat grades for this provider/model across all dates and call lengths. Missing records and external spending are excluded.</small></p>
+      </>}
+      <p><small>Balance is entered manually and is not synced with billing. Daily spending is not deducted again. Capacity uses unrounded category costs and rounds down to whole calls. Empty categories and unknown prices are unavailable. Local API charges exclude compute costs.</small></p>
+    </details>
   </section>;
 }
-
-

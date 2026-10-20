@@ -235,8 +235,9 @@ export default function DevelopmentPanel() {
         </button>
         <button disabled={!running && !candidate && !busy} onClick={stop}>Stop</button>
       </div>
-      {estimate && <div aria-label="Estimated transcription tokens" style={{ marginTop: 16, padding: 16, border: "1px solid #607080", borderRadius: 8 }}>
-        <h3>Estimated transcript tokens · Blue Vici</h3>
+      {options && <GradingBudget settings={options.grading_estimate_settings} model={`${options.grading_model} (${options.grading_provider})`} refreshKey={options} />}
+      {estimate && <details aria-label="Estimated transcription tokens" style={{ marginTop: 16, padding: 16, border: "1px solid #607080", borderRadius: 8 }}>
+        <summary>Recording inventory and estimates</summary>
         <p>Estimated tokens and USD cost for one transcription and grading pass over every recording in each category, including previously transcribed calls.</p>
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", textAlign: "left" }}>
@@ -260,9 +261,8 @@ export default function DevelopmentPanel() {
           catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to refresh token estimates"); }
           finally { setRefreshingEstimate(false); }
         }}>{refreshingEstimate ? "Refreshing…" : "Refresh token estimates"}</button>
-      </div>}
-      {options && <p><small>Transcription: {options.transcription_model} · estimated ${options.transcription_rate_per_minute}/minute. Grading: {options.grading_model} ({options.grading_provider}). {options.estimate_note}</small></p>}
-      {options && <GradingBudget settings={options.grading_estimate_settings} model={`${options.grading_model} (${options.grading_provider})`} refreshKey={options} />}
+      </details>}
+      {options && <details className="cost-details"><summary>Processing configuration</summary><p><small>Transcription: {options.transcription_model} · estimated ${options.transcription_rate_per_minute}/minute. Grading: {options.grading_model} ({options.grading_provider}). {options.estimate_note}</small></p></details>}
       {candidate && <div role="group" aria-label="Approve recording" style={{ marginTop: 16, padding: 16, border: "1px solid #607080", borderRadius: 8 }}>
         <strong>{candidate.filename}</strong>
         <p>Duration: {(candidate.duration_seconds / 60).toFixed(2)} minutes</p>

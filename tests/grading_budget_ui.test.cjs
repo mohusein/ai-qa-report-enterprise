@@ -26,7 +26,7 @@ function harness(response, reject = false) {
   function nodes(tree) { if (!tree || typeof tree !== 'object') return []; if (Array.isArray(tree)) return tree.flatMap(nodes); return [tree, ...nodes(tree.props?.children)]; }
   function text(tree) { if (Array.isArray(tree)) return tree.map(text).join(' '); if (tree && typeof tree === 'object') return text(tree.props?.children); return tree == null ? '' : String(tree); }
   function enter(value) { nodes(render()).find(n => n.type === 'input').props.onChange({ target: {value} }); render(); }
-  return { render, enter, text, calls, async flush() { for (const fn of timers.values()) fn(); timers.clear(); await new Promise(setImmediate); return render(); } };
+  return { render, enter, text, nodes, calls, async flush() { for (const fn of timers.values()) fn(); timers.clear(); await new Promise(setImmediate); return render(); } };
 }
 const response = { balance:'1', categories:[{category:'short', sample_calls:3, grading_cost_per_call:'0.0075', total_cost_per_call:'0.0675', grading_calls_affordable:133, total_calls_affordable:14, grading_zero_api_cost:false, total_zero_api_cost:false}], measured_grading:{calls:0} };
 test('shows precise token rates and waits for an entered balance', () => {
@@ -36,7 +36,7 @@ test('shows precise token rates and waits for an entered balance', () => {
 });
 test('displays category capacity and unknown measured history', async () => {
   const h = harness(response); h.enter('1'); const text = h.text(await h.flush());
-  assert.match(h.calls[0], /balance=1/); assert.match(text, /133/); assert.match(text, /0\.007500000/);
+  assert.match(h.calls[0], /balance=1/); assert.match(text, /133/); assert.match(text, /0\.0075/);
   assert.match(text, /No measured grading usage/);
 });
 test('invalid balance clears previous results without a request', async () => {
@@ -46,4 +46,15 @@ test('invalid balance clears previous results without a request', async () => {
 });
 test('API failure is visible', async () => {
   const h = harness(response, true); h.enter('1'); assert.match(h.text(await h.flush()), /Budget unavailable/);
+});
+
+test('main view keeps token detail collapsed and uses three cost columns', async () => {
+  const h = harness(response); h.enter('1');
+  const tree = await h.flush();
+  const details = h.nodes(tree).find(n => n.type === 'details');
+  assert.ok(details);
+  assert.ok(!details.props.open);
+  const mainTable = h.nodes(tree).find(n => n.type === 'table');
+  const headings = h.nodes(mainTable).filter(n => n.type === 'thead').flatMap(n => h.nodes(n).filter(n => n.type === 'th'));
+  assert.equal(headings.length, 3);
 });
