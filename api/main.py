@@ -549,7 +549,6 @@ def dashboard_filter_options(
         },
         "results": [
             "PASS",
-            "PARTIAL_PASS",
             "FAIL",
             "HANGUP",
             "REVIEW_REQUIRED",
