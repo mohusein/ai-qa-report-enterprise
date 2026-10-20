@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
+import GradingBudget from "./GradingBudget";
 
 type Category = "short" | "medium" | "long" | "continuous";
 type CostEstimate = {
@@ -21,6 +22,7 @@ type Options = {
   estimate_note: string;
   grading_estimate_settings: {
     input_rate: string | null;
+    cached_input_rate: string | null;
     output_rate: string | null;
     prompt_tokens_per_call: number;
     output_tokens_per_call: number;
@@ -260,6 +262,7 @@ export default function DevelopmentPanel() {
         }}>{refreshingEstimate ? "Refreshing…" : "Refresh token estimates"}</button>
       </div>}
       {options && <p><small>Transcription: {options.transcription_model} · estimated ${options.transcription_rate_per_minute}/minute. Grading: {options.grading_model} ({options.grading_provider}). {options.estimate_note}</small></p>}
+      {options && <GradingBudget settings={options.grading_estimate_settings} model={`${options.grading_model} (${options.grading_provider})`} refreshKey={options} />}
       {candidate && <div role="group" aria-label="Approve recording" style={{ marginTop: 16, padding: 16, border: "1px solid #607080", borderRadius: 8 }}>
         <strong>{candidate.filename}</strong>
         <p>Duration: {(candidate.duration_seconds / 60).toFixed(2)} minutes</p>

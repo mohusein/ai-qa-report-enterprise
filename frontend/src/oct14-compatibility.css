@@ -149,3 +149,9 @@
   .app-shell.oct14-restoration .nav-sidebar .sidebar-filters { display:block; max-height:180px; overflow-y:auto; }
   .app-shell.oct14-restoration .main-content { grid-column:auto; width:100%; min-width:0; }
 }
+
+.grading-budget { margin-top: 20px; padding: 16px; border: 1px solid #ccd6de; border-radius: 8px; }
+.budget-table { overflow-x: auto; }
+.budget-table table { width: 100%; text-align: left; border-collapse: collapse; font-size: 13px; }
+.budget-table th, .budget-table td { padding: 10px; border-bottom: 1px solid #dce2e8; white-space: nowrap; }
+.grading-budget small { line-height: 1.6; }

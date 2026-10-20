@@ -88,3 +88,82 @@ def test_unknown_paid_model_cost_is_not_reported_as_zero(monkeypatch):
     result = development._call_estimate(600, 2000)
     assert result['estimated_grading_cost'] is None
     assert result['estimated_total_cost'] is None
+
+
+def test_budget_uses_unrounded_cost_and_rounds_down():
+    from decimal import Decimal
+    result = development._budget_projection({'categories': [
+        {'category': 'short', 'recordings': 3, 'estimated_grading_cost': '0.0225', 'estimated_total_cost': '0.2025'},
+        {'category': 'medium', 'recordings': 0, 'estimated_grading_cost': '0', 'estimated_total_cost': '0'},
+        {'category': 'long', 'recordings': 1, 'estimated_grading_cost': None, 'estimated_total_cost': None},
+    ]}, Decimal('1'))
+    assert result[0]['grading_cost_per_call'] == '0.0075'
+    assert result[0]['grading_calls_affordable'] == 133
+    assert result[0]['total_calls_affordable'] == 14
+    assert result[1]['grading_calls_affordable'] is None
+    assert result[2]['grading_cost_per_call'] is None
+
+
+def test_budget_zero_balance_and_local_cost():
+    from decimal import Decimal
+    estimate = {'categories': [{'category': 'short', 'recordings': 1,
+                               'estimated_grading_cost': '0', 'estimated_total_cost': '0.06'}]}
+    result = development._budget_projection(estimate, Decimal('0'))[0]
+    assert result['grading_zero_api_cost'] is True
+    assert result['grading_calls_affordable'] is None
+    assert result['total_calls_affordable'] == 0
+
+
+@pytest.mark.parametrize('balance', ['NaN', 'Infinity', '-1', 'invalid', '1000000001'])
+def test_budget_rejects_invalid_balance(balance):
+    router = development.create_development_router(lambda: 'admin')
+    endpoint = next(route.endpoint for route in router.routes if route.path.endswith('/budget'))
+    with pytest.raises(development.HTTPException) as exc:
+        endpoint(balance=balance, viewer='admin')
+    assert exc.value.status_code == 400
+
+
+def test_measured_grading_includes_retries_and_filters_model(monkeypatch):
+    from decimal import Decimal
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute('CREATE TABLE TokenCostRecords (call_id TEXT, provider TEXT, model TEXT, request_cost TEXT, uncached_input_tokens INTEGER, cached_input_tokens INTEGER, output_tokens INTEGER)')
+    conn.executemany('INSERT INTO TokenCostRecords VALUES (?,?,?,?,?,?,?)', [
+        ('call1', 'openai', 'test-model', '0.01', 100, 10, 20),
+        ('call1', 'openai', 'test-model', '0.02', 200, 20, 30),
+        ('call2', 'openai', 'test-model', '0.03', 300, 30, 40),
+        ('call3', 'openai', 'other', '5', 1000, 0, 100),
+    ])
+    monkeypatch.setattr(development, 'get_connection', lambda: conn)
+    monkeypatch.setattr(development.config, 'QA_PROVIDER', 'openai')
+    monkeypatch.setattr(development.config, 'QA_MODEL', 'test-model')
+    result = development._measured_grading(Decimal('1'))
+    assert result['calls'] == 2
+    assert result['requests'] == 3
+    assert result['cost'] == '0.06'
+    assert result['cost_per_call'] == '0.03'
+    assert result['calls_affordable'] == 33
+    assert result['uncached_input_tokens'] == 600
+    assert result['cached_input_tokens'] == 60
+
+
+def test_affordability_does_not_divide_by_rounded_recurring_average():
+    from decimal import Decimal
+    estimate = {'categories': [{'category': 'short', 'recordings': 3,
+                               'estimated_grading_cost': '0.02', 'estimated_total_cost': '0.02'}]}
+    result = development._budget_projection(estimate, Decimal('0.02'))[0]
+    assert result['grading_calls_affordable'] == 3
+
+
+def test_no_measured_usage_is_unknown(monkeypatch):
+    from decimal import Decimal
+    class Connection:
+        def execute(self, *args): return self
+        def fetchall(self): return []
+        def close(self): pass
+    monkeypatch.setattr(development, 'get_connection', Connection)
+    result = development._measured_grading(Decimal('100'))
+    assert result['cost'] is None
+    assert result['cost_per_call'] is None
+    assert result['calls_affordable'] is None
+    assert result['zero_api_cost'] is False
