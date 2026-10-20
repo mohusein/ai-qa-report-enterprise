@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable
 
@@ -132,6 +133,11 @@ def create_transfer_workspace_router(require_access: Callable, require_reviewer:
                      call_id: str = Query(default='', max_length=200),
                      limit: int = Query(default=25, ge=1, le=100),
                      offset: int = Query(default=0, ge=0), viewer=Depends(require_access)):
+        if lead_id.strip() and not re.fullmatch(r'[0-9]+', lead_id.strip()):
+            raise HTTPException(422, 'Lead ID must contain digits only.')
+        for label, value in [('Lead ID', lead_id), ('Agent', agent), ('Campaign', campaign)]:
+            if re.search(r'[\x00-\x1f\x7f]', value):
+                raise HTTPException(422, f'{label}: remove line breaks or control characters.')
         return search_transfer_calls(lead_id, agent, campaign, call_id, limit, offset)
 
     @router.get("/{evaluation_id}/transcript")

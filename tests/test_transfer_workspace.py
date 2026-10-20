@@ -27,6 +27,12 @@ def test_transcript_returns_complete_text():
     assert result.json()['text'] == 'complete transcript'
 
 
+def test_search_rejects_invalid_fields_before_database_access():
+    client = make_client()
+    for params in [{'lead_id': 'abc'}, {'agent': 'a' * 101}, {'campaign': 'debt\nva'}]:
+        assert client.get('/api/v1/transfer-workspace/calls', params=params).status_code == 422
+
+
 def test_summary_uses_full_transcript():
     summary = Mock(return_value="summary")
     result = make_client(summarizer=summary).post('/api/v1/transfer-workspace/7/analyze', json={'action': 'summary'})

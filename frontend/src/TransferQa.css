@@ -1,7 +1,7 @@
 .transfer-search, .transfer-actions, .transfer-call-list nav { display:flex; gap:12px; flex-wrap:wrap; align-items:end; margin:16px 0; }
 .transfer-search label { flex:1; min-width:220px; }
 .transfer-search input { display:block; width:100%; margin-top:6px; padding:10px; }
-.transfer-search-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; flex-basis:100%; }
+.transfer-search-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; flex-basis:100%; }
 .transfer-search-fields label { min-width:0; }
 .transfer-search-help { flex-basis:100%; margin:0; font-size:.9rem; }
 @media(max-width:1000px) { .transfer-search-fields { grid-template-columns:repeat(2,minmax(0,1fr)); } }
@@ -23,3 +23,6 @@
 .transfer-workspace button:focus-visible, .transfer-search input:focus-visible { outline:3px solid #6366f1; outline-offset:3px; }
 .transfer-workspace [role=alert] { color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:12px; }
 .transfer-workspace blockquote { margin:10px 0; padding:10px 14px; border-left:3px solid #6366f1; background:#6366f108; }
+
+.transfer-field-error { display:block; margin-top:6px; color:#b91c1c; font-size:.85rem; }
+.transfer-search input[aria-invalid="true"] { border:1px solid #b91c1c; background:#fff5f5; }

@@ -2,9 +2,9 @@
 
 Branch: `frontend`. Development changes are committed on this branch and reviewed through a draft pull request. Main and production are not changed by preview work.
 
-Open the Docker preview at http://127.0.0.1:5175/transfer-preview.html. The page now uses actual QA call records with explicit lead ID, evaluation ID, agent, campaign, dialer, disposition, and saved result labels. Sign in using the existing QA dashboard reviewer account to generate summaries and transfer grades.
+Open the Docker preview at http://127.0.0.1:5175/transfer-preview.html. The page now uses actual QA call records with explicit lead ID, evaluation ID, agent, campaign, dialer, disposition, and saved result labels. Reviewer permissions are checked using the existing QA session; the standalone page does not display a username/password form.
 
-Search has four independent fields: Lead ID, Agent, Campaign, and Call ID. Any field works on its own; multiple populated fields are combined with AND. Lead ID is an exact match. Agent accepts a partial name or username; Campaign accepts a partial campaign name/ID (case insensitive). Call ID accepts the exact call/group UUID, evaluation ID, source call ID, or recording ID. Clear all empties every field, clears the selected call, resets pagination, and reloads all XFER calls. Search runs on the server before pagination using `/api/v1/transfer-workspace/calls`; it does not search transcript text or unrelated metadata values. Grouped calls appear once.
+Search has three independent fields: Lead ID, Agent, and Campaign. Any field works alone; multiple fields combine with AND. Lead IDs must contain digits only. Agent accepts a partial name or username; Campaign accepts a partial campaign name/ID, case insensitive. Each field permits up to 100 characters and rejects control characters. Errors appear beside their fields and prevent invalid requests; API validation also rejects malformed inputs. Clear all resets values, errors, selection, pagination, and results. Searches time out after 20 seconds with a retry message. Call ID was removed from the page. Server filtering still runs before pagination at `/api/v1/transfer-workspace/calls`.
 
 ## Isolation
 
@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File scripts/ui-preview.ps1 -Action stop
 
 Use `logs` to inspect the container. Compose uses `deploy/ui-preview.defaults`, so it never parses the production .env. Keep the current SSH development tunnel running; restart it as below if needed. API/model changes must also be updated in the isolated server service before they can be tested; frontend edits reload immediately.
 
-GitHub workflow **UI preview checks** builds the frontend, runs 31 UI checks and 19 API checks, builds the Docker image, and checks the preview HTML. The existing broader Tests workflow also continues to run. Development uses a draft PR; merging main and deploying production require explicit user approval. Repository access has push/pull permissions but no admin permission, so branch protection settings cannot be changed by this account.
+GitHub workflow **UI preview checks** builds the frontend, runs the UI and API regression checks, builds the Docker image, and checks the preview HTML. The existing broader Tests workflow also continues to run. Development uses a draft PR; merging main and deploying production require explicit user approval. Repository access has push/pull permissions but no admin permission, so branch protection settings cannot be changed by this account.
 
 ## Development connection
 

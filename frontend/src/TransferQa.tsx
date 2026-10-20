@@ -4,7 +4,7 @@ import type { Call, Evaluation } from "./types";
 import TransferQaReport from "./TransferQaReport";
 import "./TransferQa.css";
 
-const emptySearch = { lead_id: "", agent: "", campaign: "", call_id: "" };
+const emptySearch = { lead_id: "", agent: "", campaign: "" };
 type Analysis = { summary?: string; overall_status?: string; score?: number | null;
   review_reason?: string; rubric_version?: string; program?: string;
   criteria?: Array<{ key?: string; criterion_id?: string; name?: string; description?: string;
@@ -15,6 +15,13 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
 }) {
   const [query, setQuery] = useState(emptySearch);
   const [search, setSearch] = useState(emptySearch);
+  const [submitted, setSubmitted] = useState(false);
+  const fieldErrors: Partial<Record<keyof typeof emptySearch, string>> = {};
+  if (query.lead_id.trim() && !/^[0-9]+$/.test(query.lead_id.trim())) fieldErrors.lead_id = "Lead ID must contain digits only.";
+  for (const field of ["lead_id", "agent", "campaign"] as const) {
+    if (query[field].length > 100) fieldErrors[field] = "Use 100 characters or fewer.";
+    else if (/[\x00-\x1f\x7f]/.test(query[field])) fieldErrors[field] = "Remove line breaks or control characters.";
+  }
   const [offset, setOffset] = useState(0);
   const [calls, setCalls] = useState<Call[]>([]);
   const [total, setTotal] = useState(0);
@@ -39,9 +46,9 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
     setLoading(true); setListError("");
     const params = new URLSearchParams({ limit: "25", offset: String(offset) });
     Object.entries(search).forEach(([key, value]) => { if (value.trim()) params.set(key, value.trim()); });
-    api<{ items: Call[]; total: number }>(`/api/v1/transfer-workspace/calls?${params}`, { signal: controller.signal })
+    api<{ items: Call[]; total: number }>(`/api/v1/transfer-workspace/calls?${params}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) })
       .then(value => { if (!controller.signal.aborted) { setCalls(value.items); setTotal(value.total); } })
-      .catch(reason => { if (!controller.signal.aborted) setListError(reason.message || "Unable to load transfer calls."); })
+      .catch(reason => { if (!controller.signal.aborted) setListError(reason.name === "TimeoutError" ? "Call search timed out. Try again." : reason.message || "Unable to load transfer calls."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [search, offset, refresh]);
@@ -84,16 +91,16 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
 
   return <section className="subpage transfer-workspace">
     <header><h2>Transfer QA</h2><p>Find an XFER call, listen and read its transcript, generate a summary, and test its transfer grade.</p></header>
-    <form className="transfer-search" onSubmit={event => { event.preventDefault(); setOffset(0); setSearch({ ...query }); setSelected(null); setRefresh(value => value + 1); }}>
+    <form className="transfer-search" noValidate onSubmit={event => { event.preventDefault(); setSubmitted(true); if (Object.keys(fieldErrors).length || busy) return; setOffset(0); setSearch({ ...query }); setSelected(null); setRefresh(value => value + 1); }}>
       <div className="transfer-search-fields">
-        <label>Lead ID<input name="lead_id" value={query.lead_id} maxLength={100} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, lead_id: event.target.value }))} placeholder="Enter exact lead ID" /></label>
-        <label>Agent<input name="agent" value={query.agent} maxLength={100} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, agent: event.target.value }))} placeholder="Agent name or username" /></label>
-        <label>Campaign<input name="campaign" value={query.campaign} maxLength={100} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, campaign: event.target.value }))} placeholder="Campaign name or ID" /></label>
-        <label>Call ID<input name="call_id" value={query.call_id} maxLength={200} disabled={!!busy} onChange={event => setQuery(value => ({ ...value, call_id: event.target.value }))} placeholder="Call, recording, or evaluation ID" /></label>
+        {([["lead_id", "Lead ID", "Enter exact lead ID"], ["agent", "Agent", "Agent name or username"], ["campaign", "Campaign", "Campaign name or ID"]] as const).map(([field, label, placeholder]) => <label key={field}>{label}
+          <input name={field} value={query[field]} inputMode={field === "lead_id" ? "numeric" : "text"} disabled={!!busy} aria-invalid={submitted && !!fieldErrors[field]} aria-describedby={submitted && fieldErrors[field] ? `transfer-${field}-error` : undefined} onChange={event => setQuery(value => ({ ...value, [field]: event.target.value }))} placeholder={placeholder} />
+          {submitted && fieldErrors[field] && <span id={`transfer-${field}-error`} className="transfer-field-error" role="alert">{fieldErrors[field]}</span>}
+        </label>)}
       </div>
       <p className="transfer-search-help">Fill in any field to search. Multiple fields narrow the results together.</p>
       <button type="submit" disabled={loading || !!busy}>Search</button>
-      <button type="button" disabled={!!busy} onClick={() => { setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button>
+      <button type="button" disabled={!!busy} onClick={() => { setSubmitted(false); setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button>
       <button type="button" disabled={loading || !!busy} onClick={() => setRefresh(value => value + 1)}>Refresh calls</button>
     </form>
     {listError && <p role="alert">{listError}</p>}
