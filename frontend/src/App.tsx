@@ -8,8 +8,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import DevelopmentPanel from "./DevelopmentPanel";
 import DebouncedSearch from "./DebouncedSearch";
-import TokenCosts from "./TokenCosts";
-import WorkerPerformance from "./WorkerPerformance";
+import DashboardOperations from "./DashboardOperations";
 import PerformanceInsights from "./PerformanceInsights";
 import type {
   Call,
@@ -1370,8 +1369,7 @@ function App() {
           <Bars title="Calibration usage" items={dashboard.by_calibration} />
         </section>
         <section className="supplemental-metrics"><Metric label="Average audio duration" value={formatDuration(summary.average_audio_duration ?? null)} detail="" tone="coral" /></section>
-        <TokenCosts refreshKey={refreshKey} />
-        <WorkerPerformance refreshKey={refreshKey} />
+        <DashboardOperations refreshKey={refreshKey} />
         <section className="analytics-tabs" aria-label="Analytics sections">
           {([['insights','Analytics & Insights'],['agents','Agent Performance'],['campaigns','Campaign Performance'],['dispositions','Disposition Analysis'],['progress','Progress Tracking']] as Array<[AnalyticsTab,string]>).map(([key,label]) => <button key={key} className={analyticsTab === key ? "active" : ""} onClick={() => setAnalyticsTab(key)}>{label}</button>)}
         </section>
