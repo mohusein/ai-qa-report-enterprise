@@ -37,7 +37,7 @@ from db import (
 )
 
 
-from transcription import TranscriptionRetryableError, WhisperServiceUnavailable
+from transcription import TranscriptionRetryableError, WhisperServiceUnavailable, EmptyTranscriptionOutputError
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
     finish_group, recover_stale_grading, store_segment_transcript,
@@ -93,12 +93,18 @@ def transcribe_validated_audio(engine: QAEngine, source_path: Path, metadata: di
     prepared, probe, prepared_cleanup = prepare_audio_for_transcription(source_path)
     normalized: Path | None = None
     try:
-        transcript: str = engine.transcribe_audio(str(prepared), metadata).strip()
+        try:
+            transcript: str = engine.transcribe_audio(str(prepared), metadata).strip()
+        except EmptyTranscriptionOutputError:
+            transcript = ""
         if not transcript:
             normalized: Path | None = normalize_audio_for_retry(source_path)
-            transcript: str = engine.transcribe_audio(str(normalized), metadata).strip()
+            try:
+                transcript = engine.transcribe_audio(str(normalized), metadata).strip()
+            except EmptyTranscriptionOutputError:
+                transcript = ""
         if not transcript:
-            raise EmptyTranscriptionError("Transcription remained empty after one normalized retry")
+            raise EmptyTranscriptionError("No usable speech was returned after the normalized-audio retry. Play the recording to check for audible speech; no AI grade was saved.")
         return transcript, {
             "audio_format": probe.format_name,
             "audio_duration_seconds": probe.duration_seconds,

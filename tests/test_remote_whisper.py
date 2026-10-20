@@ -75,3 +75,41 @@ def test_requeue_does_not_consume_processing_attempt(tmp_path, monkeypatch):
     assert row[0] == "queued"
     assert row[1] == 0
     assert row[2]
+
+def test_remote_empty_output_is_distinct_from_invalid_request(tmp_path,monkeypatch):
+    import pytest
+    path=tmp_path/'recording.wav';path.write_bytes(b'test-only')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_URL','http://worker:8001')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_KEY','test-only')
+    request=httpx.Request('POST','http://worker:8001/v1/transcriptions')
+    monkeypatch.setattr(httpx,'post',lambda *args,**kwargs:httpx.Response(422,json={'detail':'empty_transcription_output'},request=request))
+    with pytest.raises(transcription.EmptyTranscriptionOutputError,match='no usable speech'):
+        transcription.RemoteWhisperTranscriptionProvider().transcribe(str(path))
+
+def test_remote_validation_errors_report_fields_without_echoing_private_inputs(tmp_path,monkeypatch):
+    import pytest
+    path=tmp_path/'recording.wav';path.write_bytes(b'test-only')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_URL','http://worker:8001')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_KEY','test-only')
+    request=httpx.Request('POST','http://worker:8001/v1/transcriptions')
+    monkeypatch.setattr(httpx,'post',lambda *args,**kwargs:httpx.Response(422,json={'detail':[{'loc':['body','audio'],'type':'missing','input':'PRIVATE_INPUT'}]},request=request))
+    with pytest.raises(transcription.WhisperServiceError) as exc:
+        transcription.RemoteWhisperTranscriptionProvider().transcribe(str(path))
+    assert 'body.audio' in str(exc.value)
+    assert 'PRIVATE_INPUT' not in str(exc.value)
+
+def test_empty_remote_output_does_not_fan_out_to_fallback(tmp_path,monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+    path=tmp_path/'recording.wav';path.write_bytes(b'test-only')
+    providers=[]
+    def empty(*args,**kwargs):raise transcription.EmptyTranscriptionOutputError('empty')
+    def provider(name):
+        providers.append(name)
+        return SimpleNamespace(name=name,transcribe=empty)
+    monkeypatch.setattr(transcription,'_provider',provider)
+    monkeypatch.setattr(transcription.config,'TRANSCRIPTION_PROVIDER','whisper_api')
+    monkeypatch.setattr(transcription.config,'ENABLE_TRANSCRIPTION_FALLBACK',True)
+    monkeypatch.setattr(transcription.config,'TRANSCRIPTION_FALLBACK_PROVIDER','openai')
+    with pytest.raises(transcription.EmptyTranscriptionOutputError):transcription.transcribe_audio(str(path))
+    assert providers==['whisper_api']

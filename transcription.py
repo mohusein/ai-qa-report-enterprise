@@ -526,6 +526,9 @@ class WhisperServiceUnavailable(RuntimeError):
 class WhisperServiceError(RuntimeError):
     """The remote Whisper worker rejected or returned invalid work."""
 
+class EmptyTranscriptionOutputError(WhisperServiceError):
+    """The service processed audio but returned no usable speech."""
+
 class RemoteWhisperTranscriptionProvider:
     name = 'whisper_api'
 
@@ -603,6 +606,18 @@ class RemoteWhisperTranscriptionProvider:
         except WhisperServiceUnavailable:
             raise
         except httpx.HTTPStatusError as exc:
+            try:
+                detail = exc.response.json().get('detail')
+            except (ValueError, AttributeError):
+                detail = None
+            if exc.response.status_code == 422 and detail == 'empty_transcription_output':
+                raise EmptyTranscriptionOutputError('The transcription service returned no usable speech.') from exc
+            # Report field names and error types without echoing submitted data,
+            # API keys, audio, or transcript text from a validation response.
+            if isinstance(detail, list):
+                fields = ', '.join('.'.join(str(part) for part in item.get('loc', [])) + ' (' + str(item.get('type', 'invalid')) + ')' for item in detail if isinstance(item, dict))
+                if fields:
+                    raise WhisperServiceError(f'Whisper request validation failed: {fields[:300]}') from exc
             raise WhisperServiceError(
                 f'Whisper service rejected the request with status {
                     exc.response.status_code
@@ -732,6 +747,10 @@ def transcribe_audio(
     primary = _provider(config.TRANSCRIPTION_PROVIDER)
     try:
         return primary.transcribe(audio_path, prompt=prompt)
+    except EmptyTranscriptionOutputError:
+        # Let the audio-validation layer perform its one normalized retry.
+        # Empty output must not silently fan out to another paid provider.
+        raise
     except Exception as exc:
         print(
             f"Primary transcription provider '{
