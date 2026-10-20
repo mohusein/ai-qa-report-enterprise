@@ -1230,6 +1230,7 @@ def recover_stale_processing(conn, stale_minutes: int):
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
     cursor = conn.execute(
         """UPDATE IngestedRecordings SET status='queued',
+           transcription_status='retryable_failed',
            processing_token=NULL,
            last_error='Worker lease expired; returned to queue',
            processing_attempts=CASE WHEN processing_attempts > 0 THEN processing_attempts-1 ELSE 0 END,
@@ -1279,6 +1280,7 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
             claimed_row = conn.execute(
                 """UPDATE IngestedRecordings
                    SET status='transcribing',
+                       transcription_status='processing',
                        processing_token=?,
                        processing_attempts=COALESCE(processing_attempts, 0)+1,
                        attempts=COALESCE(attempts, 0)+1,
@@ -1344,6 +1346,7 @@ def requeue_ingestion(
     cursor = conn.execute(
         """UPDATE IngestedRecordings
            SET status='queued',
+               transcription_status='retryable_failed',
                processing_token=NULL,
                processing_attempts=CASE
                    WHEN processing_attempts > 0 THEN processing_attempts-1

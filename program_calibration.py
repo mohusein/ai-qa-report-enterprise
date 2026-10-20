@@ -69,7 +69,7 @@ def classify_call_type(transcript: str, metadata: dict, call_end: dict) -> str:
     transfer_completed: bool = (
         bool(completed_transfer_evidence(transcript))
         or metadata.get("transfer_completed") is True
-        or str(metadata.get("transfer_status") or "").strip().upper() == "XFER"
+        or str(metadata.get("transfer_status") or metadata.get("call_status") or "").strip().upper() == "XFER"
     )
     callback_requested = re.search(
         r"\b(?:call me back|call back later)\b",
@@ -1324,13 +1324,6 @@ def grading_failure_result(transcript: str, metadata: dict, error: Exception) ->
         message = (
             "The complete call exceeds the configured grading input limit. "
             "Review is required; no partial-call grade was generated."
-        )
-    elif isinstance(error, ValueError):
-        detail: str = str(error).strip()[:500]
-        message = (
-            f"Grading validation failed: {detail}"
-            if detail
-            else "Grading validation failed."
         )
     else:
         message = f"Grading failed: {type(error).__name__}"

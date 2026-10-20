@@ -13,6 +13,7 @@ def _insert(conn, status="queued", transcription_status="pending", updated_at=No
            VALUES ('test',?,'call.mp3',1,1,2,?,?,?, ?,?)""",
         (remote_path, status, transcription_status, "call.mp3", now, now),
     )
+    conn.execute("UPDATE IngestedRecordings SET processing_token='test-owner' WHERE status='transcribing'")
     conn.commit()
     return conn.execute("SELECT ingestion_id FROM IngestedRecordings").fetchone()[0]
 
@@ -38,7 +39,7 @@ def test_retry_and_stale_recovery_are_durable(tmp_path, monkeypatch):
     db.init_db()
     conn = db.get_connection()
     ingestion_id = _insert(conn, status="transcribing", transcription_status="processing")
-    db.requeue_ingestion(conn, ingestion_id, "temporary provider failure", 5)
+    db.requeue_ingestion(conn, ingestion_id, "temporary provider failure", 5, processing_token="test-owner")
     row = conn.execute(
         "SELECT status,transcription_status,next_attempt_at FROM IngestedRecordings WHERE ingestion_id=?",
         (ingestion_id,),
