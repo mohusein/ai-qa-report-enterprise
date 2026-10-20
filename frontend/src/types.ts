@@ -1,4 +1,5 @@
 export type Call = {
+  transfer_final_decision?: "PASS" | "FAIL" | null;
   evaluation_id: number;
   call_uuid: string;
   call_group_id?: string;

@@ -22,11 +22,12 @@ class TransferAnalysisRequest(BaseModel):
 _summary_lock = threading.Lock()
 _summary_cached = None
 _summary_at = 0.0
+_summary_groups = {}
 
 
 def load_transfer_summary():
     """Return authoritative transfer outcomes, not general QA grades."""
-    global _summary_cached, _summary_at
+    global _summary_cached, _summary_at, _summary_groups
     with _summary_lock:
         if _summary_cached is not None and time.monotonic() - _summary_at < 30:
             return dict(_summary_cached)
@@ -39,18 +40,27 @@ def load_transfer_summary():
                 payload = response.read()
                 if response.headers.get('Content-Encoding') == 'gzip':
                     payload = gzip.decompress(payload)
-            source = json.loads(payload)['summary']
+            report = json.loads(payload)
+            source = report['summary']
             result = {key: source[key] for key in ('pass_count', 'fail_count', 'total_candidates', 'confirmed_xfer')}
             if any(type(value) is not int or value < 0 for value in result.values()):
                 raise ValueError('Invalid summary counts')
         except Exception as exc:
             logging.getLogger(__name__).warning('Transfer summary unavailable: %s', type(exc).__name__)
             raise HTTPException(502, 'Transfer counters are temporarily unavailable. Refresh to retry.') from exc
+        decisions = report.get('decisions', [])
+        records = decisions + report.get('blockers', [])
+        groups = {
+            'pass': {row['evaluation_id'] for row in decisions if row.get('final_decision') == 'PASS'},
+            'fail': {row['evaluation_id'] for row in decisions if row.get('final_decision') == 'FAIL'},
+            'call_bound': {row['evaluation_id'] for row in records if row.get('transfer', {}).get('authoritative_xfer') is True},
+        }
+        _summary_groups = groups
         _summary_cached, _summary_at = result, time.monotonic()
         return dict(result)
 
 
-def search_transfer_calls(lead_id="", agent="", campaign="", call_id="", limit=25, offset=0):
+def search_transfer_calls(lead_id="", agent="", campaign="", call_id="", limit=25, offset=0, view="transfers"):
     """Search named identity fields, never arbitrary transcript/metadata text."""
     from db import get_connection
     conn = get_connection()
@@ -61,6 +71,16 @@ def search_transfer_calls(lead_id="", agent="", campaign="", call_id="", limit=2
             return f"json_extract(CASE WHEN json_valid(r.metadata_json) THEN r.metadata_json ELSE '{{}}' END,'$.{key}')"
 
         where, params = [], []
+        if view != 'transfers':
+            if view not in {'pass', 'fail', 'call_bound'}:
+                raise HTTPException(422, 'Choose Pass, Fail, Transfers, or Call-bound transfers.')
+            counts = load_transfer_summary()
+            ids = sorted(_summary_groups.get(view, set()))
+            expected = counts[{'pass':'pass_count', 'fail':'fail_count', 'call_bound':'confirmed_xfer'}[view]]
+            if len(ids) != expected:
+                raise HTTPException(502, 'Transfer card records do not match the report totals. Refresh to retry.')
+            where.append('e.evaluation_id IN (' + ','.join('?' for _ in ids) + ')' if ids else '1=0')
+            params.extend(ids)
         def match(value, fields, exact=False):
             value = value.strip().lower()
             if not value:
@@ -98,6 +118,9 @@ def search_transfer_calls(lead_id="", agent="", campaign="", call_id="", limit=2
                 source = {}
             for key in ('lead_id', 'campaign_id', 'source_dialer', 'vicidial_system'):
                 item[key] = item.get(key) or source.get(key)
+            evaluation_id = item['evaluation_id']
+            item['transfer_final_decision'] = ('PASS' if evaluation_id in _summary_groups.get('pass', set())
+                else 'FAIL' if evaluation_id in _summary_groups.get('fail', set()) else None)
             items.append(item)
         return {'items': items, 'total': total, 'limit': limit, 'offset': offset}
     finally:
@@ -171,13 +194,13 @@ def create_transfer_workspace_router(require_access: Callable, require_reviewer:
                      campaign: str = Query(default='', max_length=100),
                      call_id: str = Query(default='', max_length=200),
                      limit: int = Query(default=25, ge=1, le=100),
-                     offset: int = Query(default=0, ge=0), viewer=Depends(require_access)):
+                     offset: int = Query(default=0, ge=0), view: str = Query(default='transfers', pattern='^(transfers|pass|fail|call_bound)$'), viewer=Depends(require_access)):
         if lead_id.strip() and not re.fullmatch(r'[0-9]+', lead_id.strip()):
             raise HTTPException(422, 'Lead ID must contain digits only.')
         for label, value in [('Lead ID', lead_id), ('Agent', agent), ('Campaign', campaign)]:
             if re.search(r'[\x00-\x1f\x7f]', value):
                 raise HTTPException(422, f'{label}: remove line breaks or control characters.')
-        return search_transfer_calls(lead_id, agent, campaign, call_id, limit, offset)
+        return search_transfer_calls(lead_id, agent, campaign, call_id, limit, offset, view)
 
     @router.get("/{evaluation_id}/transcript")
     def transcript(evaluation_id: int, viewer=Depends(require_access)):

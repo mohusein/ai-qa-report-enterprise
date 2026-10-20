@@ -87,6 +87,17 @@ test('page cards show authoritative transfer counts instead of search totals',as
     assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']===key)[0].props.children,value);
   }
 });
+for(const [label,view] of [['Passed calls','pass'],['Failed calls','fail'],['All transfers','transfers'],['Call-bound transfers','call_bound']]) {
+  test(`clicking ${label} loads its matching records`,async()=>{
+    const h=harness();let tree=await h.ready();
+    h.nodes(tree,n=>n.type==='button' && n.props['aria-label']===`Show ${label}`)[0].props.onClick();h.render();await flush();tree=h.render();
+    const params=new URL('http://local'+h.calls.at(-1).url).searchParams;
+    assert.equal(params.get('view'),view);assert.equal(params.get('offset'),'0');
+    assert.equal(h.nodes(tree,n=>n.type==='button' && n.props['aria-label']===`Show ${label}`)[0].props['aria-pressed'],true);
+    h.button(tree,'Clear all').props.onClick();h.render();await flush();
+    assert.equal(new URL('http://local'+h.calls.at(-1).url).searchParams.get('view'),'transfers');
+  });
+}
 test('unavailable counters show placeholders and a retry message, never invented zeros',async()=>{
   const h=harness({summaryFail:true}),tree=await h.ready();
   assert.ok(h.nodes(tree,n=>n.props?.role==='alert' && n.props.children.includes('counters are unavailable')).length);

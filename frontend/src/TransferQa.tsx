@@ -16,6 +16,8 @@ const fieldHelp: Record<string, string> = {
   agent: "Search by all or part of an agent name or username. Matching ignores capitalization.",
   campaign: "Search by all or part of the campaign name or ID. Multiple populated fields narrow the results together.",
 };
+const cardViews: Record<string, string> = { pass_count: "pass", fail_count: "fail", total_candidates: "transfers", confirmed_xfer: "call_bound" };
+const viewNames: Record<string, string> = { pass: "Passed calls", fail: "Failed calls", transfers: "All transfers", call_bound: "Call-bound transfers" };
 const emptySearch = { lead_id: "", agent: "", campaign: "" };
 type Analysis = { summary?: string; overall_status?: string; score?: number | null;
   review_reason?: string; rubric_version?: string; program?: string;
@@ -25,6 +27,7 @@ type Analysis = { summary?: string; overall_status?: string; score?: number | nu
 export default function TransferQa({ canReview = false, onOpenEvaluation, showReport = true }: {
   canReview?: boolean; onOpenEvaluation?: (id: number) => void; showReport?: boolean;
 }) {
+  const [view, setView] = useState("transfers");
   const [counters, setCounters] = useState<Record<string, number> | null>(null);
   const [counterError, setCounterError] = useState("");
   const [query, setQuery] = useState(emptySearch);
@@ -67,14 +70,14 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setListError("");
-    const params = new URLSearchParams({ limit: "25", offset: String(offset) });
+    const params = new URLSearchParams({ limit: "25", offset: String(offset), view });
     Object.entries(search).forEach(([key, value]) => { if (value.trim()) params.set(key, value.trim()); });
     api<{ items: Call[]; total: number }>(`/api/v1/transfer-workspace/calls?${params}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) })
       .then(value => { if (!controller.signal.aborted) { setCalls(value.items); setTotal(value.total); } })
       .catch(reason => { if (!controller.signal.aborted) setListError(reason.name === "TimeoutError" ? "Call search timed out. Try again." : reason.message || "Unable to load transfer calls."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [search, offset, refresh]);
+  }, [search, offset, refresh, view]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -120,14 +123,14 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
         ["fail_count", "Fail", "Finalized transfer decisions", "×", "fail"],
         ["total_candidates", "Transfers", "All XFER candidates", "⇄", "transfers"],
         ["confirmed_xfer", "Call-bound transfer records", "Confirmed call identity", "↗", "bound"],
-      ] as const).map(([key, label, description, icon, tone]) => <RegradeHint key={key} label={label} text={counterHelp[key]} marker={false} metric end={key === "confirmed_xfer"}><article className={`transfer-counter ${tone}`}>
+      ] as const).map(([key, label, description, icon, tone]) => <RegradeHint key={key} label={label} text={`${counterHelp[key]} Select to display these calls below.`} marker={false} metric end={key === "confirmed_xfer"}><button type="button" className={`transfer-counter ${tone}`} aria-pressed={view === cardViews[key]} aria-label={`Show ${viewNames[cardViews[key]]}`} disabled={!!busy || !counters} onClick={() => { setView(cardViews[key]); setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setSubmitted(false); setOffset(0); setSelected(null); }}>
         <div className="transfer-counter-top"><span>{label}</span><span className="transfer-counter-icon" aria-hidden="true">{icon}</span></div>
         <strong data-transfer-count={key}>{counters?.[key] == null ? "—" : counters[key].toLocaleString()}</strong>
         {(key === "pass_count" || key === "fail_count") && <span className={`transfer-outcome-rate ${tone}`}>
           {counters ? ((counters.pass_count + counters.fail_count) > 0 ? `${(counters[key] / (counters.pass_count + counters.fail_count) * 100).toFixed(1)}% of finalized calls` : "No finalized calls yet") : "—"}
         </span>}
         <small>{description}</small>
-      </article></RegradeHint>)}
+      </button></RegradeHint>)}
     </section>
     <p className="transfer-counter-note">Totals cover all transferred calls and do not change with search filters.</p>
     {counterError && <p role="alert">{counterError}</p>}
@@ -140,19 +143,19 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
       </div>
       <p className="transfer-search-help">Fill in any field to search. Multiple fields narrow the results together.</p>
       <RegradeHint label="Search" text="Find calls using the populated fields. Leave all fields blank to show every transferred call." marker={false}><button type="submit" disabled={loading || !!busy}>Search</button></RegradeHint>
-      <RegradeHint label="Clear all" text="Clear all search values and validation errors, return to the first page, and show all transferred calls." marker={false}><button type="button" disabled={!!busy} onClick={() => { setSubmitted(false); setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button></RegradeHint>
+      <RegradeHint label="Clear all" text="Clear all search values and validation errors, return to the first page, and show all transferred calls." marker={false}><button type="button" disabled={!!busy} onClick={() => { setSubmitted(false); setView("transfers"); setQuery({ ...emptySearch }); setSearch({ ...emptySearch }); setOffset(0); setSelected(null); setRefresh(value => value + 1); }}>Clear all</button></RegradeHint>
       <RegradeHint label="Refresh calls" text="Reload the current search and page-wide counters. Transfer totals may be cached for up to 30 seconds." marker={false}><button type="button" disabled={loading || !!busy} onClick={() => setRefresh(value => value + 1)}>Refresh calls</button></RegradeHint>
     </form>
     {listError && <p role="alert">{listError}</p>}
     <div className="transfer-columns">
       <section className="panel transfer-call-list" aria-label="Transfer calls" aria-busy={loading}>
-        <h3>{total.toLocaleString()} transfer calls</h3>
+        <h3>{viewNames[view]} <span className="transfer-result-count">{total.toLocaleString()}</span></h3>
         {loading ? <p role="status">Loading calls…</p> : listError ? <p>Calls could not be loaded. Use Refresh calls to retry.</p> : !calls.length ? <p>No XFER calls match this search.</p> : calls.map(call => <button type="button" className={`transfer-call ${selected === call.evaluation_id ? "selected" : ""}`} key={call.evaluation_id} disabled={!!busy} onClick={() => setSelected(call.evaluation_id)} aria-pressed={selected === call.evaluation_id}>
           <strong>Lead ID: {call.lead_id || "Unavailable"} · Evaluation ID: {call.evaluation_id}</strong>
           <span>Agent: {call.agent_name || "Unknown agent"}</span>
           <span>Campaign: {call.campaign_id || "Unmapped"} · Call date: {call.call_date || call.call_timestamp}</span>
           <span>Dialer: {call.source_dialer || call.vicidial_system || "Unavailable"} · Disposition: {call.raw_disposition || call.disposition || "XFER"}</span>
-          <span>Saved result: {call.final_result || call.overall_status || "Not graded"}{call.qa_score != null ? ` · ${call.qa_score}%` : ""}</span>
+          <span>{call.transfer_final_decision ? "Transfer result: " : "Saved QA result: "}{call.transfer_final_decision || call.final_result || call.overall_status || "Not graded"}{call.qa_score != null ? ` · ${call.qa_score}%` : ""}</span>
         </button>)}
         <nav aria-label="Transfer call pages">
           <RegradeHint label="Previous page" text="Show the previous 25 matching calls. Available after the first page." marker={false}><button disabled={loading || !!busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button></RegradeHint>

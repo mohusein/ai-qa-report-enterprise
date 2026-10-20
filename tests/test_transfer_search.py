@@ -73,3 +73,19 @@ def test_clear_query_returns_all_unique_transfers_and_paginates(connection):
 
 def test_sql_input_is_literal_and_cannot_expand_scope(connection):
     assert ids(agent="' OR 1=1 --") == []
+
+
+def test_cards_use_transfer_report_membership_and_support_search(connection):
+    with patch('api.transfer_workspace.load_transfer_summary',return_value={'pass_count':1,'fail_count':1,'confirmed_xfer':2}), patch('api.transfer_workspace._summary_groups',{'pass':{1},'fail':{2},'call_bound':{1,2}}):
+        assert ids(view='pass') == [1]
+        assert ids(view='fail') == [2]
+        assert set(ids(view='call_bound')) == {1,2}
+        assert ids(view='pass',agent='Alex') == []
+        assert search_transfer_calls(view='fail')['items'][0]['transfer_final_decision']=='FAIL'
+
+
+def test_cards_reject_membership_that_disagrees_with_counter(connection):
+    from fastapi import HTTPException
+    with patch('api.transfer_workspace.load_transfer_summary',return_value={'pass_count':2}), patch('api.transfer_workspace._summary_groups',{'pass':{1}}):
+        with pytest.raises(HTTPException) as error:search_transfer_calls(view='pass')
+        assert error.value.status_code == 502
