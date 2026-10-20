@@ -21,7 +21,8 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
 
 def test_frontend_layout_keeps_content_clear_of_sidebar_and_formats_transcript_rows():
     styles = (Path(__file__).parents[1] / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
-    assert "grid-template-columns: 315px minmax(0, 1fr)" in styles
+    layout = (Path(__file__).parents[1] / "frontend" / "src" / "oct14-compatibility.css").read_text(encoding="utf-8")
+    assert "grid-template-columns:260px minmax(0,1fr)" in layout
     assert ".timestamped-transcript" in styles
     assert ".transcript-row" in styles
 
@@ -39,4 +40,5 @@ def test_anonymous_api_identity_opens_dashboard_without_login_redirect():
     source = (Path(__file__).parents[1] / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert 'setUser(x.username)' in source
     assert 'if (!user) return <Login' in source
-    assert 'if (!user) return;' in source
+    assert 'if (!user || !needsDashboard) return;' in source
+    assert 'if (!user || !needsCalls) return;' in source
