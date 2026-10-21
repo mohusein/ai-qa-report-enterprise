@@ -14,6 +14,9 @@ export function dashboardDateRange(days: number, now = new Date()) {
 
 type Props = {
   dashboard: Dashboard;
+  loading?: boolean;
+  error?: string;
+  onRetry?: () => void;
   activeFilterCount: number;
   dateFrom: string;
   dateTo: string;
@@ -26,7 +29,7 @@ type Props = {
   bars: (title: string, items: MetricPoint[]) => ReactNode;
 };
 
-export default function DashboardInsights({ dashboard, activeFilterCount, dateFrom, dateTo, onDates, duration, quality, scorecard, outcomes, activity, bars }: Props) {
+export default function DashboardInsights({ dashboard, activeFilterCount, dateFrom, dateTo, onDates, duration, quality, scorecard, outcomes, activity, bars, loading = false, error = "", onRetry }: Props) {
   const [view, setView] = useState<View>("quality");
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -38,7 +41,7 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
     else return;
     event.preventDefault(); setView(views[next][0]); tabs.current[next]?.focus();
   }
-  return <section className="dashboard-insights" aria-labelledby="dashboard-insights-title">
+  return <section className="dashboard-insights" aria-labelledby="dashboard-insights-title" aria-busy={loading}>
     <header className="dashboard-insights-heading">
       <div><span className="section-kicker">CALL QUALITY &amp; PERFORMANCE</span><h2 id="dashboard-insights-title">Dashboard insights</h2>
         <p>One place for quality, people, campaigns, and calibration results.</p></div>
@@ -47,11 +50,14 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
         <button type="button" aria-pressed={dateFrom === "1969-01-01" && dateTo === "2100-01-01"} onClick={() => onDates(null)}>All dates</button>
       </div>
     </header>
-    <div className="dashboard-insights-scope"><span>{activeFilterCount ? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter" : "filters"}` : "All available records"} · Filters apply to every view</span><span>Average audio <strong>{duration}</strong></span></div>
+    <div className="dashboard-insights-scope"><span>{activeFilterCount ? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter" : "filters"}` : "All available records"} · Filters apply to every view</span><span>Average audio <strong>{loading ? "Updating…" : error ? "Unavailable" : duration}</strong></span></div>
     <div className="dashboard-insights-tabs" role="tablist" aria-label="Dashboard insight views">
       {views.map(([key, label], index) => <button type="button" role="tab" key={key} id={`dashboard-tab-${key}`} aria-selected={view === key} aria-controls={`dashboard-panel-${key}`} tabIndex={view === key ? 0 : -1} ref={element => { tabs.current[index] = element; }} onKeyDown={event => moveTab(event, index)} onClick={() => setView(key)}>{label}</button>)}
     </div>
     <section className="dashboard-insights-panel" id={`dashboard-panel-${view}`} role="tabpanel" aria-labelledby={`dashboard-tab-${view}`} tabIndex={0}>
+      {loading ? <div className="dashboard-insights-request" role="status"><span className="insights-loading-mark" aria-hidden="true" /><div><h3>Loading {views.find(([key]) => key === view)?.[1].toLowerCase()}…</h3><p>Updating results for the selected filters.</p></div></div>
+        : error ? <div className="dashboard-insights-request is-error" role="alert"><div><h3>Insights could not be loaded</h3><p>{error}</p><p>Your filters are preserved. Retry to load matching results.</p>{onRetry && <button type="button" onClick={onRetry}>Retry insights</button>}</div></div>
+        : <>
       {view === "quality" && <><div className="dashboard-quality-grid">{quality}{outcomes}</div><div className="dashboard-scorecard">{scorecard}</div></>}
       {view === "people" && <div className="dashboard-breakdown-grid">{bars("Agent call volume", dashboard.by_agent)}{bars("Team call volume", dashboard.by_team)}</div>}
       {view === "campaigns" && <div className="dashboard-breakdown-grid">{bars("Campaign call volume", dashboard.by_campaign)}{bars("Client call volume", dashboard.by_client)}{bars("Dialer call volume", dashboard.by_dialer)}</div>}
@@ -64,6 +70,7 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
         <div className="dashboard-calibration-usage">{bars("Calibration usage", dashboard.by_calibration)}</div>
       </>}
       {view === "activity" && <><p className="dashboard-activity-note">Evaluated-call volume over the selected date range · Average audio {duration}</p>{activity}</>}
+      </>}
     </section>
   </section>;
 }

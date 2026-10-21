@@ -1289,6 +1289,7 @@ function App() {
 
         </section>
         <DashboardInsights dashboard={dashboard} activeFilterCount={activeFilterCount}
+          loading={loading} error={loadErrors.dashboard} onRetry={() => setRefreshKey(value => value + 1)}
           dateFrom={filters.date_from} dateTo={filters.date_to}
           onDates={range => setFilters({ ...filters, ...(range || { date_from: emptyFilters.date_from, date_to: emptyFilters.date_to }) })}
           duration={formatDuration(summary.average_audio_duration ?? null)}

@@ -76,3 +76,26 @@ test('scorecard expands all questions without altering persisted rates or counts
   assert.equal(nodes(tree).find(n=>n.type==='button').props['aria-expanded'],true);
   nodes(tree).find(n=>n.type==='button').props.onClick();assert.equal(rows(h.render(h.exports.Scorecard,input)).length,12);
 });
+
+test('loading is announced inside each selected view and hides stale charts',()=>{
+ const h=load('frontend/src/DashboardInsights.tsx');let tree=h.render(h.exports.default,{...props,loading:true});
+ assert.equal(tree.props['aria-busy'],true);
+ for(const view of ['quality','people','campaigns','calibrations','activity']){
+ nodes(tree).find(n=>n.props?.id==='dashboard-tab-'+view).props.onClick();tree=h.render(h.exports.default,{...props,loading:true});
+ assert.ok(nodes(tree).some(n=>n.props?.role==='status'));
+ assert.equal(nodes(tree).filter(n=>['quality','scorecard','outcomes','activity','bars'].includes(n.type)).length,0);
+ assert.equal(nodes(tree).filter(n=>n.type==='dd').length,0);
+ }
+ tree=h.render(h.exports.default,{...props,loading:false});
+ assert.equal(tree.props['aria-busy'],false);assert.equal(nodes(tree).find(n=>n.props?.role==='tabpanel').props.id,'dashboard-panel-activity');
+ assert.equal(nodes(tree).filter(n=>n.type==='activity').length,1);
+});
+test('request errors replace stale charts, expose retry and recover in the selected view',()=>{
+ const h=load('frontend/src/DashboardInsights.tsx');let retried=0;
+ const errorProps={...props,error:'Request timed out',onRetry:()=>retried++};let tree=h.render(h.exports.default,errorProps);
+ assert.ok(nodes(tree).some(n=>n.props?.role==='alert'));
+ assert.equal(nodes(tree).filter(n=>['quality','scorecard','outcomes','bars'].includes(n.type)).length,0);
+ nodes(tree).find(n=>n.type==='button'&&n.props.children==='Retry insights').props.onClick();assert.equal(retried,1);
+ tree=h.render(h.exports.default,{...errorProps,loading:true});assert.ok(nodes(tree).some(n=>n.props?.role==='status'));assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
+ tree=h.render(h.exports.default,props);assert.equal(nodes(tree).filter(n=>n.type==='quality').length,1);
+});

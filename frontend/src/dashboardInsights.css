@@ -11,6 +11,15 @@
 .dashboard-insights-tabs button{flex:1 0 auto;padding:11px 12px;border:0;border-radius:6px;background:transparent;color:#667085;white-space:nowrap;font-size:12px;cursor:pointer}
 .dashboard-insights-tabs button[aria-selected=true]{background:#6759ee;color:#fff;font-weight:600;box-shadow:0 2px 6px #6759ee26}
 .dashboard-insights-panel{min-width:0}
+.dashboard-insights-request{display:flex;align-items:flex-start;gap:14px;min-height:180px;padding:28px;border:1px solid #dce2ed;border-radius:14px;background:#fff;color:#344054;box-sizing:border-box}
+.dashboard-insights-request h3{font-size:17px;margin:0 0 8px;line-height:1.5}
+.dashboard-insights-request p{font-size:13px;line-height:1.6;margin:0 0 8px;overflow-wrap:anywhere}
+.dashboard-insights-request.is-error{border-color:#efc0c0;background:#fff7f7;color:#8e2323}
+.dashboard-insights-request button{border:1px solid #c6bfee;background:#fff;border-radius:8px;padding:9px 13px;color:#5146ad;font:inherit;font-size:13px;cursor:pointer}
+.dashboard-insights-request button:focus-visible{outline:3px solid #9f9aff;outline-offset:3px}
+.insights-loading-mark{flex-shrink:0;width:20px;height:20px;border:3px solid #e8e5fb;border-top-color:#6759ee;border-radius:50%;animation:insights-loading 1s linear infinite;margin-top:3px}
+@keyframes insights-loading{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.insights-loading-mark{animation:none}}
 .dashboard-quality-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:18px;align-items:stretch}
 .dashboard-quality-grid>*{min-width:0}
 .dashboard-scorecard{margin-top:18px}
