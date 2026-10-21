@@ -53,7 +53,7 @@ export default function TransferQaReport({ refreshKey = 0 }: { refreshKey?: numb
       <p>These calls remain in the workload and are excluded from finalized PASS/FAIL counts.</p>
       <div className="table-wrap"><table data-testid="transfer-blockers">
         <thead><tr><th>Evaluation</th><th>Evidence or policy needed</th><th>Preserved general QA decision</th></tr></thead>
-        <tbody>{report.blockers.map((row) => <tr key={row.evaluation_id}><td>{row.evaluation_id}</td><td>{row.blockers.map((blocker) => `${blocker.code}${blocker.reasons?.length ? `: ${blocker.reasons.join("; ")}` : ""}`).join("; ")}</td><td>{row.general_qa_decision || "No finalized source decision"}</td></tr>)}</tbody>
+        <tbody>{report.blockers.map((row) => <tr key={row.evaluation_id}><td>{row.evaluation_id}</td><td>{row.blockers.map((blocker) => `${blocker.code === "awaiting_adjudication" ? "Manual review" : blocker.code}${blocker.reasons?.length ? `: ${blocker.reasons.join("; ")}` : ""}`).join("; ")}</td><td>{row.general_qa_decision || "No finalized source decision"}</td></tr>)}</tbody>
       </table></div>
     </>}
   </section>;
