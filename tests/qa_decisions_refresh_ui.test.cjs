@@ -72,3 +72,17 @@ test('invalid refreshed data is a visible error instead of a render failure', as
 test('unmount before the deferred load prevents the request', () => {
   const h=harness();h.render();h.unmount();h.runTimers();assert.equal(h.requests.length,0);
 });
+
+test('awaiting adjudication displays as Manual review while preserving reasons, counts and source decisions',async()=>{
+ const h=harness();h.render();h.runTimers();const payload=report();
+ payload.summary.total_candidates=2;payload.summary.confirmed_xfer=2;payload.summary.blocked=1;
+ payload.blockers=[{evaluation_id:2,general_qa_decision:'PASS',blockers:[{code:'awaiting_adjudication',reasons:['Speaker evidence needs review']},{code:'processing_recovery',reasons:['Retry transcription']}],transfer:{authoritative_xfer:true,disposition_label:'XFER',completion:'confirmed'}}];
+ const original=JSON.stringify(payload);const tree=await h.resolve(0,payload);
+ const table=h.nodes(tree,n=>n.props?.['data-testid']==='transfer-blockers')[0];
+ assert.match(h.text(table),/Manual review: Speaker evidence needs review/);
+ assert.doesNotMatch(h.text(table),/awaiting_adjudication|Awaiting adjudication/);
+ assert.match(h.text(table),/processing_recovery: Retry transcription/);
+ assert.match(h.text(table),/PASS/);
+ assert.equal(JSON.stringify(payload),original);
+ assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='blocked')[0].props.children,1);
+});
