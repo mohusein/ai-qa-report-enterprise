@@ -14,6 +14,8 @@ A reviewer must listen to the recording and independently fill each utterance's 
 
 ## Run the gate
 
+For offline ASR replay, `speaker_alignment.py --aligned <private-aligned.json> --output <new-private-aligned.json>` repairs a point-timed numeric prefix only when its immediately adjacent comma/decimal continuation has a measured interval with the same boundary in the same segment. Run this before word-to-speaker assignment, then generate a new review template for the resulting transcript. It never adds time, assigns identity, overwrites the source, or repairs unrelated untimed speech. The live service is unchanged by this offline utility.
+
 ```powershell
 python speaker_role_validation.py --candidate <private-candidate.json> --audio <local-recording.mp3> --reference <private-review.json>
 ```
