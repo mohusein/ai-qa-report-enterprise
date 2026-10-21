@@ -35,12 +35,12 @@ def bind_customer_identity(result, metadata):
         name = str(metadata.get('customer_name') or '').split(' ')[0].strip()
     if not name:
         return result
-    question = re.compile(r'\b(?:is this|am i speaking (?:to|with)|may i speak (?:to|with))\s+' + re.escape(name) + r'\b', re.I)
+    question = re.compile(r"\s*(?:(?:hi|hello|hey)[,.!\s]+)?(?:is this|am i speaking (?:to|with)|may i speak (?:to|with))\s+" + re.escape(name) + r"[?.!\s]*", re.I)
     identity_question = re.compile(r'\b(?:is this|am i speaking (?:to|with))\s+' + re.escape(name) + r'\b', re.I)
     anchors = []
     ordered = sorted(turns, key=lambda turn: turn['start'])
     for index, turn in enumerate(ordered[:-1]):
-        if turn.get('speaker_role') != 'agent' or not question.search(turn.get('text', '')):
+        if turn.get('speaker_role') != 'agent' or not question.fullmatch(turn.get('text', '')):
             continue
         answer = ordered[index + 1]
         sid = _speaker_identity(answer)

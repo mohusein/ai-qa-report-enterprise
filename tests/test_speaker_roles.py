@@ -102,3 +102,20 @@ def test_placeholder_customer_identity_never_creates_role_or_audit_anchor(placeh
 def test_placeholder_agent_identity_cannot_establish_a_customer(placeholder):
     data=fixture();data['timestamps'][0]['speaker_id']=placeholder
     assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data
+@pytest.mark.parametrize('question', [
+    'Is this Daniel or his brother?',
+    'Did someone ask you is this Daniel?',
+    'Is this Daniel? Can you hear me?',
+    'Is this Daniel? Are you available?',
+    'If I ask is this Daniel, will you say yes?',
+])
+@pytest.mark.parametrize('answer', ['Yes.', 'Speaking.'])
+def test_compound_or_reported_question_cannot_anchor_customer(question, answer):
+    data=fixture();data['timestamps'][0]['text']=question;data['timestamps'][1]['text']=answer
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data
+
+
+@pytest.mark.parametrize('question', ['Is this Daniel?', 'Hello, is this Daniel?', 'Am I speaking with Daniel?'])
+def test_direct_single_person_question_still_supports_confirmation(question):
+    data=fixture();data['timestamps'][0]['text']=question
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'})['timestamps'][1]['speaker_role']=='homeowner'
