@@ -1,4 +1,5 @@
 import TopFilters, { emptyFilters, DIALER_LABELS, type Filters } from "./CallFilters";
+import EvaluationBrowser from "./EvaluationBrowser";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
 import ScoreReview from "./ScoreReview";
@@ -1307,7 +1308,7 @@ function App() {
         {page === "evaluations" && <section className="subpage evaluation-page">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
           <TopFilters inline filters={filters} setFilters={setFilters} options={options} />
-          <EvaluationRows items={calls} onOpen={setSelected} />
+          <EvaluationBrowser items={calls} state={callsState} onOpen={setSelected} onRefresh={() => setRefreshKey(value => value + 1)} badge={value => <Badge value={value} />} />
         </section>}
         {page === "review" && <section className="subpage">
           <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />
