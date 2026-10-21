@@ -22,7 +22,9 @@ def _speaker_identity(turn):
     if not isinstance(value, str):
         return ''
     value = value.strip()
-    return '' if value.upper() in {'UNKNOWN', 'UNRESOLVED'} else value
+    return '' if value.casefold() in {
+        'unknown', 'unresolved', 'unknown speaker', 'speaker_unknown', 'none', 'null',
+    } else value
 
 
 def bind_customer_identity(result, metadata):

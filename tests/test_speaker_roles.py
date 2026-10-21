@@ -84,3 +84,21 @@ def test_distinct_fallback_customer_identity_propagates_without_mutating_input()
 def test_invalid_agent_identity_cannot_anchor_customer(value):
     data=fixture();data['timestamps'][0]['speaker_id']=value
     assert bind_customer_identity(data, {'lead_first_name':'Daniel'}) is data
+
+
+@pytest.mark.parametrize('placeholder', ['Unknown speaker','speaker_unknown','None','null',' UNRESOLVED ',' unknown '])
+@pytest.mark.parametrize('field', ['speaker_id','speaker'])
+def test_placeholder_customer_identity_never_creates_role_or_audit_anchor(placeholder,field):
+    import copy
+    data=fixture();data['timestamps'][1].pop('speaker_id')
+    data['timestamps'][1][field]=placeholder
+    before=copy.deepcopy(data)
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data
+    assert data==before
+    assert 'customer_identity_anchors' not in data['speaker_attribution']
+
+
+@pytest.mark.parametrize('placeholder', ['Unknown speaker','speaker_unknown','None','null'])
+def test_placeholder_agent_identity_cannot_establish_a_customer(placeholder):
+    data=fixture();data['timestamps'][0]['speaker_id']=placeholder
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data
