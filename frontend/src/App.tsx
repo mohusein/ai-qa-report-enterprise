@@ -1,3 +1,4 @@
+import Trend from "./VolumeTrend";
 import CriterionPoints from "./CriterionPoints";
 import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
@@ -156,28 +157,6 @@ function Bars({ title, items, expandable = false }: { title: string; items: Metr
       {expandable && <>
         <p className="insights-ranking-caption">{items.length ? `Showing ${visible.length} of ${items.length} · evaluated calls` : "No evaluated calls match these filters."}</p>
       </>}
-    </section>
-  );
-}
-function Trend({ items }: { items: MetricPoint[] }) {
-  const max = Math.max(...items.map((x) => x.count), 1);
-  return (
-    <section className="chart-panel trend-panel">
-      <div className="chart-title">
-        <p className="eyebrow">VOLUME</p>
-        <h3>Calls graded over time</h3>
-      </div>
-      <div className="trend-bars" tabIndex={0} role="region" aria-label="Daily evaluated-call volume">
-        {items.map((item) => (
-          <div key={item.label}>
-            <i
-              style={{ height: `${Math.max(10, (item.count / max) * 100)}%` }}
-            />
-            <span>{item.label}</span>
-          </div>
-        ))}
-      </div>
-      {!items.length && <p className="dashboard-insights-empty">No evaluated calls match these filters.</p>}
     </section>
   );
 }

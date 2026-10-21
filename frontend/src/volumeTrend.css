@@ -1,0 +1,8 @@
+.volume-panel{min-width:0;box-sizing:border-box}
+.volume-plot{display:grid;gap:2px;min-width:0;width:100%;margin:16px 0 12px;padding-bottom:26px;border-bottom:1px solid #e1e5ed;box-sizing:border-box}
+.volume-column{min-width:0;position:relative}
+.volume-track{height:110px;display:flex;align-items:flex-end;justify-content:center}
+.volume-track i{display:block;width:100%;max-width:34px;background:linear-gradient(180deg,#9790ff,#6759ee);border-radius:3px 3px 0 0}
+.volume-date{position:absolute;top:116px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:10px;color:#667085}
+.volume-date.first{left:0;transform:none}.volume-date.last{left:auto;right:0;transform:none}
+.volume-values{font-size:12px;color:#475467}.volume-values summary{cursor:pointer;padding:6px 0}.volume-values table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:10px}.volume-values th,.volume-values td{padding:8px;text-align:left;overflow-wrap:anywhere;border-bottom:1px solid #e1e5ed}.volume-values caption{text-align:left;margin-bottom:8px}.volume-values summary:focus-visible{outline:2px solid #6366f1;outline-offset:3px}
