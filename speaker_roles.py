@@ -16,6 +16,15 @@ def _confirms_named_identity(text, name, *, identity_question):
         r"(?:yes|yeah|yep)(?:[, ]+who(?:'s| is) (?:calling|talking|this))?", text, re.I))
 
 
+def _speaker_identity(turn):
+    """Use the same acoustic identity for guards, anchors and propagation."""
+    value = turn.get('speaker_id') or turn.get('speaker')
+    if not isinstance(value, str):
+        return ''
+    value = value.strip()
+    return '' if value.upper() in {'UNKNOWN', 'UNRESOLVED'} else value
+
+
 def bind_customer_identity(result, metadata):
     """A third voice must not erase an independently confirmed customer identity."""
     turns = result.get('timestamps', [])
@@ -32,9 +41,9 @@ def bind_customer_identity(result, metadata):
         if turn.get('speaker_role') != 'agent' or not question.search(turn.get('text', '')):
             continue
         answer = ordered[index + 1]
-        sid = answer.get('speaker_id') or answer.get('speaker')
-        if (not sid or sid.upper() in {'UNKNOWN', 'UNRESOLVED'}
-                or sid == turn.get('speaker_id')
+        sid = _speaker_identity(answer)
+        if (not sid or not _speaker_identity(turn)
+                or sid == _speaker_identity(turn)
                 or answer.get('speaker_role') not in {None, 'unknown', 'homeowner', 'customer'}
                 or not 0 <= answer['start'] - turn['end'] <= 8
                 or not _confirms_named_identity(answer.get('text', ''), name,
@@ -50,10 +59,10 @@ def bind_customer_identity(result, metadata):
     audit = result.get('speaker_attribution') or {}
     if customer in {row.get('speaker_id') for row in audit.get('identity_collisions', [])}:
         return result
-    if any(turn.get('speaker_id') == customer and turn.get('speaker_role') in {'agent', 'banker'} for turn in turns):
+    if any(_speaker_identity(turn) == customer and turn.get('speaker_role') in {'agent', 'banker'} for turn in turns):
         return result
-    mapped = [dict(turn, speaker_role='homeowner', speaker='CUSTOMER', speaker_label='Customer')
-              if turn.get('speaker_id') == customer else dict(turn) for turn in turns]
+    mapped = [dict(turn, speaker_id=customer, speaker_role='homeowner', speaker='CUSTOMER', speaker_label='Customer')
+              if _speaker_identity(turn) == customer else dict(turn) for turn in turns]
     proof = dict(audit, roles={**audit.get('roles', {}), customer: 'homeowner'},
                  customer_identity_anchors=anchors)
     return dict(result, timestamps=mapped, speaker_attribution=proof)

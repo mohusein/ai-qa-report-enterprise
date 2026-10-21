@@ -51,3 +51,36 @@ def test_explicit_identity_answers_still_bind_customer(answer):
 def test_permission_to_get_customer_is_not_identity_confirmation():
     data=fixture();data['timestamps'][0]['text']='May I speak with Daniel?';data['timestamps'][1]['text']='Yes.'
     assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data
+
+
+@pytest.mark.parametrize('agent_key,answer_key', [('speaker','speaker_id'), ('speaker_id','speaker'), ('speaker','speaker')])
+def test_mixed_identity_fields_cannot_bind_same_acoustic_voice(agent_key, answer_key):
+    data=fixture()
+    data['timestamps'][0].pop('speaker_id');data['timestamps'][0][agent_key]='SPEAKER_09'
+    data['timestamps'][1].pop('speaker_id');data['timestamps'][1][answer_key]='SPEAKER_09'
+    assert bind_customer_identity(data, {'lead_first_name':'Daniel'}) is data
+
+
+def test_fallback_identity_preserves_staff_exclusion_on_other_turns():
+    data=fixture();data['timestamps'][2].pop('speaker_id')
+    data['timestamps'][2].update(speaker='SPEAKER_04',speaker_role='banker')
+    assert bind_customer_identity(data, {'lead_first_name':'Daniel'}) is data
+
+
+def test_distinct_fallback_customer_identity_propagates_without_mutating_input():
+    import copy
+    data=fixture();data['timestamps'][1]['speaker']=data['timestamps'][1].pop('speaker_id')
+    data['timestamps'].append({'start':7,'end':8,'text':'Hello again.','speaker':'SPEAKER_04','speaker_role':'unknown'})
+    before=copy.deepcopy(data);result=bind_customer_identity(data, {'lead_first_name':'Daniel'})
+    assert result['timestamps'][1]['speaker_role']=='homeowner'
+    assert result['timestamps'][3]['speaker_role']=='homeowner'
+    assert result['timestamps'][1]['speaker_id']==result['timestamps'][3]['speaker_id']=='SPEAKER_04'
+    assert result['timestamps'][0]['speaker_role']=='agent'
+    assert result['timestamps'][2]['speaker_role']=='unknown'
+    assert data==before
+
+
+@pytest.mark.parametrize('value', [None, 3, ' UNKNOWN ', 'UNRESOLVED'])
+def test_invalid_agent_identity_cannot_anchor_customer(value):
+    data=fixture();data['timestamps'][0]['speaker_id']=value
+    assert bind_customer_identity(data, {'lead_first_name':'Daniel'}) is data
