@@ -5,6 +5,8 @@ import wave
 import math
 import logging
 import os
+from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 
 from grading_cost_recorder import record_grading_cost
@@ -67,10 +69,29 @@ def combine_transcription_results(
 
     for index, result in enumerate(results):
         for segment in result.segments:
+            # Diarizer identities are local to each independently transcribed
+            # chunk. A repeated SPEAKER_00 is not proof of the same person.
+            def scoped(identity):
+                if len(results) == 1 or identity is None or str(identity).strip().casefold() in {
+                    "", "unknown", "unknown speaker", "speaker_unknown", "unresolved",
+                }:
+                    return identity
+                return f"chunk_{index + 1}:{identity}"
+
+            words = deepcopy(segment.words)
+            for word in words:
+                for key in ("start", "end", "start_seconds", "end_seconds"):
+                    value = word.get(key)
+                    if type(value) in (int, float) and math.isfinite(value):
+                        word[key] = value + elapsed
+                for key in ("speaker", "speaker_id"):
+                    if key in word:
+                        word[key] = scoped(word[key])
             combined_segments.append(
-                TranscriptSegment(
-                    speaker=segment.speaker,
-                    text=segment.text,
+                replace(
+                    segment,
+                    speaker=scoped(segment.speaker),
+                    speaker_id=scoped(segment.speaker_id),
                     start=(
                         None if segment.start is None
                         else segment.start + elapsed
@@ -79,9 +100,7 @@ def combine_transcription_results(
                         None if segment.end is None
                         else segment.end + elapsed
                     ),
-                    confidence=segment.confidence,
-                    avg_logprob=segment.avg_logprob,
-                    no_speech_probability=segment.no_speech_probability,
+                    words=words,
                 )
             )
 
