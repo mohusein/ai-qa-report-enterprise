@@ -22,3 +22,13 @@
 .transfer-report-empty { color:#53647b; padding:16px; border:1px dashed #c6cfdf; border-radius:8px; }
 @media(max-width:700px) { .transfer-report-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }.transfer-qa { padding:16px; } }
 @media(max-width:420px) { .transfer-report-metrics { grid-template-columns:1fr; } }
+
+.transfer-report-loading { border:1px solid #dce4f7; background:#f6f8ff; border-radius:12px; padding:24px; margin:16px 0; }
+.transfer-loading-heading { display:flex; align-items:flex-start; gap:14px; color:#304362; }
+.transfer-loading-heading p { margin:6px 0 0; font-size:14px; line-height:1.6; color:#53647b; }
+.transfer-loading-spinner { width:24px; height:24px; flex-shrink:0; border:3px solid #dcd8fc; border-top-color:#6259cf; border-radius:50%; animation:transfer-report-spin .9s linear infinite; }
+.transfer-loading-skeleton { display:grid; gap:12px; margin-top:24px; }
+.transfer-loading-skeleton span { height:34px; border-radius:6px; background:#e6eaf5; }
+.transfer-loading-skeleton span:last-child { width:70%; }
+@keyframes transfer-report-spin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .transfer-loading-spinner { animation:none; } }

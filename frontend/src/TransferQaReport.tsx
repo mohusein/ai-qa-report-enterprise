@@ -3,12 +3,16 @@ import { api } from "./api";
 import "./transferQaReport.css";
 import { validateTransferReport, type TransferReport } from "./transferReport";
 
-export default function TransferQaReport({ refreshKey = 0 }: { refreshKey?: number }) {
+export default function TransferQaReport({ refreshKey = 0, onLoadingChange }: { refreshKey?: number; onLoadingChange?: (loading: boolean) => void }) {
   const [report, setReport] = useState<TransferReport | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const pending = useRef(false);
+  useEffect(() => {
+    onLoadingChange?.(loading);
+    return () => onLoadingChange?.(false);
+  }, [loading, onLoadingChange]);
   useEffect(() => {
     const controller = new AbortController();
     pending.current = true;
@@ -17,9 +21,9 @@ export default function TransferQaReport({ refreshKey = 0 }: { refreshKey?: numb
     setError("");
     // Defer the GET so StrictMode can cancel its first setup before loading.
     const timer = window.setTimeout(() => {
-      api<unknown>("/api/v1/transfer-qa", { signal: controller.signal, cache: "no-store" })
+      api<unknown>("/api/v1/transfer-qa", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]), cache: "no-store" })
         .then(value => { if (!controller.signal.aborted) setReport(validateTransferReport(value)); })
-        .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "QA decisions could not be loaded."); })
+        .catch(reason => { if (!controller.signal.aborted) setError(reason?.name === "TimeoutError" ? "Loading the report took too long. Please try again." : reason instanceof Error ? reason.message : "QA decisions could not be loaded."); })
         .finally(() => { if (!controller.signal.aborted) { pending.current = false; setLoading(false); } });
     }, 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
@@ -31,14 +35,17 @@ export default function TransferQaReport({ refreshKey = 0 }: { refreshKey?: numb
     setLoading(true);
     setRefresh(value => value + 1);
   }
-  return <section className="subpage qa-workflow transfer-qa" aria-label="QA decisions report" aria-busy={loading}>
+  return <section className="subpage qa-workflow transfer-qa" id="finalized-transfer-report" aria-label="QA decisions report" aria-busy={loading}>
     <div className="section-heading">
       <div><span className="transfer-report-kicker">SAVED TRANSFER OUTCOMES</span><h2>Finalized transfer report</h2><p>Review final decisions and the evidence still needed for blocked calls.</p></div>
       <button type="button" className="refresh-button" aria-label="Refresh QA decisions" disabled={loading} onClick={refreshDecisions}>
         {loading ? "Refreshing QA decisions…" : "Refresh QA decisions"}
       </button>
     </div>
-    {loading && <p role="status">Refreshing QA decisions…</p>}
+    {loading && <div className="transfer-report-loading" role="status" aria-live="polite">
+      <div className="transfer-loading-heading"><span className="transfer-loading-spinner" aria-hidden="true" /><div><strong>Loading finalized transfer report</strong><p>Refreshing QA decisions… Retrieving saved decisions and evidence blockers. This may take a moment.</p></div></div>
+      <div className="transfer-loading-skeleton" aria-hidden="true"><span /><span /><span /></div>
+    </div>}
     {error && <p role="alert">{error} Use Refresh QA decisions to retry.</p>}
     {report && !loading && <p role="status">QA decisions loaded.</p>}
     {report && <>
