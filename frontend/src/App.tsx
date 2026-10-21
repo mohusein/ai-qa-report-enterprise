@@ -390,8 +390,15 @@ function IntakePage() {
   const [syncMessage, setSyncMessage] = useState("");
   const [syncError, setSyncError] = useState("");
   const syncInFlight = useRef(false);
+  const statusInFlight = useRef(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState("");
 
-  const load = async () => {
+  const load = async (notify = false) => {
+    if (statusInFlight.current) return;
+    statusInFlight.current = true;
+    setRefreshingStatus(true);
+    setRefreshMessage("");
     try {
       const timestamp = Date.now();
 
@@ -407,10 +414,16 @@ function IntakePage() {
       setLoadError(systemResult.status === "rejected" || healthResult.status === "rejected"
         ? "Some intake status information is temporarily unavailable."
         : "");
+      if (notify && systemResult.status === "fulfilled" && healthResult.status === "fulfilled") {
+        setRefreshMessage("Status refreshed. Connector health and queue counts are up to date.");
+      }
     } catch (e) {
       setLoadError(
         e instanceof Error ? e.message : "Status unavailable"
       );
+    } finally {
+      statusInFlight.current = false;
+      setRefreshingStatus(false);
     }
   };
 
@@ -419,7 +432,7 @@ function IntakePage() {
   }, []);
 
   const syncNow = async () => {
-    if (syncInFlight.current || !connectors?.manual_sync_allowed) return;
+    if (syncInFlight.current || statusInFlight.current || !connectors?.manual_sync_allowed) return;
     syncInFlight.current = true;
 
     setSyncing(true);
@@ -483,13 +496,15 @@ function IntakePage() {
         {syncError || (!syncMessage && !loadError && "Eligible transfer calls are continuously discovered, matched, transcribed, and evaluated.")}
       </div>
       {loadError && <p className="form-error" role="alert">{loadError} Refresh status to check connector health.</p>}
+      {refreshMessage && <p role="status">{refreshMessage}</p>}
+      {syncError && <p>Refresh status checks connector health; it does not retry or clear the last failed sync.</p>}
 
       <div className="connector-heading">
         <h3>Connector health</h3>
 
         <div>
-          <button onClick={() => void load()} disabled={syncing}>Refresh status</button>
-          {connectors?.manual_sync_allowed && <button onClick={syncNow} disabled={syncing}>
+          <button onClick={() => void load(true)} disabled={syncing || refreshingStatus}>{refreshingStatus ? "Refreshing status..." : "Refresh status"}</button>
+          {connectors?.manual_sync_allowed && <button onClick={syncNow} disabled={syncing || refreshingStatus}>
             {syncing ? "Syncing..." : "Sync now"}
           </button>}
         </div>
