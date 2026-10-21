@@ -263,88 +263,6 @@ function DispositionCard({ items }: { items: MetricPoint[] }) {
   return <section className="analytics-card disposition-card"><div className="card-heading"><div><span className="section-kicker">CALL OUTCOMES</span><h3>Dispositions</h3></div><span className="count-pill">{total.toLocaleString()} calls</span></div><div className="donut-layout"><div className="donut" style={{ background: total ? `conic-gradient(${gradient})` : "#eef0f4" }}><span><strong>{total}</strong><small>Total</small></span></div><div className="legend">{items.slice(0, 6).map((item, index) => <div key={item.label}><i style={{ background: colors[index] }} /><span>{item.label.replaceAll("_", " ")}</span><b>{total ? Math.round(item.count / total * 100) : 0}%</b><small>{item.count}</small></div>)}</div></div></section>;
 }
 
-function Calls({
-  items,
-  onOpen,
-}: {
-  items: Call[];
-  onOpen: (id: number) => void;
-}) {
-  return (
-    <section className="section-block">
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">RECORDINGS</p>
-          <h2>Transferred calls</h2>
-        </div>
-        <span className="muted">{items.length} results</span>
-      </div>
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Client</th>
-              <th>Phone</th>
-              <th>Dialer / campaign</th>
-              <th>Agent / team</th>
-              <th>Date</th>
-              <th>Disposition</th>
-              <th>Score</th>
-              <th>Result</th>
-              <th>Calibration</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((call) => (
-              <tr
-                key={call.evaluation_id}
-                onClick={() => onOpen(call.evaluation_id)}
-              >
-                <td>
-                  <b>{call.client || "Unmapped Client"}</b>
-                  <small>{call.lead_id || call.call_uuid}</small>
-                </td>
-                <td>{call.lead_phone || "***"}</td>
-                <td>
-                  {call.vicidial_system && <i>{call.vicidial_system}</i>}
-                  <small>{call.campaign_id || "Unknown campaign"}</small>
-                </td>
-                <td>
-                  {call.agent_name || (call.agent_correlation_status === "PENDING" ? "Agent pending correlation" : "Unknown")}
-                  <small>{call.user_group || "Unassigned"}</small>
-                </td>
-                <td>
-                  {call.call_date || "-"}
-                  <small>
-                    {call.duration_seconds
-                      ? `${Math.round(call.duration_seconds / 60)} min`
-                      : "-"}
-                  </small>
-                </td>
-                <td>{call.raw_disposition || call.transfer_status || "Unavailable"}</td>
-                <td>{call.qa_score == null ? "-" : call.qa_score}</td>
-                <td>
-                  <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
-                </td>
-                <td>{call.calibration_program || "Unmapped"}</td>
-                <td>
-                  <button className="icon-button" aria-label="Open recording">
-                    →
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!items.length && (
-          <div className="empty">No matching recordings found.</div>
-        )}
-      </div>
-    </section>
-  );
-}
-
 function PageIntro({ title, copy, icon = "Q" }: { title: string; copy: string; icon?: string }) {
   return <div className="page-intro"><span className="hero-glyph">{icon}</span><div><h2>{title}</h2><p>{copy}</p></div></div>;
 }
@@ -1151,7 +1069,6 @@ function QaAssistant({ filters, page, evaluationId, onOpenEvaluation }: {
 }
 
 function App() {
-  const callsPreviewRef = useRef<HTMLDivElement>(null);
   const [user, setUser] = useState<string | null>(null),
     [canReview, setCanReview] = useState(false),
     [checking, setChecking] = useState(true),
@@ -1171,7 +1088,6 @@ function App() {
     [dashboard, setDashboard] = useState<Dashboard>(emptyDashboard),
     [calls, setCalls] = useState<Call[]>([]),
     [callsState, setCallsState] = useState<"idle" | "loading" | "ready" | "error">("idle"),
-    [overviewCallsVisible, setOverviewCallsVisible] = useState(false),
     [page, setCurrentPage] = useState<Page>("overview"),
     [selected, setSelected] = useState<number | null>(null),
     [loading, setLoading] = useState(false),
@@ -1185,20 +1101,11 @@ function App() {
     setCurrentPage(nextPage);
   }
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
-  const needsCalls = ["evaluations", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
+  const needsCalls = ["evaluations", "reports"].includes(page);
   const optionDialer = activeQaFilters(filters).dialer, optionCampaign = filters.campaign;
   const needsFilterOptions = (needsDashboard && filtersOpen) || page === "evaluations";
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
-  useEffect(() => {
-    if (page !== "overview") { setOverviewCallsVisible(false); return; }
-    if (!user || checking || !callsPreviewRef.current) return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) { setOverviewCallsVisible(true); observer.disconnect(); }
-    }, { rootMargin: "200px" });
-    observer.observe(callsPreviewRef.current);
-    return () => observer.disconnect();
-  }, [page, user, checking]);
   useEffect(() => {
     api<{ username: string; can_review: boolean }>("/api/v1/auth/me")
       .then((x) => { setUser(x.username); setCanReview(x.can_review); })
@@ -1308,11 +1215,6 @@ function App() {
           bars={(title, items) => <Bars title={title} items={items} expandable />}
         />
         <DashboardOperations refreshKey={refreshKey} />
-        <div ref={callsPreviewRef} aria-label="Recent transferred calls">
-          {overviewCallsVisible && (callsState === "ready" || calls.length > 0)
-            ? <><Calls items={calls} onOpen={setSelected} />{callsState === "loading" && <p role="status">Refreshing call records…</p>}</>
-            : <section className="section-block"><h2>Transferred calls</h2><p role="status">{!overviewCallsVisible ? "Call records load as you reach this section." : callsState === "error" ? "Call records could not be loaded. Refresh data to retry." : "Loading call records…"}</p></section>}
-        </div>
         </>}
         {page === "evaluations" && <section className="subpage evaluation-page">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
