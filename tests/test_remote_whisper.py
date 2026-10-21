@@ -75,3 +75,46 @@ def test_requeue_does_not_consume_processing_attempt(tmp_path, monkeypatch):
     assert row[0] == "queued"
     assert row[1] == 0
     assert row[2]
+
+def test_normal_transcription_sends_only_bounded_participant_context(tmp_path, monkeypatch):
+    audio=tmp_path/'call.mp3';audio.write_bytes(b'audio')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_URL','http://worker:8001')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_KEY','secret')
+    monkeypatch.setattr(transcription.config,'TRANSCRIPTION_PROVIDER','whisper_api')
+    monkeypatch.setattr(transcription.config,'ENABLE_TRANSCRIPTION_FALLBACK',False)
+    captured={}
+    def post(url,**kwargs):
+        captured.update(kwargs)
+        return httpx.Response(200,json={'recording_id':'call','processing_status':'completed','transcript':'Hello','timestamps':[{'start':0,'end':1,'text':'Hello','speaker_id':'SPEAKER_00','speaker_role':'agent'}]},request=httpx.Request('POST',url))
+    monkeypatch.setattr(httpx,'post',post)
+    metadata={'agent_name':'Jane Smith','agent_username':'jsmith','lead_first_name':'Daniel','transfer_status':'XFER','api_key':'do-not-send','speaker_role':'agent','transcript':'private unrelated text','customer_name':['invalid']}
+    result=transcription.transcribe_audio(str(audio),metadata)
+    assert json.loads(captured['data']['participant_metadata'])=={'agent_name':'Jane Smith','agent_username':'jsmith','lead_first_name':'Daniel','transfer_status':'XFER'}
+    assert result.segments[0].speaker_role=='agent'
+    assert metadata['api_key']=='do-not-send'
+
+def test_participant_context_is_bounded_and_rejects_role_claims():
+    context=transcription._participant_context({'agent_name':'A'*1000,'lead_first_name':'Dan\x00iel','speaker_role':'agent','roles':{'SPEAKER_00':'agent'},'WHISPER_API_KEY':'secret','customer_name':42})
+    assert context=={'agent_name':'A'*200,'lead_first_name':'Dan iel'}
+    assert transcription._participant_context(None)=={}
+
+
+def test_remote_fallback_receives_context_without_changing_other_provider_contract(tmp_path,monkeypatch):
+    audio=tmp_path/'fallback.mp3';audio.write_bytes(b'audio')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_URL','http://worker:8001')
+    monkeypatch.setattr(transcription.config,'WHISPER_API_KEY','secret')
+    monkeypatch.setattr(transcription.config,'TRANSCRIPTION_PROVIDER','openai')
+    monkeypatch.setattr(transcription.config,'TRANSCRIPTION_FALLBACK_PROVIDER','whisper_api')
+    monkeypatch.setattr(transcription.config,'ENABLE_TRANSCRIPTION_FALLBACK',True)
+    class Broken:
+        name='openai'
+        def transcribe(self,path,prompt=None):raise RuntimeError('synthetic unavailable')
+    remote=transcription.RemoteWhisperTranscriptionProvider()
+    monkeypatch.setattr(transcription,'_provider',lambda name:remote if name=='whisper_api' else Broken())
+    def post(url,**kwargs):
+        assert json.loads(kwargs['data']['participant_metadata'])=={'agent_name':'Jane'}
+        return httpx.Response(200,json={'recording_id':'fallback','processing_status':'completed','transcript':'Hello','timestamps':[{'start':0,'end':1,'text':'Hello','speaker':'UNKNOWN'}]},request=httpx.Request('POST',url))
+    monkeypatch.setattr(httpx,'post',post)
+    result=transcription.transcribe_audio(str(audio),{'agent_name':'Jane'})
+    assert result.fallback_used is True
+    assert result.segments[0].speaker_role is None
