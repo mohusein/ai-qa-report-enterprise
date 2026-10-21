@@ -90,3 +90,14 @@ test('an incomplete date still blocks application when the other date is edited'
  dates()[0].props.onChange({target:{value:'2026-09-01',validity:{badInput:false}}});tree=render();
  assert.equal(changes,1);assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
 });
+
+test('shared active QA requests scope all and retired selections to supported Blue without changing saved filters',()=>{
+ const h=load('frontend/src/CallFilters.tsx');
+ for(const dialer of ['all','vicidial_blue','vicidial_red','vicidial_green']){
+ const filters={...h.exports.emptyFilters,dialer,campaign:'DEBT',team:'TEAM5',date_from:'2026-09-01',q:'3120721'};
+ const before=JSON.stringify(filters),scoped=h.exports.activeQaFilters(filters);
+ assert.equal(scoped.dialer,'vicidial_blue');assert.equal(scoped.campaign,filters.campaign);assert.equal(scoped.team,filters.team);assert.equal(scoped.q,filters.q);assert.equal(scoped.date_from,filters.date_from);assert.equal(JSON.stringify(filters),before);
+ }
+ const tree=h.render(h.exports.default,{filters:h.exports.emptyFilters,options,inline:true,setFilters(){}});
+ assert.ok(nodes(tree).some(n=>n.type==='option'&&n.props.children==='All supported dialers'));
+});

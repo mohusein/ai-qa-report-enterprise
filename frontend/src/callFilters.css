@@ -22,3 +22,6 @@
 .oct14-restoration .filter-panel input[type=date][aria-invalid=true]{border-color:#c33c3c;outline:1px solid #c33c3c}
 .oct14-restoration .filter-panel input[type=date]{appearance:auto;background-image:none}
 .oct14-restoration .filter-panel input[type=date]::-webkit-calendar-picker-indicator{opacity:.65;cursor:pointer}
+
+.oct14-restoration .filter-panel .supported-dialer-note{font-size:11px;line-height:1.5;margin:0 0 14px;color:#64748b}
+.oct14-restoration .sidebar-filters .supported-dialer-note{color:#a5b8cd}
