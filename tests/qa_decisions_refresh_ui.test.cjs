@@ -16,7 +16,7 @@ function harness() {
     useEffect(fn, deps) { const i = cursor++, old = cells[i]; if (!old || deps.some((v,j) => v !== old.deps[j])) { old?.cleanup?.(); cells[i] = { deps }; effects.push(() => cells[i].cleanup = fn()); } },
   };
   const jsx = (type, props) => ({ type, props });
-  const context = { exports: {}, AbortController, Error, window: {
+  const context = { exports: {}, AbortController, AbortSignal, Error, window: {
     setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; }, clearTimeout(id) { timers.delete(id); },
   }, require(name) {
     if (name === 'react') return hooks;
@@ -98,4 +98,18 @@ test('report exposes workload scope, bounded keyboard regions and collapsed bloc
  assert.equal(h.nodes(tree,n=>n.props?.role==='region'&&n.props.tabIndex===0).length,2);
  assert.equal(h.nodes(tree,n=>n.type==='details'&&!n.props.open).length,1);
  assert.match(h.text(tree),/Manual review: Evidence required/);assert.equal(JSON.stringify(payload),original);
+});
+
+
+test('initial opening exposes an accessible loading state until saved data arrives',async()=>{
+ const h=harness();let tree=h.render();
+ assert.equal(tree.props['aria-busy'],true);assert.match(h.text(tree),/Loading finalized transfer report/);
+ assert.equal(h.button(tree).props.disabled,true);assert.equal(h.nodes(tree,n=>n.props?.['data-testid']==='transfer-finals').length,0);
+ h.runTimers();tree=await h.resolve(0,report());assert.equal(tree.props['aria-busy'],false);
+ assert.doesNotMatch(h.text(tree),/Loading finalized transfer report/);
+});
+test('timed out report load exposes retry, and closing aborts an in-flight request',async()=>{
+ const h=harness();h.render();h.runTimers();let tree=await h.reject(0,Object.assign(Error('timeout'),{name:'TimeoutError'}));
+ assert.match(h.text(tree),/Loading the report took too long/);assert.equal(h.button(tree).props.disabled,false);
+ h.button(tree).props.onClick();h.render();h.runTimers();h.unmount();assert.equal(h.requests[1].options.signal.aborted,true);
 });

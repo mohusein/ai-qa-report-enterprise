@@ -66,6 +66,7 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
   const [grade, setGrade] = useState<Analysis | null>(null);
   const [busy, setBusy] = useState("");
   const [reportOpen, setReportOpen] = useState(false);
+  const [reportLoading, setReportLoading] = useState(false);
   const pending = useRef(false);
   const revision = useRef(0);
   const [refresh, setRefresh] = useState(0);
@@ -273,7 +274,7 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
         </>}
       </section>
     </div>
-    {showReport && <button type="button" aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}>{reportOpen ? "Hide" : "Show"} finalized transfer report</button>}
-    {showReport && reportOpen && <TransferQaReport refreshKey={refresh} />}
+    {showReport && <button type="button" aria-expanded={reportOpen} aria-controls="finalized-transfer-report" onClick={() => { setReportLoading(!reportOpen); setReportOpen(value => !value); }}>{reportOpen ? reportLoading ? "Loading finalized transfer report… (click to close)" : "Hide finalized transfer report" : "Show finalized transfer report"}</button>}
+    {showReport && reportOpen && <TransferQaReport refreshKey={refresh} onLoadingChange={setReportLoading} />}
   </section>;
 }
