@@ -5,12 +5,12 @@ const vm = require('node:vm');
 const ts = require('../frontend/node_modules/typescript');
 
 function load(file, suffix='') {
-  const cells=[];let cursor=0;
+  const cells=[],effects=[];let cursor=0;
   const jsx=(type,props)=>({type,props});
-  const hooks={useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});}};
+  const hooks={useEffect(fn,deps){const i=cursor++,old=cells[i];if(!old||deps.some((v,j)=>v!==old[j])){cells[i]=deps;effects.push(fn);}},useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});}};
   const scope={exports:{},Date,require(name){if(name==='react')return hooks;if(name==='react/jsx-runtime')return{jsx,jsxs:jsx};return{};}};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8')+suffix,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,scope);
-  return {exports:scope.exports,render(fn,props){cursor=0;return fn(props);}};
+  return {exports:scope.exports,render(fn,props){cursor=0;const tree=fn(props);while(effects.length)effects.shift()();return tree;}};
 }
 const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];
 
@@ -36,4 +36,57 @@ test('individual removal preserves other filters and reset restores all defaults
  assert.deepEqual({...changed},{...filters,date_from:defaults.date_from});
  nodes(tree).find(n=>n.type==='button'&&n.props.children==='Reset all filters').props.onClick();
  assert.deepEqual({...changed},{...defaults});
+});
+
+test('date validation accepts boundaries and leap days, rejects malformed, impossible and reversed ranges',()=>{
+ const h=load('frontend/src/CallFilters.tsx'),validate=h.exports.validateDateRange;
+ for(const [from,to] of [['',''],['1969-01-01','2100-01-01'],['2024-02-29','2024-02-29'],['','2026-09-01'],['2026-09-01','']])assert.equal(validate(from,to),'');
+ for(const [from,to] of [['1968-12-31',''],['','2100-01-02'],['2026-02-29',''],['2026-02-30',''],['2026-13-01',''],['2026-9-1',''],['not-a-date',''],['2026-09-15','2026-09-01']])assert.notEqual(validate(from,to),'');
+});
+test('invalid drafts never change applied filters; correcting the other date applies the whole range',()=>{
+ const h=load('frontend/src/CallFilters.tsx');const filters={...h.exports.emptyFilters,campaign:'DEBT',team:'TEAM5',date_from:'2026-09-01',date_to:'2026-09-14'};const changes=[];
+ const props={filters,options,inline:true,setFilters:v=>changes.push(v)};
+ const render=()=>h.render(h.exports.default,props);let tree=render();
+ let dates=nodes(tree).filter(n=>n.type==='input'&&n.props.type==='date');
+ dates[0].props.onChange({target:{value:'2026-09-15',validity:{badInput:false}}});tree=render();
+ assert.equal(changes.length,0);assert.ok(nodes(tree).some(n=>n.props?.role==='alert'));
+ dates=nodes(tree).filter(n=>n.type==='input'&&n.props.type==='date');
+ assert.ok(dates.every(n=>n.props['aria-invalid']));assert.ok(dates.every(n=>n.props.min==='1969-01-01'&&n.props.max==='2100-01-01'));
+ dates[1].props.onChange({target:{value:'2026-09-20',validity:{badInput:false}}});tree=render();
+ assert.equal(changes.length,1);assert.deepEqual({...changes[0]},{...filters,date_from:'2026-09-15',date_to:'2026-09-20'});
+ assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
+});
+test('bounds and incomplete calendar input stay local; discard and reset recover even with no applied filters',()=>{
+ const h=load('frontend/src/CallFilters.tsx');let changes=0;const props={filters:h.exports.emptyFilters,options,inline:true,setFilters:()=>changes++};
+ const render=()=>h.render(h.exports.default,props);let tree=render();
+ for(const target of [{value:'2100-01-02',validity:{badInput:false}},{value:'',validity:{badInput:true}}]){
+ nodes(tree).find(n=>n.type==='input'&&n.props.type==='date').props.onChange({target});tree=render();
+ assert.equal(changes,0);assert.ok(nodes(tree).some(n=>n.props?.role==='alert'));
+ nodes(tree).find(n=>n.type==='button'&&n.props.children==='discard date edits').props.onClick();tree=render();
+ assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
+ }
+ nodes(tree).find(n=>n.type==='input'&&n.props.type==='date').props.onChange({target:{value:'1900-02-29'}});tree=render();
+ const reset=nodes(tree).find(n=>n.type==='button'&&n.props.children==='Reset all filters');assert.equal(reset.props.disabled,false);reset.props.onClick();tree=render();
+ assert.equal(changes,1);assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
+});
+
+test('opening defaults to the browser local calendar day while clear defaults keep historical access',()=>{
+ const h=load('frontend/src/CallFilters.tsx');
+ for(const hour of [0,23]){
+ const now=new Date(2026,9,21,hour,59),filters=h.exports.initialFilters(now);
+ assert.equal(filters.date_from,'2026-10-21');assert.equal(filters.date_to,'2026-10-21');assert.equal(filters.campaign,'all');
+ }
+ const jan=h.exports.initialFilters(new Date(2027,0,1,0,1));assert.equal(jan.date_from,'2027-01-01');
+ assert.equal(h.exports.emptyFilters.date_from,'1969-01-01');assert.equal(h.exports.emptyFilters.date_to,'2100-01-01');
+});
+
+test('an incomplete date still blocks application when the other date is edited',()=>{
+ const h=load('frontend/src/CallFilters.tsx');let changes=0;const props={filters:h.exports.emptyFilters,options,inline:true,setFilters:()=>changes++};
+ const render=()=>h.render(h.exports.default,props);let tree=render();
+ const dates=()=>nodes(tree).filter(n=>n.type==='input'&&n.props.type==='date');
+ dates()[0].props.onChange({target:{value:'',validity:{badInput:true}}});tree=render();
+ dates()[1].props.onChange({target:{value:'2026-09-14',validity:{badInput:false}}});tree=render();
+ assert.equal(changes,0);assert.ok(nodes(tree).some(n=>n.props?.role==='alert'));
+ dates()[0].props.onChange({target:{value:'2026-09-01',validity:{badInput:false}}});tree=render();
+ assert.equal(changes,1);assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
 });

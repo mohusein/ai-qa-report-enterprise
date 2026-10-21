@@ -15,3 +15,10 @@
 @media(max-width:700px){.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.oct14-restoration .evaluation-filter-heading{flex-direction:column}}
 @media(max-width:420px){.oct14-restoration .evaluation-filters{padding:16px}.oct14-restoration .evaluation-filters .filter-grid{grid-template-columns:minmax(0,1fr)}}
 .oct14-restoration .evaluation-filters .filter-search{grid-column:auto}
+.oct14-restoration .filter-panel .date-filter-hint{font-size:11px;line-height:1.5;margin:12px 0 0;color:#64748b}
+.oct14-restoration .sidebar-filters .date-filter-hint{color:#a5b8cd}
+.oct14-restoration .filter-panel .date-filter-error{font-size:12px;line-height:1.6;padding:12px;border:1px solid #efb9b9;border-radius:8px;background:#fff1f1;color:#8e2323;margin:12px 0 0}
+.oct14-restoration .filter-panel .date-filter-error button{border:0;background:transparent;padding:0;color:inherit;text-decoration:underline;font:inherit;cursor:pointer}
+.oct14-restoration .filter-panel input[type=date][aria-invalid=true]{border-color:#c33c3c;outline:1px solid #c33c3c}
+.oct14-restoration .filter-panel input[type=date]{appearance:auto;background-image:none}
+.oct14-restoration .filter-panel input[type=date]::-webkit-calendar-picker-indicator{opacity:.65;cursor:pointer}

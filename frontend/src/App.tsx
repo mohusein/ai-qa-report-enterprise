@@ -1,4 +1,4 @@
-import TopFilters, { emptyFilters, DIALER_LABELS, type Filters } from "./CallFilters";
+import TopFilters, { emptyFilters, initialFilters, DIALER_LABELS, type Filters } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
@@ -1147,7 +1147,7 @@ function App() {
   const [user, setUser] = useState<string | null>(null),
     [canReview, setCanReview] = useState(false),
     [checking, setChecking] = useState(true),
-    [filters, setFilters] = useState(emptyFilters),
+    [filters, setFilters] = useState(initialFilters),
     [options, setOptions] = useState<FilterOptions>({
       dialers: [],
       campaigns: [],
