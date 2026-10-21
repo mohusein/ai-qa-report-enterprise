@@ -4,12 +4,15 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const ts=require('../frontend/node_modules/typescript');
 const code=ts.transpileModule(fs.readFileSync('frontend/src/App.tsx','utf8'),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const filterScope={exports:{},require:()=>({})};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/CallFilters.tsx','utf8'),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filterScope);
 function harness(){
   const cells=[],effects=[];let cursor=0;
   const hooks={useState(initial){const i=cursor++;if(!(i in cells))cells[i]=typeof initial==='function'?initial():initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});},useEffect(fn,deps){const i=cursor++,old=cells[i];if(!old||deps.some((v,j)=>v!==old.deps[j])){old?.cleanup?.();cells[i]={deps};effects.push(()=>cells[i].cleanup=fn());}}};
   const jsx=(type,props,key)=>({type,props,key});
   const storage={getItem:()=>null,setItem(){}};
   const scope={exports:{},AbortController,URLSearchParams,localStorage:storage,window:{},require(name){
+    if(name==='./CallFilters')return filterScope.exports;
     if(name==='react')return hooks;
     if(name==='react/jsx-runtime')return{jsx,jsxs:jsx};
     if(name==='./api')return{api(url){return url==='/api/v1/auth/me'?Promise.resolve({username:'viewer',can_review:false}):new Promise(()=>{});}};

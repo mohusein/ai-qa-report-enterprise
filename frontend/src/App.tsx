@@ -1,3 +1,4 @@
+import TopFilters, { emptyFilters, DIALER_LABELS, type Filters } from "./CallFilters";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
 import ScoreReview from "./ScoreReview";
@@ -28,43 +29,6 @@ import type {
 type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers" | "failed";
 type TrendRange = "daily" | "weekly" | "monthly";
 
-type Filters = {
-  dialer: string;
-  campaign: string;
-  client: string;
-  team: string;
-  agent: string;
-  result: string;
-  raw_disposition: string;
-  canonical_disposition: string;
-  disposition_resolution_status: string;
-  date_from: string;
-  date_to: string;
-  q: string;
-};
-
-// only print the valid dialers
-const VALID_DIALERS = [
-  "vicidial_blue",
-] as const;
-const DIALER_LABELS: Record<string, string> = {
-  vicidial_blue: "Blue Vici (Debt)",
-};
-
-const emptyFilters: Filters = {
-  dialer: "all",
-  campaign: "all",
-  client: "all",
-  team: "all",
-  agent: "all",
-  result: "all",
-  raw_disposition: "all",
-  canonical_disposition: "all",
-  disposition_resolution_status: "all",
-  date_from: "1969-01-01",
-  date_to: "2100-01-01",
-  q: "",
-};
 const emptyDashboard: Dashboard = {
   sample_data: false,
   summary: {
@@ -319,28 +283,6 @@ function DispositionCard({ items }: { items: MetricPoint[] }) {
   return <section className="analytics-card disposition-card"><div className="card-heading"><div><span className="section-kicker">CALL OUTCOMES</span><h3>Dispositions</h3></div><span className="count-pill">{total.toLocaleString()} calls</span></div><div className="donut-layout"><div className="donut" style={{ background: total ? `conic-gradient(${gradient})` : "#eef0f4" }}><span><strong>{total}</strong><small>Total</small></span></div><div className="legend">{items.slice(0, 6).map((item, index) => <div key={item.label}><i style={{ background: colors[index] }} /><span>{item.label.replaceAll("_", " ")}</span><b>{total ? Math.round(item.count / total * 100) : 0}%</b><small>{item.count}</small></div>)}</div></div></section>;
 }
 
-function TopFilters({ filters, setFilters, options }: { filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
-  const set = (key: keyof Filters, value: string) => setFilters({ ...filters, [key]: value });
-  const selects: Array<[keyof Filters, string, string[]]> = [
-    ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns.filter(value => value.replaceAll("_", " ").trim().replace(/\s+/g, " ").toLowerCase() !== "16600 va")],
-    ["agent", "Agent", options.agents], ["team", "Team", options.teams],
-    ["result", "Grade / Status", options.results], ["client", "Client", options.clients],
-    ["raw_disposition", "Raw disposition", options.raw_dispositions],
-    ["canonical_disposition", "Canonical disposition", options.canonical_dispositions],
-    ["disposition_resolution_status", "Disposition resolution", options.disposition_resolution_statuses],
-  ];
-  const active = Object.entries(filters).filter(([key, value]) => value !== emptyFilters[key as keyof Filters]) as Array<[keyof Filters, string]>;
-  const pretty = (value: string) => DIALER_LABELS[value] || value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
-  return <section className="filter-panel">
-    <div className="filter-grid">
-      {selects.map(([key, label, values]) => <label key={key}><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="all">All</option>{values.map((value) => <option key={value} value={value}>{pretty(value)}</option>)}</select></label>)}
-      <label className="filter-search"><span>Lead ID / phone</span><DebouncedSearch value={filters.q} placeholder="Search records" onChange={value => set("q", value)} /></label>
-      <label><span>Date from</span><input type="date" value={filters.date_from} onChange={(e) => set("date_from", e.target.value)} /></label>
-      <label><span>Date to</span><input type="date" value={filters.date_to} onChange={(e) => set("date_to", e.target.value)} /></label>
-    </div>
-    <div className="applied-filters"><b>Applied Filters</b>{active.length ? active.map(([key, value]) => <button key={key} onClick={() => set(key, key === "q" || key.startsWith("date_") ? "" : "all")}>{pretty(value)} <span>×</span></button>) : <span>No filters applied</span>} {active.length > 1 && <button className="clear-filters" onClick={() => setFilters(emptyFilters)}>Clear all</button>}</div>
-  </section>;
-}
 function Calls({
   items,
   onOpen,
@@ -1236,7 +1178,7 @@ function App() {
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = filters.dialer, optionCampaign = filters.campaign;
-  const needsFilterOptions = needsDashboard && filtersOpen;
+  const needsFilterOptions = (needsDashboard && filtersOpen) || page === "evaluations";
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
   useEffect(() => {
@@ -1362,8 +1304,9 @@ function App() {
             : <section className="section-block"><h2>Transferred calls</h2><p role="status">{!overviewCallsVisible ? "Call records load as you reach this section." : callsState === "error" ? "Call records could not be loaded. Refresh data to retry." : "Loading call records…"}</p></section>}
         </div>
         </>}
-        {page === "evaluations" && <section className="subpage">
+        {page === "evaluations" && <section className="subpage evaluation-page">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
+          <TopFilters inline filters={filters} setFilters={setFilters} options={options} />
           <EvaluationRows items={calls} onOpen={setSelected} />
         </section>}
         {page === "review" && <section className="subpage">
