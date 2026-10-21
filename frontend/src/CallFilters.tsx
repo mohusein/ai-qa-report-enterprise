@@ -109,7 +109,7 @@ export default function TopFilters({ filters: providedFilters, setFilters, optio
     <p className="supported-dialer-note">Active QA views use Blue Vici (Debt). Retired dialer records remain stored.</p>
     <div className="filter-grid">
       {selects.map(([key, label, values]) => <label key={key}><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="all">{key === "dialer" ? "All supported dialers" : "All"}</option>{([...new Set([...values, ...(filters[key] !== "all" ? [filters[key]] : [])])]).map((value) => <option key={value} value={value}>{pretty(value)}</option>)}</select></label>)}
-      <label className="filter-search"><span>Lead ID / phone</span><DebouncedSearch value={filters.q} placeholder="Search records" onChange={value => set("q", value)} /></label>
+      <label className="filter-search"><span>Lead ID / phone</span><DebouncedSearch label="Lead ID / phone" value={filters.q} placeholder="Search records" onChange={value => set("q", value)} /></label>
       <label><span>Date from</span><input type="date" min={emptyFilters.date_from} max={emptyFilters.date_to} value={dates.date_from} aria-invalid={!!dateError} aria-describedby={`${dateHintId}${dateError ? ` ${dateErrorId}` : ""}`} onChange={e => setDate("date_from", e.target.value, e.target.validity?.badInput)} /></label>
       <label><span>Date to</span><input type="date" min={emptyFilters.date_from} max={emptyFilters.date_to} value={dates.date_to} aria-invalid={!!dateError} aria-describedby={`${dateHintId}${dateError ? ` ${dateErrorId}` : ""}`} onChange={e => setDate("date_to", e.target.value, e.target.validity?.badInput)} /></label>
     </div>

@@ -1,0 +1,7 @@
+.debounced-search{display:flex;align-items:center;gap:4px;width:100%;min-width:0}
+.debounced-search input{flex:1;min-width:0}
+.debounced-search input::-webkit-search-cancel-button{display:none;-webkit-appearance:none}
+.debounced-search input::-ms-clear{display:none;width:0;height:0}
+.debounced-search .search-clear{display:grid;place-items:center;flex:0 0 28px;width:28px;height:28px;min-height:28px;padding:0;margin:0;border:0;border-radius:5px;background:transparent;color:inherit;font-size:20px;line-height:1;cursor:pointer}
+.debounced-search .search-clear:hover{background:#8385a322}
+.debounced-search .search-clear:focus-visible{outline:2px solid #8a80ef;outline-offset:2px}
