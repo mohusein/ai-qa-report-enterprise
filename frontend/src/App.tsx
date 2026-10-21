@@ -1,3 +1,4 @@
+import CriterionPoints from "./CriterionPoints";
 import TopFilters, { emptyFilters, initialFilters, DIALER_LABELS, type Filters } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
 import TransferQa from "./TransferQa";
@@ -1004,16 +1005,18 @@ function Drawer({
               }}>Reload audio</button></div>}
               <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
               <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
+              <p className="criterion-points-note">Points earned / possible use this evaluation’s saved calibration weights. Pending review has no awarded points yet; not applicable criteria are excluded. Overall score overrides are recorded separately below.</p>
               {criteria.length ? (
                 criteria.map((criterion, index) => (
                   <details key={criterion.key || index} open={index === 0}>
-                    <summary>
+                    <summary className="criterion-summary">
                       <b>
                         {criterion.name ||
                           criterion.description ||
                           criterion.key}
                       </b>
                       <Badge value={criterion.status || "UNAVAILABLE"} />
+                      <CriterionPoints criterion={criterion} />
                     </summary>
                     <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
                     {Array.isArray(criterion.evidence) && criterion.evidence.length ? criterion.evidence.map((evidence: any, evidenceIndex: number) => (
