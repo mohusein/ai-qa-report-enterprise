@@ -28,6 +28,9 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState<number | null>(null);
   const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("");
+  const [retryStatus, setRetryStatus] = useState("");
   const pending = useRef(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -63,6 +66,14 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
     } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : "Regrade could not be queued."); }
     finally { pending.current = false; if (alive.current) setBusy(null); }
   }
+  const hasFilters = !!(search.trim() || category || retryStatus);
+  const visibleCalls = (data?.items || []).filter(call => {
+    const message = call.retry_error || call.processing_error || call.regrade_error || "Grading failed.";
+    const matchesSearch = [call.evaluation_id, call.agent_name, call.processing_error, call.regrade_error, call.retry_error].join(" ").toLowerCase().includes(search.trim().toLowerCase());
+    return matchesSearch && (!category || failureSummary(message).category === category) && (!retryStatus || (call.retry_status || "none") === retryStatus);
+  });
+  const retryOptions = Array.from(new Set(["none", ...(data?.items || []).map(call => call.retry_status || "none"), ...(retryStatus ? [retryStatus] : [])]));
+  function clearFilters() { setSearch(""); setCategory(""); setRetryStatus(""); }
   return <section className="subpage failed-calls">
     <header className="failure-heading">
       <div><span className="failure-kicker">PROCESSING RECOVERY</span><h2>Failed Calls</h2>
@@ -82,9 +93,18 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
         <div><span>On this page</span><strong>{data.items.length.toLocaleString()}</strong><small>Up to 25 calls per page</small></div>
         <div><span>Regrading</span><strong className="failure-availability">{data.writes_enabled ? "Available" : "Unavailable"}</strong><small>{data.writes_enabled ? "One call at a time" : "Inspection remains available"}</small></div>
       </div>
+      <section className="failure-filters" aria-labelledby="failure-filters-title">
+        <div className="failure-filter-heading"><div><h3 id="failure-filters-title">Find calls on this page</h3><p>Search and filters apply to the {data.items.length} loaded calls. Use Previous or Next to inspect other pages.</p></div><button type="button" onClick={clearFilters} disabled={!hasFilters}>Clear filters</button></div>
+        <div className="failure-filter-fields">
+          <label htmlFor="failure-search">Call ID, agent, or error<input id="failure-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search this page" /></label>
+          <label htmlFor="failure-category">Reported problem<select id="failure-category" value={category} onChange={event => setCategory(event.target.value)}><option value="">All problems</option>{["Transcription", "Provider credits", "Provider limit", "Speaker validation", "Processing"].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label htmlFor="failure-retry">Last regrade<select id="failure-retry" value={retryStatus} onChange={event => setRetryStatus(event.target.value)}><option value="">All retry states</option>{retryOptions.map(value => <option key={value} value={value}>{value === "none" ? "No attempt recorded" : value.replaceAll("_", " ")}</option>)}</select></label>
+        </div>
+        <p className="failure-filter-result" role="status">Showing {visibleCalls.length} of {data.items.length} calls on this page{hasFilters ? " · Filters applied" : ""}.</p>
+      </section>
       <div className="failure-list-heading"><h3>Calls needing attention</h3><span>{data.total ? `${offset + 1}–${offset + data.items.length} of ${data.total.toLocaleString()}` : "0 calls"}</span></div>
       <div className="failure-list">
-      {data.items.map(call => {
+      {visibleCalls.map(call => {
         const message = call.retry_error || call.processing_error || call.regrade_error || "Grading failed.";
         const summary = failureSummary(message);
         return <article className="failure-card" key={call.evaluation_id}>
@@ -105,6 +125,7 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
         </article>;
       })}
       </div>
+      {!!data.items.length && !visibleCalls.length && <div className="failure-empty"><h3>No calls match these page filters</h3><p>Try another search or clear filters to see the loaded calls.</p><button type="button" onClick={clearFilters}>Show all calls on this page</button></div>}
       {!data.items.length && <div className="failure-empty"><h3>No failed calls on this page.</h3><p>{data.total ? "Use Previous to return to the queue." : "There are no processing failures in the queue."}</p></div>}
       <nav className="table-pagination" aria-label="Failed call pages"><button disabled={offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button><span>Page {Math.floor(offset / 25) + 1}</span><button disabled={offset + 25 >= data.total} onClick={() => setOffset(value => value + 25)}>Next</button></nav>
     </>}

@@ -40,7 +40,7 @@ test('status errors retain the attempt and allow an explicit refresh',async()=>{
 
 test('the internal portal button works without a reviewer login or form',async()=>{
  const h=harness({canReview:false,authentication:true});const tree=await h.ready();
- assert.equal(h.nodes(tree).filter(n=>n.type==='form'||n.type==='input').length,0);
+ assert.equal(h.nodes(tree).filter(n=>n.type==='form'||(n.type==='input'&&n.props.type==='password')).length,0);
  assert.equal(h.button(tree,'Regrade call').props.disabled,false);
  h.button(tree,'Regrade call').props.onClick();
  assert.equal(h.calls[1].url,'/api/v1/failed-calls/7/regrade');
@@ -64,4 +64,33 @@ test('technical disclosures preserve every error source and absent metadata stay
  assert.equal(h.nodes(tree).filter(n=>n.type==='details').length,1);
  assert.equal(h.nodes(tree).find(n=>n.type==='details').props.open,undefined);
  assert.equal(h.calls.length,1);
+});
+
+
+test('page filters combine error category, retry state and trimmed search without requests or writes',async()=>{
+ const h=harness();h.listing.items=[
+  {evaluation_id:7,agent_name:'Alex',processing_error:'RateLimitError 429',retry_status:'cancelled'},
+  {evaluation_id:8,agent_name:'Blair',processing_error:'transcription failed',retry_status:'cancelled'},
+  {evaluation_id:9,agent_name:'Alex',processing_error:'RateLimitError 429',retry_status:'failed'}
+ ];h.listing.total=30;
+ let tree=await h.ready();
+ const field=id=>h.nodes(tree).find(n=>n.props?.id===id);
+ field('failure-search').props.onChange({target:{value:'  ALEX  '}});
+ field('failure-category').props.onChange({target:{value:'Provider limit'}});
+ field('failure-retry').props.onChange({target:{value:'cancelled'}});
+ tree=h.render();
+ assert.equal(h.nodes(tree).filter(n=>n.type==='article').length,1);
+ h.button(tree,'Open call').props.onClick();assert.equal(h.calls.pop().opened,7);
+ assert.equal(h.calls.length,1);
+ h.button(tree,'Clear filters').props.onClick();tree=h.render();
+ assert.equal(h.nodes(tree).filter(n=>n.type==='article').length,3);
+ assert.equal(h.calls.length,1);
+});
+test('empty page filter result can recover without altering the queue or retry protections',async()=>{
+ const h=harness({writes:false});let tree=await h.ready();
+ h.nodes(tree).find(n=>n.props?.id==='failure-search').props.onChange({target:{value:'no matching call'}});
+ tree=h.render();assert.match(JSON.stringify(tree),/No calls match these page filters/);
+ h.button(tree,'Show all calls on this page').props.onClick();tree=h.render();
+ assert.equal(h.nodes(tree).filter(n=>n.type==='article').length,1);
+ assert.equal(h.button(tree,'Regrade call').props.disabled,true);assert.equal(h.calls.length,1);
 });
