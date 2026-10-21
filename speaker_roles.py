@@ -68,3 +68,25 @@ def bind_customer_identity(result, metadata):
     proof = dict(audit, roles={**audit.get('roles', {}), customer: 'homeowner'},
                  customer_identity_anchors=anchors)
     return dict(result, timestamps=mapped, speaker_attribution=proof)
+
+
+
+def recover_source_named_roles(result, metadata):
+    """Retry source-bound mapping only when the service left all roles unknown.
+
+    Reviewed/supplied roles and collision exclusions remain authoritative. This
+    does not establish human verification or infer roles from speaking order.
+    """
+    turns = result.get('timestamps') or []
+    audit = result.get('speaker_attribution') or {}
+    if (not turns or metadata.get('agent_correlation_status') != 'RESOLVED'
+            or audit.get('status') == 'verified' or audit.get('review_status') == 'reviewed'
+            or audit.get('identity_collisions')
+            or any(t.get('speaker_role') not in {None, 'unknown'} for t in turns)):
+        return result
+    from metadata_speaker_roles import map_metadata_roles
+    technical = [dict(turn, speaker=_speaker_identity(turn) or 'UNKNOWN') for turn in turns]
+    mapped, proof = map_metadata_roles(technical, metadata, audit)
+    if not proof.get('roles'):
+        return result
+    return dict(result, timestamps=mapped, speaker_attribution=proof)

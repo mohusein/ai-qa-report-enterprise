@@ -138,7 +138,8 @@ class SpeakerPreviews:
                     result = response.json()
                     if result.get('processing_status') != 'completed' or str(result.get('recording_id')) != str(record['ingestion_id']):
                         raise ValueError('The local speaker response did not match this recording.')
-                    from speaker_roles import bind_customer_identity
+                    from speaker_roles import bind_customer_identity, recover_source_named_roles
+                    result = recover_source_named_roles(result, participant)
                     result = bind_customer_identity(result, participant)
                     segments = canonicalize_segments(result.get('timestamps', []))
                     duration = result.get('duration_seconds')
