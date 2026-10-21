@@ -1093,7 +1093,7 @@ function App() {
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "reports"].includes(page);
   const optionDialer = activeQaFilters(filters).dialer, optionCampaign = filters.campaign;
-  const needsFilterOptions = (needsDashboard && filtersOpen) || page === "evaluations";
+  const needsFilterOptions = (needsDashboard && filtersOpen) || ["evaluations", "reports"].includes(page);
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
   useEffect(() => {
@@ -1219,7 +1219,7 @@ function App() {
           outcomes={<DispositionCard items={dashboard.by_disposition} />}
           breakdowns={<><Bars title="Agent call volume" items={dashboard.by_agent} expandable /><Bars title="Team call volume" items={dashboard.by_team} expandable /><Bars title="Campaign call volume" items={dashboard.by_campaign} expandable /></>}
         />}
-        {page === "reports" && <section className="subpage reports-page"><PageIntro title="Reports" copy="Inspect saved evaluation results, compare outcomes, and open the supporting evidence." /><ReportsWorkspace items={calls} state={callsState} onOpen={setSelected} onRefresh={() => setRefreshKey(value => value + 1)} badge={value => <Badge value={value} />} /></section>}
+        {page === "reports" && <section className="subpage reports-page"><PageIntro title="Reports" copy="Inspect saved evaluation results, compare outcomes, and open the supporting evidence." /><TopFilters inline filters={filters} setFilters={setFilters} options={options} /><ReportsWorkspace items={calls} state={callsState} onOpen={setSelected} onRefresh={() => setRefreshKey(value => value + 1)} badge={value => <Badge value={value} />} /></section>}
         {page === "settings" && <section className="subpage"><PageIntro title="Settings" copy="Operational controls remain protected by the existing backend authorization." /><div className="settings-links"><button onClick={() => setPage("intake")}>Dialer intake</button><button onClick={() => setPage("regrade")}>Timestamp regrading</button></div></section>}
         {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "intake" && <IntakePage />}
