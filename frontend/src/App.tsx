@@ -853,7 +853,9 @@ function Drawer({
       }
     };
   }, [id]);
+  const reviewInFlight = useRef(false);
   async function review(decision: "PASS" | "FAIL") {
+    if (reviewInFlight.current || !canReview || !item || item.reviewed || item.decision_source === "manual") return;
     const enteredReviewer = reviewerName.trim();
     const reason = notes.trim();
     if (enteredReviewer.length < 2) {
@@ -867,6 +869,7 @@ function Drawer({
       return;
     }
     if (!window.confirm(`Confirm manual ${decision} decision?`)) return;
+    reviewInFlight.current = true;
     setSavingReview(true);
     setMessage("");
     setReviewError(false);
@@ -875,16 +878,24 @@ function Drawer({
         method: "POST",
         body: JSON.stringify({ decision, reason, reviewer_name: enteredReviewer }),
       });
-      const refreshed = await api<Evaluation>(`/api/v1/evaluations/${id}`);
-      setItem(refreshed);
+      // The POST has committed. A failed detail refresh must not invite resubmission.
+      setItem(current => current ? { ...current, final_result: decision, overall_status: decision,
+        reviewed: true, review_required: false, review_status: "reviewed", decision_source: "manual" } : current);
       setNotes("");
       setReviewerName("");
       setMessage(`Review saved. Final result: ${decision}.`);
       onReviewed();
+      try {
+        const refreshed = await api<Evaluation>(`/api/v1/evaluations/${id}`);
+        setItem(refreshed);
+      } catch {
+        setMessage(`Review saved. Final result: ${decision}. Recording details could not be refreshed. Close and reopen this recording to reload them.`);
+      }
     } catch (error) {
       setReviewError(true);
       setMessage(error instanceof Error ? error.message : "Review could not be saved.");
     } finally {
+      reviewInFlight.current = false;
       setSavingReview(false);
     }
   }
