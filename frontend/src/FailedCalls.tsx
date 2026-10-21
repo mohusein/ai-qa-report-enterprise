@@ -67,7 +67,7 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
     <header className="failure-heading">
       <div><span className="failure-kicker">PROCESSING RECOVERY</span><h2>Failed Calls</h2>
         <p>Find interrupted calls, understand the reported problem, and inspect the evaluation.</p></div>
-      <button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
+      <button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>{loading ? "Refreshingâ€¦" : "Refresh"}</button>
     </header>
     <div className="failure-explainer"><strong>Processing errors, separate from QA grades</strong><p>A QA FAIL result is not a processing failure. Regrading uses API credits and preserves grade history. This queue is independent of the dashboard filters.</p></div>
     {loading && <p role="status">Loading failed callsâ€¦</p>}
@@ -82,7 +82,7 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
         <div><span>On this page</span><strong>{data.items.length.toLocaleString()}</strong><small>Up to 25 calls per page</small></div>
         <div><span>Regrading</span><strong className="failure-availability">{data.writes_enabled ? "Available" : "Unavailable"}</strong><small>{data.writes_enabled ? "One call at a time" : "Inspection remains available"}</small></div>
       </div>
-      <div className="failure-list-heading"><h3>Calls needing attention</h3><span>{data.total ? `${offset + 1}–${offset + data.items.length} of ${data.total.toLocaleString()}` : "0 calls"}</span></div>
+      <div className="failure-list-heading"><h3>Calls needing attention</h3><span>{data.total ? `${offset + 1}â€“${offset + data.items.length} of ${data.total.toLocaleString()}` : "0 calls"}</span></div>
       <div className="failure-list">
       {data.items.map(call => {
         const message = call.retry_error || call.processing_error || call.regrade_error || "Grading failed.";
@@ -93,7 +93,7 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
           <div className="failure-card-footer"><span>Last regrade: <strong>{call.retry_status ? call.retry_status.replaceAll("_", " ") : "No attempt recorded"}</strong></span>
             <div className="failure-actions"><button type="button" onClick={() => onOpen(call.evaluation_id)}>Open call</button>
               <button type="button" onClick={() => void regrade(call.evaluation_id)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || call.retry_status === "processing"}>
-                {busy === call.evaluation_id ? "Queueing regrade…" : "Regrade call"}
+                {busy === call.evaluation_id ? "Queueing regradeâ€¦" : "Regrade call"}
               </button></div>
           </div>
           <details className="failure-details"><summary>Technical details for call {call.evaluation_id}</summary>
