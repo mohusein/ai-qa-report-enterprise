@@ -52,6 +52,8 @@ test('settings shortcuts also clear the selected call',async()=>{
 test('dashboard, options, call requests and assistant context share the supported Blue scope',async()=>{
  const h=harness();let tree=await h.ready();
  let shared=h.find(tree,'QaAssistant').props.filters;assert.equal(shared.dialer,'vicidial_blue');
+ assert.equal(h.find(tree,'TopFilters'),undefined,'Overview has no sidebar filters');
+ tree=h.navigate('evaluations');
  h.find(tree,'TopFilters').props.setFilters({...shared,dialer:'all',date_from:'1969-01-01',date_to:'2100-01-01'});tree=h.render();
  tree=h.navigate('evaluations');h.navigate('performance');
  const urls=h.requests.filter(url=>url.startsWith('/api/v1/dashboard?')||url.startsWith('/api/v1/dashboard/filter-options?')||url.startsWith('/api/v1/calls?'));
