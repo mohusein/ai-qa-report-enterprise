@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import re
+import json
 import email.utils
 import math
 import mimetypes
@@ -526,6 +527,17 @@ class WhisperServiceUnavailable(RuntimeError):
 class WhisperServiceError(RuntimeError):
     """The remote Whisper worker rejected or returned invalid work."""
 
+def _participant_context(metadata: dict | None) -> dict[str, str]:
+    """Bound source identity context; never forward credentials or inferred roles."""
+    fields = ("agent_name", "agent_username", "metadata_agent_name",
+              "agent_correlation_status", "transfer_status", "lead_first_name",
+              "lead_last_name", "customer_name")
+    if not isinstance(metadata, dict):
+        return {}
+    return {key: _CONTROL.sub(" ", metadata[key]).strip()[:200]
+            for key in fields if isinstance(metadata.get(key), str) and metadata[key].strip()}
+
+
 class RemoteWhisperTranscriptionProvider:
     name = 'whisper_api'
 
@@ -557,7 +569,7 @@ class RemoteWhisperTranscriptionProvider:
         except httpx.HTTPError as exc:
             raise WhisperServiceError('Whisper health check failed') from exc
 
-    def transcribe(self, audio_path: str, prompt: str | None=None) -> TranscriptionResult:
+    def transcribe(self, audio_path: str, prompt: str | None=None, *, participant_metadata: dict | None=None) -> TranscriptionResult:
         if not config.WHISPER_API_URL or not config.WHISPER_API_KEY:
             raise WhisperServiceUnavailable('Whisper service is not configured')
         import httpx
@@ -581,6 +593,7 @@ class RemoteWhisperTranscriptionProvider:
                         )
                     },
                      data={
+                        'participant_metadata': json.dumps(_participant_context(participant_metadata), ensure_ascii=False),
                         'prompt': (
                             prompt or ''
                         )[
@@ -713,6 +726,12 @@ def _provider(name: str) -> TranscriptionProvider:
         "TRANSCRIPTION_PROVIDER must be 'whisper_api', 'local_whisper', 'openai', 'xai', or 'deepgram'."
     )
 
+def _transcribe_with_context(provider, audio_path, prompt, metadata):
+    if isinstance(provider, RemoteWhisperTranscriptionProvider):
+        return provider.transcribe(audio_path, prompt=prompt, participant_metadata=metadata)
+    return provider.transcribe(audio_path, prompt=prompt)
+
+
 def transcribe_audio(
     audio_path: str,
     metadata: dict | None = None,
@@ -731,7 +750,7 @@ def transcribe_audio(
 
     primary = _provider(config.TRANSCRIPTION_PROVIDER)
     try:
-        return primary.transcribe(audio_path, prompt=prompt)
+        return _transcribe_with_context(primary, audio_path, prompt, metadata)
     except Exception as exc:
         print(
             f"Primary transcription provider '{
@@ -762,7 +781,7 @@ def transcribe_audio(
         fallback = _provider(fallback_name)
         if fallback.name == primary.name:
             raise
-        result = fallback.transcribe(audio_path, prompt=prompt)
+        result = _transcribe_with_context(fallback, audio_path, prompt, metadata)
         result.fallback_used = True
         return result
 
