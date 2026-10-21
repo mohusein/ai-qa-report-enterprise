@@ -1,5 +1,5 @@
 import CriterionPoints from "./CriterionPoints";
-import TopFilters, { emptyFilters, initialFilters, DIALER_LABELS, type Filters } from "./CallFilters";
+import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
@@ -1181,7 +1181,7 @@ function App() {
   }
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
   const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
-  const optionDialer = filters.dialer, optionCampaign = filters.campaign;
+  const optionDialer = activeQaFilters(filters).dialer, optionCampaign = filters.campaign;
   const needsFilterOptions = (needsDashboard && filtersOpen) || page === "evaluations";
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
   useEffect(() => localStorage.setItem("qa-sidebar-collapsed", String(sidebarCollapsed)), [sidebarCollapsed]);
@@ -1203,7 +1203,7 @@ function App() {
   useEffect(() => {
     if (!user || !needsDashboard) return;
     const controller = new AbortController();
-    const query = new URLSearchParams(Object.entries(filters).filter(([,value]) => value && value !== "all"));
+    const query = new URLSearchParams(Object.entries(activeQaFilters(filters)).filter(([,value]) => value && value !== "all"));
     if (filters.q) { query.delete("q"); query.set("search", filters.q); query.set("search_type", "auto"); }
     setLoading(true);
     api<Dashboard>(`/api/v1/dashboard?${query}`, {signal:controller.signal})
@@ -1216,7 +1216,7 @@ function App() {
     if (!user || !needsCalls) return;
     const controller = new AbortController();
     setCallsState("loading");
-    const query = new URLSearchParams(Object.entries(filters).filter(([,value]) => value && value !== "all"));
+    const query = new URLSearchParams(Object.entries(activeQaFilters(filters)).filter(([,value]) => value && value !== "all"));
     if(filters.q){query.delete("q");query.set("search",filters.q);query.set("search_type","auto");}
     api<{items:Call[]}>(`/api/v1/calls?limit=100&${query}`,{signal:controller.signal})
       .then(data=>{if(!controller.signal.aborted){setCalls(data.items);setCallsState("ready");setLoadErrors(previous=>({...previous,calls:""}));}})
@@ -1263,7 +1263,7 @@ function App() {
           <div className="overview-search report-search"><label><span className="sr-only">Search records by lead ID or phone</span><DebouncedSearch placeholder="Search lead ID or phone…" value={filters.q} onChange={q => setFilters({ ...filters, q })} /></label><button onClick={() => setPage("evaluations")}>View all</button></div>
           <button className="refresh-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "↻ Refresh data"}</button>
         </section>
-        <p className="metrics-scope">{filters.dialer === "all" ? "All dialers" : DIALER_LABELS[filters.dialer] || filters.dialer} · {activeFilterCount ? "Filtered results" : "All available records"}</p>
+        <p className="metrics-scope">{DIALER_LABELS[activeQaFilters(filters).dialer]} · {activeFilterCount ? "Filtered results" : "All available records"}</p>
         <section className="metrics overview-metrics summary-metrics">
           <Metric
             label="Evaluated calls"
@@ -1336,7 +1336,7 @@ function App() {
       {selected && (
         <Drawer key={selected} id={selected} canReview={canReview} onReviewed={() => setRefreshKey((value) => value + 1)} close={() => setSelected(null)} />
       )}
-      <QaAssistant filters={filters} page={page} evaluationId={selected} onOpenEvaluation={setSelected} />
+      <QaAssistant filters={activeQaFilters(filters)} page={page} evaluationId={selected} onOpenEvaluation={setSelected} />
     </div>
   );
 }

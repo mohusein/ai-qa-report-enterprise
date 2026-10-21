@@ -40,6 +40,11 @@ export const emptyFilters: Filters = {
   date_to: "2100-01-01",
   q: "",
 };
+// The approved active UI currently supports Blue only. Apply this at request
+// boundaries so "all" never includes retired sources; historical records stay stored.
+export function activeQaFilters(filters: Filters): Filters {
+  return { ...filters, dialer: VALID_DIALERS[0] };
+}
 export function initialFilters(now = new Date()): Filters {
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   return { ...emptyFilters, date_from: today, date_to: today };
@@ -85,8 +90,9 @@ export default function TopFilters({ filters, setFilters, options, inline = fals
   const pretty = (value: string) => DIALER_LABELS[value] || value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
   return <section className={`filter-panel ${inline ? "evaluation-filters" : ""}`} aria-label={inline ? "Call evaluation filters" : "Dashboard filters"}>
     {inline && <header className="evaluation-filter-heading"><div><h3>Filter calls</h3><p>Each selection applies immediately. Filters stay with you across pages.</p></div><button type="button" disabled={!active.length && !dateError} onClick={reset}>Reset all filters</button></header>}
+    <p className="supported-dialer-note">Active QA views use Blue Vici (Debt). Retired dialer records remain stored.</p>
     <div className="filter-grid">
-      {selects.map(([key, label, values]) => <label key={key}><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="all">All</option>{([...new Set([...values, ...(filters[key] !== "all" ? [filters[key]] : [])])]).map((value) => <option key={value} value={value}>{pretty(value)}</option>)}</select></label>)}
+      {selects.map(([key, label, values]) => <label key={key}><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="all">{key === "dialer" ? "All supported dialers" : "All"}</option>{([...new Set([...values, ...(filters[key] !== "all" ? [filters[key]] : [])])]).map((value) => <option key={value} value={value}>{pretty(value)}</option>)}</select></label>)}
       <label className="filter-search"><span>Lead ID / phone</span><DebouncedSearch value={filters.q} placeholder="Search records" onChange={value => set("q", value)} /></label>
       <label><span>Date from</span><input type="date" min={emptyFilters.date_from} max={emptyFilters.date_to} value={dates.date_from} aria-invalid={!!dateError} aria-describedby={`${dateHintId}${dateError ? ` ${dateErrorId}` : ""}`} onChange={e => setDate("date_from", e.target.value, e.target.validity?.badInput)} /></label>
       <label><span>Date to</span><input type="date" min={emptyFilters.date_from} max={emptyFilters.date_to} value={dates.date_to} aria-invalid={!!dateError} aria-describedby={`${dateHintId}${dateError ? ` ${dateErrorId}` : ""}`} onChange={e => setDate("date_to", e.target.value, e.target.validity?.badInput)} /></label>
