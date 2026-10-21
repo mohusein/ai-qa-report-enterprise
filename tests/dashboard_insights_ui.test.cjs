@@ -13,7 +13,7 @@ function load(file, suffix='') {
   return {exports:scope.exports,render(fn,props){cursor=0;return fn(props);}};
 }
 const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];
-const dashboard={by_agent:[{label:'Agent',count:5}],by_team:[{label:'Team',count:5}],by_campaign:[{label:'DEBT',count:5}],by_client:[{label:'Client',count:5}],by_dialer:[{label:'Blue',count:5}],by_calibration:[{label:'DEBT',count:5}],calibrations:[{dialer:'vicidial_blue',program:'DEBT',evaluated:5,passed:2,partial:1,failed:1,needs_review:1}]};
+const dashboard={summary:{total:5},by_agent:[{label:'Agent',count:5}],by_team:[{label:'Team',count:5}],by_campaign:[{label:'DEBT',count:5}],by_client:[{label:'Client',count:5}],by_dialer:[{label:'Blue',count:5}],by_calibration:[{label:'DEBT',count:5}],calibrations:[{dialer:'vicidial_blue',program:'DEBT',evaluated:5,passed:2,partial:1,failed:1,needs_review:1}]};
 const props={dashboard,activeFilterCount:2,dateFrom:'1969-01-01',dateTo:'2100-01-01',onDates(){},duration:'4m 58s',quality:{type:'quality'},scorecard:{type:'scorecard'},outcomes:{type:'outcomes'},activity:{type:'activity'},bars:(title,items)=>({type:'bars',props:{title,items}})};
 
 test('one dashboard panel exposes each unique chart in its focused view without duplicates',()=>{
@@ -98,4 +98,30 @@ test('request errors replace stale charts, expose retry and recover in the selec
  nodes(tree).find(n=>n.type==='button'&&n.props.children==='Retry insights').props.onClick();assert.equal(retried,1);
  tree=h.render(h.exports.default,{...errorProps,loading:true});assert.ok(nodes(tree).some(n=>n.props?.role==='status'));assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'));
  tree=h.render(h.exports.default,props);assert.equal(nodes(tree).filter(n=>n.type==='quality').length,1);
+});
+
+
+test('empty seven-day results explain the range and offer a date-only recovery in every view',()=>{
+ const h=load('frontend/src/DashboardInsights.tsx'),dates=[];
+ const input={...props,dashboard:{...dashboard,summary:{total:0}},dateFrom:'2026-10-15',dateTo:'2026-10-21',onDates:range=>dates.push(range)};
+ let tree=h.render(h.exports.default,input);
+ for(const view of ['quality','people','campaigns','calibrations','activity']){
+  nodes(tree).find(n=>n.props?.id==='dashboard-tab-'+view).props.onClick();tree=h.render(h.exports.default,input);
+  assert.match(JSON.stringify(tree),/No evaluated calls match these filters/);
+  assert.match(JSON.stringify(tree),/2026-10-15/);assert.match(JSON.stringify(tree),/2026-10-21/);
+  assert.equal(nodes(tree).filter(n=>['quality','scorecard','outcomes','activity','bars'].includes(n.type)).length,0);
+ }
+ nodes(tree).find(n=>n.type==='button'&&n.props.children==='View all dates').props.onClick();assert.deepEqual(dates,[null]);
+});
+test('empty all-date scope asks for other filters without an ineffective date reset',()=>{
+ const h=load('frontend/src/DashboardInsights.tsx');const tree=h.render(h.exports.default,{...props,dashboard:{...dashboard,summary:{total:0}}});
+ assert.match(JSON.stringify(tree),/All available dates/);assert.equal(nodes(tree).filter(n=>n.type==='button'&&n.props.children==='View all dates').length,0);
+});
+test('empty totals never mask loading, errors, or unscored evaluations',()=>{
+ for(const extra of [{loading:true},{error:'Unavailable'}]){
+  const h=load('frontend/src/DashboardInsights.tsx');const tree=h.render(h.exports.default,{...props,...extra,dashboard:{...dashboard,summary:{total:0}}});
+  assert.doesNotMatch(JSON.stringify(tree),/No evaluated calls match these filters/);
+ }
+ const h=load('frontend/src/DashboardInsights.tsx');const tree=h.render(h.exports.default,{...props,dashboard:{...dashboard,summary:{total:5,average_score:null}}});
+ assert.ok(nodes(tree).find(n=>n.type==='quality'));assert.doesNotMatch(JSON.stringify(tree),/No evaluated calls match these filters/);
 });

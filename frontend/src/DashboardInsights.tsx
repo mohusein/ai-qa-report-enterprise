@@ -32,6 +32,11 @@ type Props = {
 export default function DashboardInsights({ dashboard, activeFilterCount, dateFrom, dateTo, onDates, duration, quality, scorecard, outcomes, activity, bars, loading = false, error = "", onRetry }: Props) {
   const [view, setView] = useState<View>("quality");
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
+  const hasFrom = !!dateFrom && dateFrom !== "1969-01-01";
+  const hasTo = !!dateTo && dateTo !== "2100-01-01";
+  const hasDateRange = hasFrom || hasTo;
+  const rangeDescription = hasFrom && hasTo ? `${dateFrom} through ${dateTo}`
+    : hasFrom ? `From ${dateFrom}` : hasTo ? `Through ${dateTo}` : "All available dates";
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next = index;
     if (event.key === "ArrowRight") next = (index + 1) % views.length;
@@ -57,6 +62,14 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
     <section className="dashboard-insights-panel" id={`dashboard-panel-${view}`} role="tabpanel" aria-labelledby={`dashboard-tab-${view}`} tabIndex={0}>
       {loading ? <div className="dashboard-insights-request" role="status"><span className="insights-loading-mark" aria-hidden="true" /><div><h3>Loading {views.find(([key]) => key === view)?.[1].toLowerCase()}…</h3><p>Updating results for the selected filters.</p></div></div>
         : error ? <div className="dashboard-insights-request is-error" role="alert"><div><h3>Insights could not be loaded</h3><p>{error}</p><p>Your filters are preserved. Retry to load matching results.</p>{onRetry && <button type="button" onClick={onRetry}>Retry insights</button>}</div></div>
+        : dashboard.summary.total === 0 ? <div className="dashboard-insights-request" role="status">
+          <div><h3>No evaluated calls match these filters</h3>
+            <p>{rangeDescription}</p>
+            <p>{hasDateRange ? "No evaluations were found in this date range with the current filters. Older calls may be available."
+              : "Try adjusting the campaign, agent, team, or other filters."}</p>
+            {hasDateRange && <button type="button" onClick={() => onDates(null)}>View all dates</button>}
+          </div>
+        </div>
         : <>
       {view === "quality" && <><div className="dashboard-quality-grid">{quality}{outcomes}</div><div className="dashboard-scorecard">{scorecard}</div></>}
       {view === "people" && <div className="dashboard-breakdown-grid">{bars("Agent call volume", dashboard.by_agent)}{bars("Team call volume", dashboard.by_team)}</div>}
