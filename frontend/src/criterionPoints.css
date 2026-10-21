@@ -1,0 +1,5 @@
+.oct14-restoration .drawer .criterion-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.oct14-restoration .drawer .criterion-summary>b{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.oct14-restoration .drawer .criterion-points{display:inline-block;vertical-align:middle;margin:5px 0 5px 8px;padding:5px 9px;border:1px solid #dddff2;border-radius:7px;background:#f5f4ff;color:#49436d;font-size:12px;font-weight:600;line-height:1.5;white-space:normal;overflow-wrap:anywhere;max-width:100%;box-sizing:border-box}
+.oct14-restoration .drawer .criterion-points-note{font-size:12px;line-height:1.6;color:#59687c;background:#f7f8fc;border-radius:8px;padding:12px}
+@media(max-width:500px){.oct14-restoration .drawer .criterion-points{margin-left:0;display:block;width:fit-content}}
