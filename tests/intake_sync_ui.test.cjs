@@ -7,14 +7,14 @@ const source = fs.readFileSync('frontend/src/App.tsx','utf8');
 const start = source.indexOf('function IntakePage() {');
 const code = ts.transpileModule(source.slice(start,source.indexOf('// Timestamp helper',start))+'\nexports.Page=IntakePage;', {compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const flush=()=>new Promise(setImmediate);
-function harness({allowed=true,reply={summary:{observed:5,downloaded:2,skipped:3}},postError='',refreshFails=false,slow=false}={}) {
+function harness({allowed=true,reply={summary:{observed:5,downloaded:2,skipped:3}},postError='',refreshFails=false,slow=false,statusFails=false,healthFails=false}={}) {
  const cells=[],effects=[],calls=[];let cursor=0,posted=false,resolvePost;
  const scope={exports:{},Error,PageIntro:'PageIntro',Metric:'Metric',Badge:'Badge',
  useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},
  useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});},
  useEffect(fn){const i=cursor++;if(!cells[i]){cells[i]=true;effects.push(fn);}},
  require:()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),
- async api(url,options={}){calls.push({url,options});if(options.method==='POST'){posted=true;if(slow)await new Promise(r=>resolvePost=r);await flush();if(postError)throw Error(postError);return reply;}if(posted&&refreshFails)throw Error('Status service unavailable');return url.includes('/connectors/health')?{manual_sync_allowed:allowed,connectors:{},recent_xfers:[]}:{queue:[]};}};
+ async api(url,options={}){calls.push({url,options});if(options.method==='POST'){posted=true;if(slow)await new Promise(r=>resolvePost=r);await flush();if(postError)throw Error(postError);return reply;}if(posted&&refreshFails)throw Error('Status service unavailable');if(statusFails&&url.includes('/system/status'))throw Error('Queue unavailable');if(healthFails&&url.includes('/connectors/health'))throw Error('Health unavailable');return url.includes('/connectors/health')?{manual_sync_allowed:allowed,connectors:{},recent_xfers:[]}:{queue:[]};}};
  vm.runInNewContext(code,scope);
  const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];
  const render=()=>{cursor=0;const tree=scope.exports.Page();while(effects.length)effects.shift()();return tree;};
@@ -28,3 +28,22 @@ test('sync failure is distinct from connection health and offers actionable guid
 test('saved completion survives a failed status refresh',async()=>{const h=harness({refreshFails:true});await h.button(await h.ready()).props.onClick();const text=JSON.stringify(h.render());assert.match(text,/Sync complete/);assert.match(text,/Status service unavailable/);assert.ok(h.button(h.render(),'Refresh status'));});
 test('already-running and partial-error replies are not reported as fresh success',async()=>{for(const [reply,expected] of [[{status:'already_running'},/already running/],[{summary:{observed:5,downloaded:1,connectors_failed:1,failed:2}},/Sync completed with errors/],[{},/no completion summary/]]){const h=harness({reply});await h.button(await h.ready()).props.onClick();assert.match(JSON.stringify(h.render()),expected);assert.doesNotMatch(JSON.stringify(h.render()),/Sync complete\./);}});
 test('anonymous users do not receive a sync control',async()=>{const h=harness({allowed:false});assert.equal(h.button(await h.ready()),undefined);assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);});
+
+
+test('initial intake view shows checking and unknown counts instead of claiming active syncing',()=>{
+ const h=harness();const tree=h.render(),text=JSON.stringify(tree);
+ assert.match(text,/Checking intake status/);assert.doesNotMatch(text,/Connected and syncing|ACTIVE/);
+ assert.ok(h.nodes(tree).filter(n=>n.type==='Metric').every(n=>n.props.value==='Unavailable'));
+ assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
+test('partial queue failure keeps connector inspection but does not turn missing counts into zero',async()=>{
+ const h=harness({statusFails:true});const tree=await h.ready();assert.match(JSON.stringify(tree),/Some intake status information/);
+ assert.ok(h.nodes(tree).filter(n=>n.type==='Metric').every(n=>n.props.value==='Unavailable'));
+ assert.ok(h.button(tree));assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
+test('missing connector health hides sync and distinguishes unavailable recent calls from an empty queue',async()=>{
+ const h=harness({healthFails:true});const tree=await h.ready(),text=JSON.stringify(tree);
+ assert.equal(h.button(tree),undefined);assert.match(text,/Recent call status is unavailable/);
+ assert.doesNotMatch(text,/No recent eligible XFER recordings found/);
+ assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
