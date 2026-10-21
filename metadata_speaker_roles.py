@@ -1,12 +1,12 @@
 """Bind an acoustic cluster to the assigned Vicidial agent's spoken identity."""
 import re
-MAPPING_VERSION = 'vicidial-participant-v3.3'
+MAPPING_VERSION = 'vicidial-participant-v3.4'
 _NON_NAMES = {'a', 'an', 'the', 'her', 'him', 'she', 'he', 'me', 'you', 'our', 'your', 'my', 'very', 'not', 'what', 'why', 'how', 'it', 'this', 'that'}
 
 
 def transfer_handoff(text):
     """An explicit staff handoff, never qualification-question behavior."""
-    return re.search(r'\b(?:bring|get|connect|transfer|pull)\b[^.!?]{0,100}\b(?:specialist|banker|agent)\b[^.!?]{0,60}\b(?:line|on|over)\b', text, re.I)
+    return re.search(r'\b(?:bring|get|connect|transfer|pull)\b[^.!?]{0,100}\b(?:specialists?|bankers?|agents?)\b[^.!?]{0,60}\b(?:line|online|on|over)\b', text, re.I)
 
 
 def professional_introductions(turns):
@@ -61,6 +61,16 @@ def map_metadata_roles(turns, metadata, attribution):
             if prefix and not re.fullmatch(r'(?:(?:so[, ]+)?(?:hi|hello|hey)\b[^.!?]{0,50}|(?:(?:again|yes|well|okay|sir|ma.am)[, ]*)+)', prefix, re.I):
                 continue
             anchors.append(dict(speaker_id=t['speaker'], quote=match.group(),
+                                start=t['start'], end=t['end']))
+        # A compact recorded-line introduction can omit "my name is".
+        # Require a resolved source account, exact assigned first name, and
+        # a direct opening; reported names and unverified aliases do not bind.
+        compact = re.match(r'\s*(?:(?:hi|hello|hey)[, ]+)?' + re.escape(first)
+                           + r'\s+here\b', normalized, re.I)
+        if (compact and metadata.get('agent_username')
+                and metadata.get('agent_correlation_status') == 'RESOLVED'
+                and re.search(r'\brecorded\s+line\b', normalized, re.I)):
+            anchors.append(dict(speaker_id=t['speaker'], quote=compact.group().strip(),
                                 start=t['start'], end=t['end']))
     agents = {a['speaker_id'] for a in anchors}
     method = 'vicidial_named_self_introduction'
@@ -139,7 +149,12 @@ def map_metadata_roles(turns, metadata, attribution):
                 intro_prefix = re.split(r'[.!?]', t['text'][:incoming_name.start()])[-1].strip() if incoming_name else ''
                 direct_intro = (not intro_prefix or re.fullmatch(r'(?:hi|hello|hey)\b[^.!?]{0,50}', intro_prefix, re.I))
                 different_name = incoming_name and direct_intro and incoming_name.group(1).casefold() not in _NON_NAMES and incoming_name.group(1).casefold() != first.casefold()
-                reused_customer = roles.get(t['speaker']) == 'homeowner' and ((business and (recorded or named)) or operator_identity)
+                # A directly named service greeting after the handoff is also
+                # contradictory evidence in the customer's cluster. Withhold
+                # attribution; this cue never assigns a specialist identity.
+                service_greeting = different_name and re.search(
+                    r'\bhow\s+(?:can|may)\s+i\s+help\s+you\b', t['text'], re.I)
+                reused_customer = roles.get(t['speaker']) == 'homeowner' and ((business and (recorded or named)) or operator_identity or service_greeting)
                 reused_operator = roles.get(t['speaker']) == 'agent' and different_name
                 if reused_customer or reused_operator:
                     collisions.append(dict(speaker_id=t['speaker'],start=t['start'],quote=t['text']))
