@@ -101,3 +101,25 @@ test('shared active QA requests scope all and retired selections to supported Bl
  const tree=h.render(h.exports.default,{filters:h.exports.emptyFilters,options,inline:true,setFilters(){}});
  assert.ok(nodes(tree).some(n=>n.type==='option'&&n.props.children==='All supported dialers'));
 });
+
+
+test('legacy retired dialer is normalized without losing client or dates',()=>{
+ const h=load('frontend/src/CallFilters.tsx');const changes=[];
+ const filters={...h.exports.emptyFilters,dialer:'vicidial_red',client:'Client A',campaign:'DEBT',team:'TEAM5',date_from:'2026-09-01',date_to:'2026-09-14'};
+ const tree=h.render(h.exports.default,{filters,options,setFilters:value=>changes.push(value)});
+ const dialer=nodes(tree).find(n=>n.type==='label'&&n.props.children[0].props.children==='Dialer');
+ const select=nodes(dialer).find(n=>n.type==='select');
+ assert.equal(select.props.value,'all');assert.ok(!nodes(select).some(n=>n.type==='option'&&n.props.value==='vicidial_red'));
+ assert.equal(changes.length,1);assert.deepEqual({...changes[0]},{...filters,dialer:'all'});
+ select.props.onChange({target:{value:'vicidial_blue'}});
+ assert.deepEqual({...changes.at(-1)},{...filters,dialer:'vicidial_blue'});
+ assert.equal(h.exports.activeQaFilters(changes.at(-1)).dialer,'vicidial_blue');
+});
+test('supported dialer state is stable and malformed changes cannot re-enable retired sources',()=>{
+ const h=load('frontend/src/CallFilters.tsx');const filters={...h.exports.emptyFilters,client:'Client A'};let changed;
+ const tree=h.render(h.exports.default,{filters,options,setFilters:value=>changed=value});
+ assert.equal(changed,undefined);
+ const dialer=nodes(tree).find(n=>n.type==='label'&&n.props.children[0].props.children==='Dialer');
+ nodes(dialer).find(n=>n.type==='select').props.onChange({target:{value:'vicidial_green'}});
+ assert.deepEqual({...changed},{...filters,dialer:'all'});
+});

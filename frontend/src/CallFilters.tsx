@@ -42,6 +42,10 @@ export const emptyFilters: Filters = {
 };
 // The approved active UI currently supports Blue only. Apply this at request
 // boundaries so "all" never includes retired sources; historical records stay stored.
+export function normalizeQaFilters(filters: Filters): Filters {
+  if (filters.dialer === "all" || VALID_DIALERS.some(value => value === filters.dialer)) return filters;
+  return { ...filters, dialer: "all" };
+}
 export function activeQaFilters(filters: Filters): Filters {
   return { ...filters, dialer: VALID_DIALERS[0] };
 }
@@ -58,7 +62,12 @@ export function validateDateRange(from: string, to: string): string {
   if (from && to && from > to) return "Date from must be on or before Date to.";
   return "";
 }
-export default function TopFilters({ filters, setFilters, options, inline = false }: { inline?: boolean; filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
+export default function TopFilters({ filters: providedFilters, setFilters, options, inline = false }: { inline?: boolean; filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
+  const filters = normalizeQaFilters(providedFilters);
+  useEffect(() => {
+    const normalized = normalizeQaFilters(providedFilters);
+    if (normalized !== providedFilters) setFilters(normalized);
+  }, [providedFilters, setFilters]);
   const initialDates = () => ({ date_from: filters.date_from === emptyFilters.date_from ? "" : filters.date_from, date_to: filters.date_to === emptyFilters.date_to ? "" : filters.date_to });
   const [dates, setDates] = useState(initialDates());
   const [dateError, setDateError] = useState("");
@@ -76,7 +85,7 @@ export default function TopFilters({ filters, setFilters, options, inline = fals
   function reset() { setDates({ date_from: "", date_to: "" }); setDateError(""); setBadDates({ date_from: false, date_to: false }); setFilters(emptyFilters); }
   const set = (key: keyof Filters, value: string) => {
     if (key === "date_from" || key === "date_to") { const next = { date_from: filters.date_from, date_to: filters.date_to, [key]: value }; setDates({ date_from: next.date_from === emptyFilters.date_from ? "" : next.date_from, date_to: next.date_to === emptyFilters.date_to ? "" : next.date_to }); setDateError(""); setBadDates({ date_from: false, date_to: false }); }
-    setFilters({ ...filters, [key]: value });
+    setFilters(normalizeQaFilters({ ...filters, [key]: value }));
   };
   const selects: Array<[keyof Filters, string, string[]]> = [
     ["dialer", "Dialer", [...VALID_DIALERS]], ["campaign", "Campaign", options.campaigns.filter(value => value.replaceAll("_", " ").trim().replace(/\s+/g, " ").toLowerCase() !== "16600 va")],
