@@ -5,6 +5,7 @@ import EvaluationBrowser from "./EvaluationBrowser";
 import ReportsWorkspace from "./ReportsWorkspace";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
+import "./dialerIntake.css";
 import ScoreReview from "./ScoreReview";
 import RegradeHint from "./RegradeHint";
 import { dashboardPresentation, filterPresentation } from "./dashboardPresentation";
@@ -369,7 +370,7 @@ function IntakePage() {
       .reduce((sum, x) => sum + x.count, 0) || 0;
 
   return (
-    <section className="subpage">
+    <section className="subpage dialer-intake">
       <PageIntro
         title="Dialer intake"
         icon="ϟ"
@@ -386,7 +387,7 @@ function IntakePage() {
       {syncError && <p>Refresh status checks connector health; it does not retry or clear the last failed sync.</p>}
 
       <div className="connector-heading">
-        <h3>Connector health</h3>
+        <div><span className="intake-kicker">CONNECTIONS &amp; SYNC</span><h3>Intake controls</h3><p>Refresh reads the latest status. Sync now requests up to 5 eligible recordings.</p></div>
 
         <div>
           <button onClick={() => void load(true)} disabled={syncing || refreshingStatus}>{refreshingStatus ? "Refreshing status..." : "Refresh status"}</button>
@@ -396,7 +397,7 @@ function IntakePage() {
         </div>
       </div>
 
-      <div className="pipeline-steps">
+      <details className="intake-pipeline"><summary>How recordings reach QA</summary><div className="pipeline-steps">
         {[
           [
             "1",
@@ -422,16 +423,18 @@ function IntakePage() {
               <small>{copy}</small>
             </p>
 
-            <strong>{loadError ? "CHECK" : "ACTIVE"}</strong>
+
           </div>
         ))}
       </div>
 
+      </details>
+      <h3 className="intake-section-title">Processing queue</h3><p className="intake-section-help">Current pipeline counts, independent of dashboard call filters.</p>
       <div className="intake-metrics">
         <Metric
           label="Processing"
           value={String(status?.active || 0)}
-          detail=""
+          detail="Currently being processed"
         />
 
         <Metric
@@ -439,38 +442,36 @@ function IntakePage() {
           value={String(
             count(["downloaded", "completed", "graded"])
           )}
-          detail=""
+          detail="Downloaded, completed, or graded queue records"
         />
 
         <Metric
           label="Needs retry"
           value={String(status?.failed || 0)}
-          detail=""
+          detail="Failed processing records"
           tone="negative"
         />
 
         <Metric
           label="Stale"
           value={String(status?.stale || 0)}
-          detail=""
+          detail="Records reported as stale"
         />
       </div>
 
+      <h3 className="intake-section-title">Connector health</h3><p className="intake-section-help">Connection status and the last successful sync are shown separately.</p>
       <div className="connector-status-grid">
         {Object.entries(connectors?.connectors || {}).map(([source, item]) => (
-          <div className="metric-card" key={source}>
-            <span>{source.replace(/^vicidial_/, "").toUpperCase()}</span>
-            <strong>{item.database_status === "ok" ? "Connected" : "Unavailable"}</strong>
-            <small>{item.last_successful_sync
-              ? `Last sync ${new Date(item.last_successful_sync).toLocaleString()}`
-              : item.error || "Waiting for synchronization status"}</small>
-          </div>
+          <article className="intake-connector" key={source}>
+            <header><h4>{source.replace(/^vicidial_/, "").toUpperCase()}</h4><span className={`intake-health-badge ${item.database_status === "ok" ? "ok" : "attention"}`}>{item.database_status === "ok" ? "Database connected" : "Check database"}</span></header>
+            <dl><div><dt>Recording server</dt><dd>{item.recording_server_status || "Not reported"}</dd></div><div><dt>Last successful sync</dt><dd>{item.last_successful_sync ? new Date(item.last_successful_sync).toLocaleString() : "No successful sync reported"}</dd></div></dl>
+            <details><summary>Connector details</summary><dl><div><dt>Source</dt><dd>{source}</dd></div><div><dt>Last attempt</dt><dd>{item.last_attempt ? new Date(item.last_attempt).toLocaleString() : "Not reported"}</dd></div></dl>{item.error && <p className="intake-connector-error">{item.error}</p>}</details>
+          </article>
         ))}
       </div>
-
       <section className="panel intake-recent">
-        <h3>Recent transferred calls</h3>
-        <div className="table-wrap"><table><thead><tr>
+        <header><div><h3>Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors?.recent_xfers?.length || 0} loaded</span></header>
+        <div className="table-wrap intake-table" role="region" aria-label="Recent transferred calls" tabIndex={0}><table><thead><tr>
           <th>Time</th><th>Dialer</th><th>Lead</th><th>Agent</th>
           <th>Campaign</th><th>Client</th><th>Team</th><th>Status</th>
         </tr></thead><tbody>
