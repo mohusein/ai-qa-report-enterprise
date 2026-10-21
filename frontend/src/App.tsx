@@ -1,6 +1,6 @@
 import Trend from "./VolumeTrend";
 import CriterionPoints from "./CriterionPoints";
-import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters } from "./CallFilters";
+import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters, ReviewQueueShortcut } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
@@ -29,7 +29,7 @@ import type {
   AssistantSource,
 } from "./types";
 
-type Page = "overview" | "evaluations" | "review" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers" | "failed";
+type Page = "overview" | "evaluations" | "performance" | "reports" | "analytics" | "calibrations" | "settings" | "intake" | "regrade" | "transfers" | "failed";
 type TrendRange = "daily" | "weekly" | "monthly";
 
 const emptyDashboard: Dashboard = {
@@ -162,7 +162,6 @@ function Bars({ title, items, expandable = false }: { title: string; items: Metr
 }
 const NAV_ITEMS = [
   ["overview", "⌂", "Overview"], ["evaluations", "◉", "Call evaluations"],
-  ["review", "✓", "Human review"],
   ["failed", "!", "Failed Calls"],
   ["performance", "↗", "Performance & Insights"],
   ["reports", "R", "Reports"],
@@ -1186,7 +1185,7 @@ function App() {
     setCurrentPage(nextPage);
   }
   const needsDashboard = ["overview", "performance", "analytics", "calibrations"].includes(page);
-  const needsCalls = ["evaluations", "review", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
+  const needsCalls = ["evaluations", "reports"].includes(page) || (page === "overview" && overviewCallsVisible);
   const optionDialer = activeQaFilters(filters).dialer, optionCampaign = filters.campaign;
   const needsFilterOptions = (needsDashboard && filtersOpen) || page === "evaluations";
   const error = [needsDashboard ? loadErrors.dashboard : "", needsCalls ? loadErrors.calls : "", needsFilterOptions ? loadErrors.filters : ""].filter(Boolean).join(" ");
@@ -1317,13 +1316,9 @@ function App() {
         </>}
         {page === "evaluations" && <section className="subpage evaluation-page">
           <PageIntro title="Call evaluations" copy="Every transferred call imported from the dialer, with concise findings and source metadata." />
+          <ReviewQueueShortcut filters={filters} setFilters={setFilters} />
           <TopFilters inline filters={filters} setFilters={setFilters} options={options} />
           <EvaluationBrowser items={calls} state={callsState} onOpen={setSelected} onRefresh={() => setRefreshKey(value => value + 1)} badge={value => <Badge value={value} />} />
-        </section>}
-        {page === "review" && <section className="subpage">
-          <PageIntro title="Human review" copy="Resolve only the calls where evidence or routing needs a person’s judgment." />
-          <div className="pipeline-note">{calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED").length} calls are awaiting review. Open a call to inspect its transcript, approve it, or override its score.</div>
-          <EvaluationRows items={calls.filter((x) => (x.final_result || x.overall_status) === "REVIEW_REQUIRED")} onOpen={setSelected} />
         </section>}
         {["performance", "analytics", "calibrations"].includes(page) && <PerformanceInsights
           dashboard={dashboard} activeFilterCount={activeFilterCount} loading={loading}

@@ -62,6 +62,13 @@ export function validateDateRange(from: string, to: string): string {
   if (from && to && from > to) return "Date from must be on or before Date to.";
   return "";
 }
+export function ReviewQueueShortcut({ filters, setFilters }: { filters: Filters; setFilters: (filters: Filters) => void }) {
+  const active = filters.result === "REVIEW_REQUIRED";
+  return <div className="evaluation-review-shortcut">
+    <button type="button" aria-pressed={active} onClick={() => setFilters({ ...filters, result: active ? "all" : "REVIEW_REQUIRED" })}>Needs human review</button>
+    <p>{active ? "Showing review-required calls matching your filters. Select again to show all grades." : "Find calls needing a person’s judgment, then open an evaluation to inspect evidence and record a manual decision."}</p>
+  </div>;
+}
 export default function TopFilters({ filters: providedFilters, setFilters, options, inline = false }: { inline?: boolean; filters: Filters; setFilters: (f: Filters) => void; options: FilterOptions }) {
   const filters = normalizeQaFilters(providedFilters);
   useEffect(() => {

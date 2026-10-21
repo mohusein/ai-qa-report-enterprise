@@ -123,3 +123,14 @@ test('supported dialer state is stable and malformed changes cannot re-enable re
  nodes(dialer).find(n=>n.type==='select').props.onChange({target:{value:'vicidial_green'}});
  assert.deepEqual({...changed},{...filters,dialer:'all'});
 });
+
+test('human-review shortcut narrows the shared request filters and preserves every other selection',()=>{
+ const h=load('frontend/src/CallFilters.tsx');let changed;
+ const filters={...h.exports.emptyFilters,dialer:'vicidial_blue',client:'Client A',campaign:'DEBT',team:'TEAM5',agent:'Agent A',q:'123',date_from:'2026-09-01',date_to:'2026-09-14',result:'FAIL'};
+ let tree=h.render(h.exports.ReviewQueueShortcut,{filters,setFilters:v=>changed=v});
+ let button=nodes(tree).find(n=>n.type==='button');assert.equal(button.props['aria-pressed'],false);button.props.onClick();
+ assert.deepEqual({...changed},{...filters,result:'REVIEW_REQUIRED'});
+ tree=h.render(h.exports.ReviewQueueShortcut,{filters:changed,setFilters:v=>changed=v});
+ button=nodes(tree).find(n=>n.type==='button');assert.equal(button.props['aria-pressed'],true);button.props.onClick();
+ assert.deepEqual({...changed},{...filters,result:'all'});
+});
