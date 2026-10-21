@@ -23,6 +23,7 @@ function harness() {
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
     if (name === './api') return { api(url, options) { return new Promise((resolve,reject) => requests.push({url,options,resolve,reject})); } };
     if (name === './transferReport') { const scope = {exports:{}, Error}; vm.runInNewContext(compile('frontend/src/transferReport.ts'), scope); return scope.exports; }
+    if (name.endsWith('.css')) return {};
     throw Error(name);
   }};
   vm.runInNewContext(code, context);
@@ -45,7 +46,7 @@ test('refresh reloads QA decisions with loading feedback and updated results', a
   assert.equal(h.requests[1].url,'/api/v1/transfer-qa'); assert.equal(h.requests[1].options.cache,'no-store');
   tree=await h.resolve(1,report(2,'FAIL'));
   assert.equal(h.button(tree).props.disabled,false);
-  assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='fail_count')[0].props.children,1);
+  assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='fail_count')[0].props.children,'1');
   assert.match(h.text(tree),/QA decisions loaded/);
   assert.ok(h.requests.every(r=>!r.options.method || r.options.method==='GET'));
 });
@@ -62,7 +63,7 @@ test('parent refresh aborts the previous load and ignores its late response', as
   const h=harness();h.render();h.runTimers();h.parentRefresh();h.runTimers();
   assert.equal(h.requests[0].options.signal.aborted,true);
   let tree=await h.resolve(1,report(2,'FAIL'));await h.resolve(0,report(1,'PASS'));tree=h.render();
-  assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='fail_count')[0].props.children,1);
+  assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='fail_count')[0].props.children,'1');
   h.unmount();assert.equal(h.requests[1].options.signal.aborted,true);
 });
 test('invalid refreshed data is a visible error instead of a render failure', async () => {
@@ -84,5 +85,17 @@ test('awaiting adjudication displays as Manual review while preserving reasons, 
  assert.match(h.text(table),/processing_recovery: Retry transcription/);
  assert.match(h.text(table),/PASS/);
  assert.equal(JSON.stringify(payload),original);
- assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='blocked')[0].props.children,1);
+ assert.equal(h.nodes(tree,n=>n.props?.['data-transfer-count']==='blocked')[0].props.children,'1');
+});
+
+
+test('report exposes workload scope, bounded keyboard regions and collapsed blocker details',async()=>{
+ const h=harness();h.render();h.runTimers();const payload=report();
+ payload.summary.total_candidates=2;payload.summary.blocked=1;
+ payload.blockers=[{evaluation_id:2,general_qa_decision:'PASS',blockers:[{code:'awaiting_adjudication',reasons:['Evidence required']}],transfer:{authoritative_xfer:true,disposition_label:'XFER',completion:'not_established'}}];
+ const original=JSON.stringify(payload),tree=await h.resolve(0,payload);
+ assert.match(h.text(tree),/independent of the call search/);assert.match(h.text(tree),/alone does not establish transfer completion/);
+ assert.equal(h.nodes(tree,n=>n.props?.role==='region'&&n.props.tabIndex===0).length,2);
+ assert.equal(h.nodes(tree,n=>n.type==='details'&&!n.props.open).length,1);
+ assert.match(h.text(tree),/Manual review: Evidence required/);assert.equal(JSON.stringify(payload),original);
 });
