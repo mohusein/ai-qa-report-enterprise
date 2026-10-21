@@ -7,6 +7,19 @@ type Listing = { items: FailedCall[]; total: number; writes_enabled: boolean; re
 type Attempt = { evaluationId: number; jobId: number; status: string; error?: string; final_result?: string };
 const active = (status: string) => ["queued", "processing"].includes(status);
 
+// Display hints only: raw errors and server regrade decisions remain authoritative.
+export function failureSummary(message = "") {
+  if (/speaker_role|speaker.role|diarization/i.test(message)) return { category: "Speaker validation", title: "Speaker roles need validation", help: "Inspect the speaker evidence before considering another grading attempt." };
+  if (/insufficient_quota|credit_balance_exhausted|no credits|quota exceeded/i.test(message)) return { category: "Provider credits", title: "Provider credits or quota unavailable", help: "Check the provider allowance before retrying this call." };
+  if (/RateLimitError|rate.limit|\b429\b/i.test(message)) return { category: "Provider limit", title: "Provider request limit reported", help: "Check the provider limit and technical details before retrying." };
+  if (/transcri|whisper|audio/i.test(message)) return { category: "Transcription", title: "Audio transcription did not complete", help: "Check audio availability and transcription service health." };
+  return { category: "Processing", title: "Call processing needs attention", help: "Open the evaluation and inspect the error details to identify the next step." };
+}
+function callDate(value?: string) {
+  if (!value || Number.isNaN(Date.parse(value))) return "Date unavailable";
+  return new Date(value).toLocaleString();
+}
+
 export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }) {
   const [data, setData] = useState<Listing | null>(null);
   const [error, setError] = useState("");
@@ -51,27 +64,49 @@ export default function FailedCalls({ onOpen }: { onOpen: (id: number) => void }
     finally { pending.current = false; if (alive.current) setBusy(null); }
   }
   return <section className="subpage failed-calls">
-    <h2>Failed Calls</h2>
-    <p>Calls with processing or grading errors. A QA FAIL result is not a processing failure. Regrading uses API credits and preserves grade history.</p>
-    <button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>Refresh</button>
+    <header className="failure-heading">
+      <div><span className="failure-kicker">PROCESSING RECOVERY</span><h2>Failed Calls</h2>
+        <p>Find interrupted calls, understand the reported problem, and inspect the evaluation.</p></div>
+      <button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
+    </header>
+    <div className="failure-explainer"><strong>Processing errors, separate from QA grades</strong><p>A QA FAIL result is not a processing failure. Regrading uses API credits and preserves grade history. This queue is independent of the dashboard filters.</p></div>
     {loading && <p role="status">Loading failed calls…</p>}
     {error && <p role="alert">{error}</p>}
-    {data && !data.writes_enabled && <p role="status">{data.reason}</p>}
+    {data && !data.writes_enabled && <div className="failure-notice" role="status"><strong>Regrading unavailable</strong><p>{data.reason || "Regrading is disabled on this service."} You can still open calls and inspect their details.</p></div>}
     {attempt && <p role={attempt.status === "failed" ? "alert" : "status"}>
       Call {attempt.evaluationId}: {attempt.status === "queued" ? "Regrade queued. Waiting for the worker." : attempt.status === "processing" ? "Regrading in progress…" : attempt.status === "completed" ? `Regrade completed. Result: ${attempt.final_result || "available in the evaluation"}.` : attempt.status === "review_required" ? "Regrade completed; human review is required." : attempt.status === "failed" ? `Regrade failed: ${attempt.error || "Open the call for details."}` : `Regrade ${attempt.status}.`}
     </p>}
-    {data && <><p>{data.total.toLocaleString()} failed calls</p>
-      {data.items.map(call => <section className="panel" key={call.evaluation_id}>
-        <h3>Call {call.evaluation_id} · {call.agent_name || "Unknown agent"}</h3>
-        <p>{call.retry_error || call.processing_error || call.regrade_error || "Grading failed."}</p>
-        {call.retry_status && <p>Last regrade: {call.retry_status.replaceAll("_", " ")}</p>}
-        <button type="button" onClick={() => onOpen(call.evaluation_id)}>Open call</button>{" "}
-        <button type="button" onClick={() => void regrade(call.evaluation_id)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || call.retry_status === "processing"}>
-          {busy === call.evaluation_id ? "Queueing regrade…" : "Regrade call"}
-        </button>
-      </section>)}
-      {!data.items.length && <p>No failed calls on this page.</p>}
-      <div className="table-pagination"><button disabled={offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button><button disabled={offset + 25 >= data.total} onClick={() => setOffset(value => value + 25)}>Next</button></div>
+    {data && <>
+      <div className="failure-summary" aria-label="Failed call summary">
+        <div><span>Total in queue</span><strong>{data.total.toLocaleString()}</strong><small>Calls with processing errors</small></div>
+        <div><span>On this page</span><strong>{data.items.length.toLocaleString()}</strong><small>Up to 25 calls per page</small></div>
+        <div><span>Regrading</span><strong className="failure-availability">{data.writes_enabled ? "Available" : "Unavailable"}</strong><small>{data.writes_enabled ? "One call at a time" : "Inspection remains available"}</small></div>
+      </div>
+      <div className="failure-list-heading"><h3>Calls needing attention</h3><span>{data.total ? `${offset + 1}–${offset + data.items.length} of ${data.total.toLocaleString()}` : "0 calls"}</span></div>
+      <div className="failure-list">
+      {data.items.map(call => {
+        const message = call.retry_error || call.processing_error || call.regrade_error || "Grading failed.";
+        const summary = failureSummary(message);
+        return <article className="failure-card" key={call.evaluation_id}>
+          <header><div><span className="failure-call-id">Call {call.evaluation_id}</span><h4>{call.agent_name || "Unknown agent"}</h4><span className="failure-date">{callDate(call.call_date)}</span></div><span className="failure-category">{summary.category}</span></header>
+          <div className="failure-description"><h5>{summary.title}</h5><p>{summary.help}</p></div>
+          <div className="failure-card-footer"><span>Last regrade: <strong>{call.retry_status ? call.retry_status.replaceAll("_", " ") : "No attempt recorded"}</strong></span>
+            <div className="failure-actions"><button type="button" onClick={() => onOpen(call.evaluation_id)}>Open call</button>
+              <button type="button" onClick={() => void regrade(call.evaluation_id)} disabled={!data.writes_enabled || busy !== null || !!(attempt && active(attempt.status)) || call.retry_status === "processing"}>
+                {busy === call.evaluation_id ? "Queueing regrade…" : "Regrade call"}
+              </button></div>
+          </div>
+          <details className="failure-details"><summary>Technical details for call {call.evaluation_id}</summary>
+            {call.processing_error && <div><strong>Processing error</strong><pre>{call.processing_error}</pre></div>}
+            {call.regrade_error && <div><strong>Regrade error</strong><pre>{call.regrade_error}</pre></div>}
+            {call.retry_error && <div><strong>Latest retry error</strong><pre>{call.retry_error}</pre></div>}
+            {!call.processing_error && !call.regrade_error && !call.retry_error && <p>No technical error was recorded.</p>}
+          </details>
+        </article>;
+      })}
+      </div>
+      {!data.items.length && <div className="failure-empty"><h3>No failed calls on this page.</h3><p>{data.total ? "Use Previous to return to the queue." : "There are no processing failures in the queue."}</p></div>}
+      <nav className="table-pagination" aria-label="Failed call pages"><button disabled={offset === 0} onClick={() => setOffset(value => Math.max(0, value - 25))}>Previous</button><span>Page {Math.floor(offset / 25) + 1}</span><button disabled={offset + 25 >= data.total} onClick={() => setOffset(value => value + 25)}>Next</button></nav>
     </>}
   </section>;
 }

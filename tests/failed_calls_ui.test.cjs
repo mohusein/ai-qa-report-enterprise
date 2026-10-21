@@ -9,7 +9,7 @@ function harness({writes=true,canReview=true,authentication=false}={}){
  const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];
  const render=()=>{cursor=0;const tree=scope.exports.default({canReview,onOpen:id=>calls.push({opened:id})});while(effects.length)effects.shift()();return tree;};
  const listing={items:[{evaluation_id:7,processing_error:'Provider timeout'}],total:1,writes_enabled:writes,authentication_required:authentication,reason:writes?'':'Read-only service'};
- render();return{render,nodes,calls,timers,listing,button(tree,label){return nodes(tree).find(n=>n.type==='button'&&n.props.children===label);},async ready(){calls[0].resolve(listing);await flush();return render();},async resolve(index,value){calls[index].resolve(value);await flush();return render();},async reject(index){calls[index].reject(Error('Service unavailable'));await flush();return render();},tick(){const pending=[...timers.values()];timers.clear();pending.forEach(fn=>fn());},unmount(){cells.forEach(c=>c?.cleanup?.());}};
+ render();return{summary:scope.exports.failureSummary,render,nodes,calls,timers,listing,button(tree,label){return nodes(tree).find(n=>n.type==='button'&&n.props.children===label);},async ready(){calls[0].resolve(listing);await flush();return render();},async resolve(index,value){calls[index].resolve(value);await flush();return render();},async reject(index){calls[index].reject(Error('Service unavailable'));await flush();return render();},tick(){const pending=[...timers.values()];timers.clear();pending.forEach(fn=>fn());},unmount(){cells.forEach(c=>c?.cleanup?.());}};
 }
 test('failed calls display real failure details and expose an explicit per-call action',async()=>{
  const h=harness(),tree=await h.ready();assert.match(JSON.stringify(tree),/Failed Calls/);assert.match(JSON.stringify(tree),/Provider timeout/);assert.equal(h.button(tree,'Regrade call').props.disabled,false);assert.equal(h.calls.length,1);
@@ -46,4 +46,22 @@ test('the internal portal button works without a reviewer login or form',async()
  assert.equal(h.calls[1].url,'/api/v1/failed-calls/7/regrade');
  assert.ok(h.calls.every(call=>!call.url?.includes('/auth/')));
  const queued=await h.resolve(1,{job_id:12,status:'queued'});assert.match(JSON.stringify(queued),/Waiting for the worker/);
+});
+
+
+test('reported error summaries distinguish credit exhaustion from rate limits and preserve uncertainty',()=>{
+ const h=harness();
+ assert.equal(h.summary('RateLimitError 429 insufficient_quota credit_balance_exhausted').category,'Provider credits');
+ assert.equal(h.summary('RateLimitError 429').category,'Provider limit');
+ assert.equal(h.summary('CalledProcessError: transcription processing failed').category,'Transcription');
+ assert.equal(h.summary('speaker_role_validation_required').category,'Speaker validation');
+ assert.equal(h.summary('Unexpected unknown failure').category,'Processing');
+});
+test('technical disclosures preserve every error source and absent metadata stays explicit',async()=>{
+ const h=harness();h.listing.items[0]={evaluation_id:7,processing_error:'Original audio error',regrade_error:'Older retry error',retry_error:'Latest provider error',call_date:'bad-date'};
+ const tree=await h.ready(),text=JSON.stringify(tree);
+ for(const value of ['Original audio error','Older retry error','Latest provider error','Date unavailable','Unknown agent','No attempt recorded'])assert.ok(text.includes(value),value);
+ assert.equal(h.nodes(tree).filter(n=>n.type==='details').length,1);
+ assert.equal(h.nodes(tree).find(n=>n.type==='details').props.open,undefined);
+ assert.equal(h.calls.length,1);
 });

@@ -1,8 +1,57 @@
-.failed-calls > h2 { margin-bottom: 8px; }
-.failed-calls > p { margin: 12px 0; line-height: 1.5; }
-.failed-calls .panel { margin-top: 16px; }
-.failed-calls .panel p { margin: 12px 0; overflow-wrap: anywhere; }
-.failed-calls button { padding: 9px 14px; border: 1px solid #ccd6de; border-radius: 7px; background: #fff; color: #344563; font: inherit; font-size: 13px; cursor: pointer; }
-.failed-calls button:hover:enabled { background: #eef2ff; border-color: #7a76e8; }
-.failed-calls button:disabled { opacity: .5; cursor: not-allowed; }
-.failed-calls .table-pagination { display: flex; gap: 8px; margin-top: 16px; }
+.failed-calls { max-width:1120px; margin:0 auto; color:#182c48; }
+.failed-calls .failure-heading { display:flex; align-items:center; justify-content:space-between; gap:24px; margin-bottom:24px; }
+.failed-calls .failure-kicker { color:#645bd4; font-size:11px; letter-spacing:.12em; font-weight:700; }
+.failed-calls .failure-heading h2 { margin:7px 0; font-size:28px; }
+.failed-calls p { line-height:1.6; }
+.failed-calls .failure-heading p { color:#53647b; margin:0; font-size:14px; }
+.failed-calls button { padding:10px 16px; min-height:40px; border:1px solid #c6cfdf; border-radius:8px; background:#fff; color:#304362; font:inherit; font-size:13px; font-weight:600; cursor:pointer; }
+.failed-calls button:hover:enabled { background:#eef2ff; border-color:#7a76e8; }
+.failed-calls button:disabled { opacity:.55; cursor:not-allowed; }
+.failed-calls :is(button,summary,input,select):focus-visible { outline:3px solid #7770eb; outline-offset:3px; }
+.failed-calls .failure-explainer { padding:16px 20px; background:#edf2ff; border:1px solid #d8e2fa; border-radius:12px; font-size:14px; }
+.failed-calls .failure-explainer p { margin:5px 0 0; color:#435675; }
+.failed-calls .failure-notice { margin-top:16px; padding:16px 20px; border:1px solid #e8d6b5; background:#fff8ed; border-radius:12px; font-size:14px; }
+.failed-calls .failure-notice p { margin:5px 0 0; }
+.failed-calls > [role=alert] { background:#fff1f2; border:1px solid #e6b8c0; padding:16px; border-radius:10px; overflow-wrap:anywhere; }
+.failed-calls .failure-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin:24px 0; }
+.failed-calls .failure-summary > div { padding:20px; background:white; border:1px solid #dce2ec; border-radius:12px; }
+.failed-calls .failure-summary span,.failed-calls .failure-summary small { display:block; color:#53647b; font-size:13px; }
+.failed-calls .failure-summary strong { display:block; font-size:30px; margin:8px 0; line-height:1.3; }
+.failed-calls .failure-summary .failure-availability { font-size:22px; }
+.failed-calls .failure-list-heading { display:flex; justify-content:space-between; gap:16px; align-items:center; margin-bottom:12px; }
+.failed-calls .failure-list-heading h3 { margin:0; font-size:18px; }
+.failed-calls .failure-list-heading > span { color:#53647b; font-size:13px; }
+.failed-calls .failure-list { display:grid; gap:16px; }
+.failed-calls .failure-card { min-width:0; border:1px solid #dce2ec; border-radius:14px; padding:22px; background:#fff; box-shadow:0 1px 2px #14213c09; }
+.failed-calls .failure-card > header { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; }
+.failed-calls .failure-call-id { color:#596b83; font-size:12px; font-weight:600; }
+.failed-calls .failure-card h4 { font-size:18px; margin:5px 0; }
+.failed-calls .failure-date { font-size:13px; color:#53647b; }
+.failed-calls .failure-category { padding:6px 10px; background:#fff0ef; border:1px solid #f4d3cd; color:#913e32; font-size:12px; border-radius:20px; font-weight:600; }
+.failed-calls .failure-description { margin:20px 0; }
+.failed-calls .failure-description h5 { font-size:15px; margin:0 0 5px; }
+.failed-calls .failure-description p { font-size:14px; margin:0; color:#53647b; }
+.failed-calls .failure-card-footer { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; font-size:13px; color:#53647b; }
+.failed-calls .failure-card-footer strong { color:#304362; font-weight:600; }
+.failed-calls .failure-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.failed-calls .failure-actions button:first-child { background:#6259da; border-color:#6259da; color:#fff; }
+.failed-calls .failure-actions button:first-child:hover { background:#5149bf; }
+.failed-calls .failure-details { border-top:1px solid #e6eaf2; margin-top:18px; padding-top:14px; font-size:13px; }
+.failed-calls .failure-details summary { cursor:pointer; color:#435675; width:fit-content; max-width:100%; }
+.failed-calls .failure-details strong { display:block; margin-top:16px; }
+.failed-calls .failure-details pre { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; font:12px/1.7 ui-monospace,monospace; padding:12px; border-radius:7px; background:#f4f6fa; }
+.failed-calls .failure-empty { padding:32px; text-align:center; background:#fff; border:1px dashed #c6cfdf; border-radius:12px; }
+.failed-calls .failure-empty p { color:#53647b; }
+.failed-calls .table-pagination { display:flex; align-items:center; justify-content:center; gap:16px; margin:24px 0; font-size:13px; }
+@media(max-width:650px) {
+ .failed-calls .failure-heading { align-items:flex-start; gap:12px; }
+ .failed-calls .failure-heading h2 { font-size:24px; }
+ .failed-calls .failure-summary { grid-template-columns:1fr; gap:10px; }
+ .failed-calls .failure-summary > div { padding:16px; }
+ .failed-calls .failure-summary strong { font-size:25px; }
+ .failed-calls .failure-card { padding:16px; }
+ .failed-calls .failure-card > header { flex-wrap:wrap; }
+ .failed-calls .failure-card-footer { align-items:flex-start; flex-direction:column; }
+ .failed-calls .failure-actions { width:100%; }
+ .failed-calls .failure-actions button { flex:1; }
+}
