@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+
+from config import INGEST_DIR
 from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,7 +21,24 @@ class ManualSyncRequest(BaseModel):
     limit: int = Field(default=5, ge=1, le=25)
 
 
+def check_sync_storage() -> None:
+    """Fail before contacting dialers when the intake mount cannot persist files."""
+    try:
+        INGEST_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=INGEST_DIR) as probe:
+            probe.write(b'QA intake storage check\n')
+            probe.flush()
+    except OSError as exc:
+        raise HTTPException(
+            503,
+            'Recording storage is not writable or has no free space. An administrator must '
+            'configure a writable intake volume before Sync now can run. '
+            'Refresh status only checks health; it cannot repair storage permissions.',
+        ) from exc
+
+
 def run_manual_sync(limit: int) -> dict:
+    check_sync_storage()
     environment = os.environ.copy()
     # Only this child may write intake records. The dashboard stays read-only.
     environment['PGOPTIONS'] = '-c default_transaction_read_only=off'
