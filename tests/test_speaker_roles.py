@@ -1,3 +1,5 @@
+import pytest
+
 from speaker_roles import bind_customer_identity
 
 
@@ -29,3 +31,23 @@ def test_staff_cluster_is_not_relabelled_as_customer():
     data = fixture()
     data['timestamps'][1]['speaker_role'] = 'banker'
     assert bind_customer_identity(data, {'lead_first_name': 'Daniel'})['timestamps'][1]['speaker_role'] == 'banker'
+
+
+@pytest.mark.parametrize('answer',[
+    'This is his brother.', 'This is not Daniel.', 'Yes, I can get him.',
+    'Yeah, wrong number.', 'Yes, this is Andrew.', 'Speaking to his wife.',
+])
+def test_ambiguous_or_contradictory_answer_cannot_bind_customer(answer):
+    data=fixture();data['timestamps'][1]['text']=answer
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data
+
+
+@pytest.mark.parametrize('answer',['Yes.','Yeah, who\'s talking?','Speaking.','This is Daniel.','Yes, this is Daniel.'])
+def test_explicit_identity_answers_still_bind_customer(answer):
+    data=fixture();data['timestamps'][1]['text']=answer
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'})['timestamps'][1]['speaker_role']=='homeowner'
+
+
+def test_permission_to_get_customer_is_not_identity_confirmation():
+    data=fixture();data['timestamps'][0]['text']='May I speak with Daniel?';data['timestamps'][1]['text']='Yes.'
+    assert bind_customer_identity(data,{'lead_first_name':'Daniel'}) is data

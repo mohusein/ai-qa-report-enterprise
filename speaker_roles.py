@@ -2,6 +2,20 @@
 import re
 
 
+def _confirms_named_identity(text, name, *, identity_question):
+    """Accept complete confirmations, never a positive-sounding prefix."""
+    text = re.sub(r'\s+', ' ', str(text).replace('\u2019', "'")).strip(' \t\r\n.,!?')
+    named = r"(?:(?:yes|yeah|yep)[, ]+)?(?:this is|i am|i'm)\s+" + re.escape(name)
+    if re.fullmatch(named, text, re.I):
+        return True
+    if re.fullmatch(r"(?:(?:yes|yeah|yep)[, ]+)?(?:speaking|that'?s me)", text, re.I):
+        return True
+    # "Yes" to "May I speak with Daniel?" can mean permission to get him,
+    # rather than confirmation that the answering voice is Daniel.
+    return bool(identity_question and re.fullmatch(
+        r"(?:yes|yeah|yep)(?:[, ]+who(?:'s| is) (?:calling|talking|this))?", text, re.I))
+
+
 def bind_customer_identity(result, metadata):
     """A third voice must not erase an independently confirmed customer identity."""
     turns = result.get('timestamps', [])
@@ -11,7 +25,7 @@ def bind_customer_identity(result, metadata):
     if not name:
         return result
     question = re.compile(r'\b(?:is this|am i speaking (?:to|with)|may i speak (?:to|with))\s+' + re.escape(name) + r'\b', re.I)
-    affirmative = re.compile(r'^\s*(?:yes|yeah|yep|speaking|this is|that\W*s me)\b', re.I)
+    identity_question = re.compile(r'\b(?:is this|am i speaking (?:to|with))\s+' + re.escape(name) + r'\b', re.I)
     anchors = []
     ordered = sorted(turns, key=lambda turn: turn['start'])
     for index, turn in enumerate(ordered[:-1]):
@@ -23,7 +37,8 @@ def bind_customer_identity(result, metadata):
                 or sid == turn.get('speaker_id')
                 or answer.get('speaker_role') not in {None, 'unknown', 'homeowner', 'customer'}
                 or not 0 <= answer['start'] - turn['end'] <= 8
-                or not affirmative.search(answer.get('text', ''))):
+                or not _confirms_named_identity(answer.get('text', ''), name,
+                    identity_question=bool(identity_question.search(turn.get('text', ''))))):
             continue
         anchors.append({'speaker_id': sid, 'start': answer['start'], 'end': answer['end'],
                         'source': 'source_customer_name_and_identity_confirmation'})
