@@ -5,7 +5,12 @@ def test_frontend_displays_api_final_result_without_score_recalculation():
     source = (Path(__file__).parents[1] / "frontend" / "src" / "App.tsx").read_text(
         encoding="utf-8"
     )
-    assert "call.final_result || call.overall_status" in source
+    frontend = Path(__file__).parents[1] / "frontend" / "src"
+    for component in ("EvaluationBrowser.tsx", "ReportsWorkspace.tsx"):
+        display = (frontend / component).read_text(encoding="utf-8")
+        assert "call.final_result || call.overall_status" in display
+        assert "qa_score > 50" not in display
+        assert "qa_score <= 50" not in display
     assert "item.final_result || item.overall_status" in source
     assert "qa_score > 50" not in source
     assert "qa_score <= 50" not in source
