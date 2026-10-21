@@ -1265,7 +1265,7 @@ function App() {
 
         <section className="dashboard-intro overview-hero">
           <div className="welcome-content"><span className="welcome-glyph hero-glyph" aria-hidden="true">Q</span><h2>How is the call center performing?</h2><p>Your dialer recordings are collected and evaluated automatically. Review recent results, investigate exceptions, and keep every score auditable.</p></div>
-          <div className="overview-search report-search"><label><span className="sr-only">Search records by lead ID or phone</span><DebouncedSearch placeholder="Search lead ID or phone…" value={filters.q} onChange={q => setFilters({ ...filters, q })} /></label><button onClick={() => setPage("evaluations")}>View all</button></div>
+          <div className="overview-search report-search"><label><span className="sr-only">Search records by lead ID or phone</span><DebouncedSearch label="Search records by lead ID or phone" placeholder="Search lead ID or phone…" value={filters.q} onChange={q => setFilters({ ...filters, q })} /></label><button onClick={() => setPage("evaluations")}>View all</button></div>
           <button className="refresh-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "↻ Refresh data"}</button>
         </section>
         <p className="metrics-scope">{DIALER_LABELS[activeQaFilters(filters).dialer]} · {activeFilterCount ? "Filtered results" : "All available records"}</p>
