@@ -1,4 +1,9 @@
 .oct14-restoration .evaluation-page{max-width:1400px;width:100%;margin:0 auto}
+.evaluation-review-shortcut{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:18px 0}
+.evaluation-review-shortcut button{padding:10px 14px;border:1px solid #c9c2ff;border-radius:8px;background:#fff;color:#5146ad;font:inherit;font-size:13px;cursor:pointer}
+.evaluation-review-shortcut button[aria-pressed=true]{background:#6759ee;color:#fff}
+.evaluation-review-shortcut button:focus-visible{outline:3px solid #9f9aff;outline-offset:3px}
+.evaluation-review-shortcut p{flex:1 1 260px;font-size:13px;line-height:1.6;color:#58677a;margin:0}
 .oct14-restoration .evaluation-results-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:24px 0 18px}
 .oct14-restoration .evaluation-results-heading h3{font-size:20px;margin:0 0 6px;color:#172b4d}
 .oct14-restoration .evaluation-results-heading p{margin:0;font-size:13px;color:#58677a;line-height:1.5}
