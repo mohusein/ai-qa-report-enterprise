@@ -2,6 +2,7 @@ import Trend from "./VolumeTrend";
 import CriterionPoints from "./CriterionPoints";
 import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters, ReviewQueueShortcut } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
+import ReportsWorkspace from "./ReportsWorkspace";
 import TransferQa from "./TransferQa";
 import FailedCalls from "./FailedCalls";
 import ScoreReview from "./ScoreReview";
@@ -265,17 +266,6 @@ function DispositionCard({ items }: { items: MetricPoint[] }) {
 
 function PageIntro({ title, copy, icon = "Q" }: { title: string; copy: string; icon?: string }) {
   return <div className="page-intro"><span className="hero-glyph">{icon}</span><div><h2>{title}</h2><p>{copy}</p></div></div>;
-}
-
-function EvaluationRows({ items, onOpen }: { items: Call[]; onOpen: (id: number) => void }) {
-  return <div className="evaluation-list">
-    {items.map((call) => <button className="evaluation-row" key={call.evaluation_id} onClick={() => onOpen(call.evaluation_id)}>
-      <span className="call-mark">{(call.calibration_program || call.client || "QA").slice(0, 2).toUpperCase()}</span>
-      <span className="call-copy"><b>{call.lead_id ? `Lead ${call.lead_id}` : "Recorded call"} · {call.agent_name || (call.agent_correlation_status === "PENDING" ? "Agent pending correlation" : "Unknown agent")}</b><small>{call.non_gradable_reason_detail || call.review_reason || call.processing_error || call.non_gradable_reason || (call.overall_status ? `${call.overall_status.replaceAll("_", " ").toLowerCase()} evaluation with auditable transcript evidence.` : "Evaluation is processing or unavailable; no grade has been saved yet.")}</small><span className="call-tags"><i>Client: {call.client || "Unmapped"}</i><i>{call.vicidial_system || "Unknown dialer"}</i><i>{call.campaign_id || "Unknown campaign"}</i><i>{call.user_group || "Unassigned team"}</i></span></span>
-      <Badge value={call.final_result || call.overall_status || "PROCESSING"} />
-    </button>)}
-    {!items.length && <div className="empty">No calls match the current filters.</div>}
-  </div>;
 }
 
 function IntakePage() {
@@ -1229,7 +1219,7 @@ function App() {
           outcomes={<DispositionCard items={dashboard.by_disposition} />}
           breakdowns={<><Bars title="Agent call volume" items={dashboard.by_agent} expandable /><Bars title="Team call volume" items={dashboard.by_team} expandable /><Bars title="Campaign call volume" items={dashboard.by_campaign} expandable /></>}
         />}
-        {page === "reports" && <section className="subpage"><PageIntro title="Reports" copy="Filtered evaluations ready for detailed inspection and export workflows." /><EvaluationRows items={calls} onOpen={setSelected} /></section>}
+        {page === "reports" && <section className="subpage reports-page"><PageIntro title="Reports" copy="Inspect saved evaluation results, compare outcomes, and open the supporting evidence." /><ReportsWorkspace items={calls} state={callsState} onOpen={setSelected} onRefresh={() => setRefreshKey(value => value + 1)} badge={value => <Badge value={value} />} /></section>}
         {page === "settings" && <section className="subpage"><PageIntro title="Settings" copy="Operational controls remain protected by the existing backend authorization." /><div className="settings-links"><button onClick={() => setPage("intake")}>Dialer intake</button><button onClick={() => setPage("regrade")}>Timestamp regrading</button></div></section>}
         {page === "transfers" && <TransferQa key={refreshKey} canReview={canReview} onOpenEvaluation={setSelected} />}
         {page === "intake" && <IntakePage />}
