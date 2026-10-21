@@ -280,6 +280,7 @@ function IntakePage() {
   const statusInFlight = useRef(false);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
+  const [lastChecked, setLastChecked] = useState("");
 
   const load = async (notify = false) => {
     if (statusInFlight.current) return;
@@ -293,11 +294,12 @@ function IntakePage() {
         api<SystemStatus>(`/api/v1/system/status?t=${timestamp}`),
         api<ConnectorHealth>(`/api/v1/connectors/health?t=${timestamp}`),
       ]);
-      if (systemResult.status === "fulfilled") setStatus(systemResult.value);
-      if (healthResult.status === "fulfilled") setConnectors(healthResult.value);
+      setStatus(systemResult.status === "fulfilled" ? systemResult.value : null);
+      setConnectors(healthResult.status === "fulfilled" ? healthResult.value : null);
       if (systemResult.status === "rejected" && healthResult.status === "rejected") {
         throw healthResult.reason;
       }
+      setLastChecked(new Date().toLocaleString());
       setLoadError(systemResult.status === "rejected" || healthResult.status === "rejected"
         ? "Some intake status information is temporarily unavailable."
         : "");
@@ -378,10 +380,11 @@ function IntakePage() {
       />
 
 
-      <div className={`pipeline-note ${syncError ? "pipeline-error" : ""}`} role={syncError ? "alert" : "status"}>
-        <b>{syncing ? "Syncing..." : syncError ? "Sync needs attention." : syncMessage || (loadError ? "Intake status unavailable." : "Connected and syncing.")}</b>{" "}
-        {syncError || (!syncMessage && !loadError && "Eligible transfer calls are continuously discovered, matched, transcribed, and evaluated.")}
+      <div className={`pipeline-note intake-status-banner ${syncError ? "pipeline-error" : ""}`} role={syncError ? "alert" : "status"}>
+        <b>{syncing ? "Syncing..." : syncError ? "Sync needs attention." : syncMessage || (refreshingStatus || (!status && !connectors && !loadError) ? "Checking intake status..." : loadError ? "Intake status needs attention." : "Intake status loaded.")}</b>{" "}
+        {syncError || (!syncMessage && (syncing ? "The request is in progress. Keep this page open; duplicate sync submissions are blocked." : refreshingStatus ? "Reading connector health and queue counts. This does not start a sync." : "Inspect connector health and the latest queue counts below."))}
       </div>
+      <p className="intake-last-checked">{lastChecked ? `Last status response: ${lastChecked}` : "No status response received yet."}</p>
       {loadError && <p className="form-error" role="alert">{loadError} Refresh status to check connector health.</p>}
       {refreshMessage && <p role="status">{refreshMessage}</p>}
       {syncError && <p>Refresh status checks connector health; it does not retry or clear the last failed sync.</p>}
@@ -396,6 +399,7 @@ function IntakePage() {
           </button>}
         </div>
       </div>
+      {connectors && !connectors.manual_sync_allowed && <p className="intake-readonly" role="status">Manual sync is unavailable on this service. Refresh status and inspection remain available.</p>}
 
       <details className="intake-pipeline"><summary>How recordings reach QA</summary><div className="pipeline-steps">
         {[
@@ -433,44 +437,45 @@ function IntakePage() {
       <div className="intake-metrics">
         <Metric
           label="Processing"
-          value={String(status?.active || 0)}
+          value={status ? String(status.active ?? 0) : "Unavailable"}
           detail="Currently being processed"
         />
 
         <Metric
           label="Downloaded"
-          value={String(
-            count(["downloaded", "completed", "graded"])
-          )}
+          value={status ? String(count(["downloaded", "completed", "graded"])) : "Unavailable"}
           detail="Downloaded, completed, or graded queue records"
         />
 
         <Metric
           label="Needs retry"
-          value={String(status?.failed || 0)}
+          value={status ? String(status.failed ?? 0) : "Unavailable"}
           detail="Failed processing records"
           tone="negative"
         />
 
         <Metric
           label="Stale"
-          value={String(status?.stale || 0)}
+          value={status ? String(status.stale ?? 0) : "Unavailable"}
           detail="Records reported as stale"
         />
       </div>
 
       <h3 className="intake-section-title">Connector health</h3><p className="intake-section-help">Connection status and the last successful sync are shown separately.</p>
+      {!connectors && <p role="status">{refreshingStatus ? "Loading connector health..." : "Connector health is unavailable. Use Refresh status to retry."}</p>}
+      {connectors && !Object.keys(connectors.connectors || {}).length && <p>No connectors were reported by this service.</p>}
       <div className="connector-status-grid">
         {Object.entries(connectors?.connectors || {}).map(([source, item]) => (
           <article className="intake-connector" key={source}>
             <header><h4>{source.replace(/^vicidial_/, "").toUpperCase()}</h4><span className={`intake-health-badge ${item.database_status === "ok" ? "ok" : "attention"}`}>{item.database_status === "ok" ? "Database connected" : "Check database"}</span></header>
             <dl><div><dt>Recording server</dt><dd>{item.recording_server_status || "Not reported"}</dd></div><div><dt>Last successful sync</dt><dd>{item.last_successful_sync ? new Date(item.last_successful_sync).toLocaleString() : "No successful sync reported"}</dd></div></dl>
+            {item.error && <p className="intake-connector-error">A connector error was reported. Expand Connector details to inspect it.</p>}
             <details><summary>Connector details</summary><dl><div><dt>Source</dt><dd>{source}</dd></div><div><dt>Last attempt</dt><dd>{item.last_attempt ? new Date(item.last_attempt).toLocaleString() : "Not reported"}</dd></div></dl>{item.error && <p className="intake-connector-error">{item.error}</p>}</details>
           </article>
         ))}
       </div>
       <section className="panel intake-recent">
-        <header><div><h3>Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors?.recent_xfers?.length || 0} loaded</span></header>
+        <header><div><h3>Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors ? `${connectors.recent_xfers?.length || 0} loaded` : "Unavailable"}</span></header>
         <div className="table-wrap intake-table" role="region" aria-label="Recent transferred calls" tabIndex={0}><table><thead><tr>
           <th>Time</th><th>Dialer</th><th>Lead</th><th>Agent</th>
           <th>Campaign</th><th>Client</th><th>Team</th><th>Status</th>
@@ -484,7 +489,7 @@ function IntakePage() {
             <td>{row.team || "Unassigned"}</td><td><Badge value={row.disposition} /></td>
           </tr>)}
         </tbody></table></div>
-        {!connectors?.recent_xfers?.length && <div className="empty">No recent eligible XFER recordings found.</div>}
+        {!connectors ? <div className="empty">{refreshingStatus ? "Loading recent calls..." : "Recent call status is unavailable. Refresh status to retry."}</div> : !connectors.recent_xfers?.length && <div className="empty">No recent eligible XFER recordings found.</div>}
       </section>
     </section>
   );

@@ -21,3 +21,10 @@
 .intake-recent .intake-table { max-height:440px; overflow:auto; margin-top:16px; border:1px solid #dce2ec; border-radius:9px; }.intake-table table { min-width:850px; width:100%; border-collapse:collapse; }.intake-table th { position:sticky; top:0; z-index:1; background:#f1f4fa; }.intake-table td,.intake-table th { padding:14px; font-size:13px; text-align:left; }
 @media(max-width:900px) { .dialer-intake .intake-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }.dialer-intake .connector-status-grid { grid-template-columns:1fr; } }
 @media(max-width:500px) { .intake-connector dl { grid-template-columns:1fr; }.dialer-intake .intake-metrics { grid-template-columns:1fr; }.dialer-intake .connector-heading,.intake-connector,.dialer-intake .intake-recent { padding:16px; } }
+
+.dialer-intake .intake-status-banner { padding:18px 20px; border-radius:12px; line-height:1.65; font-size:14px; }
+.intake-last-checked { color:#53647b; font-size:12px; margin:10px 0 18px; }
+.intake-readonly { padding:14px 18px; border:1px solid #e1d5bb; background:#fff8ed; border-radius:10px; font-size:14px; color:#675134; line-height:1.6; }
+
+.dialer-intake .intake-status-banner { background:#f1f5ff; border:1px solid #dce4f7; color:#304362; }
+.dialer-intake .intake-status-banner.pipeline-error { background:#fff2f1; border-color:#efc6c2; color:#913e32; }
