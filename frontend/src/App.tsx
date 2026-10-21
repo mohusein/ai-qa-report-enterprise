@@ -388,6 +388,8 @@ function IntakePage() {
   const [loadError, setLoadError] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const syncInFlight = useRef(false);
 
   const load = async () => {
     try {
@@ -417,10 +419,11 @@ function IntakePage() {
   }, []);
 
   const syncNow = async () => {
-    if (syncing) return;
+    if (syncInFlight.current || !connectors?.manual_sync_allowed) return;
+    syncInFlight.current = true;
 
     setSyncing(true);
-    setLoadError("");
+    setSyncError("");
     setSyncMessage("");
 
     try {
@@ -429,6 +432,9 @@ function IntakePage() {
         summary?: { observed?: number; downloaded?: number; skipped?: number; failed?: number; connectors_failed?: number };
       }>("/api/v1/connectors/sync", {
         method: "POST",
+        // The child has a 240-second deadline; allow its actionable timeout reply
+        // to arrive instead of abandoning a potentially committed sync at 180s.
+        timeoutMs: 270000,
         body: JSON.stringify({ limit: 5 }),
       });
 
@@ -440,19 +446,20 @@ function IntakePage() {
         const summary = result.summary;
         const details = `${summary.observed || 0} recordings checked, ${summary.downloaded || 0} downloaded, ${summary.skipped || 0} skipped.`;
         if (summary.connectors_failed || summary.failed) {
-          setLoadError(`Sync completed with errors: ${summary.connectors_failed || 0} connectors failed; ${summary.failed || 0} recordings failed. ${details}`);
+          setSyncError(`Sync completed with errors: ${summary.connectors_failed || 0} connectors failed; ${summary.failed || 0} recordings failed. ${details}`);
         } else {
           setSyncMessage(`Sync complete. ${details}`);
         }
       } else {
-        setLoadError("Sync returned no completion summary. Check connector health before retrying.");
+        setSyncError("Sync returned no completion summary. Check connector health before retrying.");
       }
     } catch (e) {
-      setLoadError(
-        e instanceof Error ? e.message : "Sync failed"
+      setSyncError(
+        e instanceof Error ? e.message : "Sync failed. Refresh connector health before retrying; some recordings may already have synced."
       );
       setSyncMessage("");
     } finally {
+      syncInFlight.current = false;
       setSyncing(false);
     }
   };
@@ -471,23 +478,17 @@ function IntakePage() {
       />
 
 
-      <div className={`pipeline-note ${loadError ? "pipeline-error" : ""}`}>
-        <b>
-          {loadError
-            ? "Connection unavailable."
-            : syncing
-              ? "Syncing..."
-              : syncMessage || "Connected and syncing."}
-        </b>{" "}
-
-        {loadError ||
-          "Eligible transfer calls are continuously discovered, matched, transcribed, and evaluated."}
+      <div className={`pipeline-note ${syncError ? "pipeline-error" : ""}`} role={syncError ? "alert" : "status"}>
+        <b>{syncing ? "Syncing..." : syncError ? "Sync needs attention." : syncMessage || (loadError ? "Intake status unavailable." : "Connected and syncing.")}</b>{" "}
+        {syncError || (!syncMessage && !loadError && "Eligible transfer calls are continuously discovered, matched, transcribed, and evaluated.")}
       </div>
+      {loadError && <p className="form-error" role="alert">{loadError} Refresh status to check connector health.</p>}
 
       <div className="connector-heading">
         <h3>Connector health</h3>
 
         <div>
+          <button onClick={() => void load()} disabled={syncing}>Refresh status</button>
           {connectors?.manual_sync_allowed && <button onClick={syncNow} disabled={syncing}>
             {syncing ? "Syncing..." : "Sync now"}
           </button>}
