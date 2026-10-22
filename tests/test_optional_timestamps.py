@@ -47,6 +47,39 @@ def test_standard_transfer_grade_continues_without_timestamps():
     assert "timestamp" not in result["criteria"][0]["timestamp_evidence"][0]
 
 
+@pytest.mark.parametrize("timed", [True, False])
+@pytest.mark.parametrize("reply,expected", [("Yeah.", 7), ("Yeah, but not right now.", 5)])
+def test_complete_income_confirmation_earns_all_seven_points(timed, reply, expected):
+    from criterion_credit import finalize_question_credit
+    from test_live_question_reply_evidence import turns
+    source = turns()[2:4]
+    source[1]["text"] = reply
+    if not timed:
+        for turn in source:
+            turn.pop("start_seconds")
+            turn.pop("end_seconds")
+    item, error = validate_criterion_evidence({"criterion_id": "DEBT_INCOME", "status": "pass",
+        "points": 7, "points_earned": 5,
+        "evidence": [{"excerpt": turn["text"], "segment_index": i} for i, turn in enumerate(source)]}, source, 120)
+    assert error is None
+    result = finalize_question_credit(item)
+    assert result["points_earned"] == expected
+    if expected == 7:
+        assert result["income_credit_adjustment"]["original_points_earned"] == 5
+
+
+def test_income_completion_does_not_override_semantic_or_branch_uncertainty():
+    from criterion_credit import finalize_question_credit
+    from test_live_question_reply_evidence import turns
+    source = turns()[2:4]
+    item, error = validate_criterion_evidence({"criterion_id": "DEBT_INCOME", "status": "pass",
+        "points": 7, "points_earned": 5,
+        "evidence": [{"excerpt": turn["text"], "segment_index": i} for i, turn in enumerate(source)]}, source, 120)
+    assert error is None
+    item["semantic_validation"] = {"supported": False}
+    assert finalize_question_credit(item)["points_earned"] == 5
+
+
 @pytest.mark.parametrize("quote", ["", "invented transcript evidence", "yes"])
 def test_missing_invented_and_unanchored_short_evidence_still_require_review(quote):
     result, error = validate_criterion_evidence(

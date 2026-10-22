@@ -14,6 +14,11 @@ Missing or invented quotes, ambiguous unindexed text, unsupported short replies,
 unresolved branches and semantic uncertainty still require review. Neither a
 model rationale nor a missing timestamp alone establishes a pass.
 
+A source-verified income question and an unqualified affirmative customer reply
+complete `DEBT_INCOME` and earn its full rubric weight. Qualified replies and
+unresolved branch or semantic checks do not trigger this correction. The original
+earned points are retained in `income_credit_adjustment` for review.
+
 Program grading and repair use this policy, including stored plain transcripts
 without segment timing. The standard transfer track uses the same validator.
 Existing saved grades require a separate local replay or regrade; this source
