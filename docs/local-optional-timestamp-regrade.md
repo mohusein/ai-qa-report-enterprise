@@ -15,7 +15,9 @@ passes from rationale prose. This is evidence revalidation, not a new model
 assessment of uncertain meaning.
 
 Each changed evaluation has an exact original snapshot in `GradeHistory`.
-Partial credit remains partial; final outcomes use the existing score rules.
+Partial credit remains partial unless a verified complete income exchange proves
+the full income requirement was met; its previous credit is retained in the audit.
+Final outcomes use the existing score rules.
 Other unresolved criteria continue to block an overall numeric score while
 recovered criteria retain their earned points.
 

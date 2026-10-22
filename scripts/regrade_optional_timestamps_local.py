@@ -19,13 +19,20 @@ TIMING_CODES = {"excerpt_mismatch", "missing_positive_evidence", "empty_or_inval
 
 
 def prior_decision(item):
+    income_completion = (item.get("criterion_id") == "DEBT_INCOME"
+                         and item.get("status") in {"pass", "partial"}
+                         and item.get("evidence_verified") is True
+                         and isinstance(item.get("points_earned"), (int, float))
+                         and 0 < item["points_earned"] < item.get("points", 0))
+    if not income_completion and item.get("status") != "review_required":
+        return None
     validation = item.get("evidence_validation") or {}
     reason = " ".join(str(item.get(key) or "") for key in
                       ("evidence_validation_reason", "evidence_validation_warning"))
     code = item.get("evidence_validation_code") or validation.get("code")
-    if code not in TIMING_CODES and "timestamp" not in reason.lower():
+    if not income_completion and code not in TIMING_CODES and "timestamp" not in reason.lower():
         return None
-    status = item.get("pre_validation_status") or validation.get("original_status")
+    status = item["status"] if income_completion else item.get("pre_validation_status") or validation.get("original_status")
     if status not in {"pass", "partial", "fail"} or item.get("branch_blockers"):
         return None
     semantic = item.get("semantic_validation")
@@ -33,7 +40,7 @@ def prior_decision(item):
         return None
     if item.get("rule_validation", {}).get("status") == "unresolved":
         return None
-    quote = item.get("original_evidence") or item.get("unverified_evidence")
+    quote = item.get("evidence") if income_completion else item.get("original_evidence") or item.get("unverified_evidence")
     if not quote:
         return None
     candidate = {**item, "status": status, "result": status.upper(), "evidence": quote}
@@ -48,8 +55,6 @@ def regrade(grade, segments, transcript, duration, validate, finalize, determine
     result = copy.deepcopy(grade)
     changes = []
     for index, item in enumerate(result.get("criteria", [])):
-        if str(item.get("status") or "").lower() != "review_required":
-            continue
         candidate = prior_decision(item)
         if candidate is None:
             continue
@@ -58,6 +63,9 @@ def regrade(grade, segments, transcript, duration, validate, finalize, determine
             continue
         validated = finalize(validated)
         if validated["status"] == "review_required":
+            continue
+        if (validated["status"] == item.get("status")
+                and validated["points_earned"] == item.get("points_earned")):
             continue
         result["criteria"][index] = validated
         changes.append({"criterion_id": item.get("criterion_id") or item.get("key"),
@@ -140,8 +148,7 @@ def main():
         if not isinstance(grade, dict):
             conn.execute("INSERT INTO Audit VALUES (?,?)", (evaluation_id, "missing_grade"))
             continue
-        if not any(prior_decision(item) for item in grade.get("criteria", [])
-                   if item.get("status") == "review_required"):
+        if not any(prior_decision(item) for item in grade.get("criteria", [])):
             totals["no_recoverable_saved_decision"] += 1
             conn.execute("INSERT INTO Audit VALUES (?,?)", (evaluation_id, "no_recoverable_saved_decision"))
             continue
@@ -172,7 +179,8 @@ def main():
                          (evaluation_id, original, json.dumps(local_row, ensure_ascii=False), json.dumps(changes)))
             conn.execute("INSERT INTO GradeHistory VALUES (?,?)", (evaluation_id, original))
             gained = sum(x["points_after"] - x["points_before"] for x in changes)
-            totals["criteria_resolved"] += len(changes)
+            totals["criteria_updated"] += len(changes)
+            totals["criteria_resolved"] += sum(x["before_status"] == "review_required" for x in changes)
             totals["points_restored"] += gained
             outcomes[after["overall_status"]] += 1
             changed_calls.append({"evaluation_id": evaluation_id, "before": row["overall_status"],
