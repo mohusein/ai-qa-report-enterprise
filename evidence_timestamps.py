@@ -32,7 +32,7 @@ def format_timestamp(start: float, end: float) -> str:
         hours, seconds = divmod(seconds, 3600)
         minutes, seconds = divmod(seconds, 60)
         return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
-    return f"{clock(start)}â€“{clock(end)}"
+    return f"{clock(start)}–{clock(end)}"
 
 
 def normalize_segments(
