@@ -397,6 +397,10 @@ INGESTION_WORKER_POLL_SECONDS = int(os.getenv("INGESTION_WORKER_POLL_SECONDS", "
 INGESTION_WORKER_CONCURRENCY = max(
     1, int(os.getenv("INGESTION_WORKER_CONCURRENCY", "3"))
 )
+# Independent stages prevent slow transcription from starving ready grading work.
+INGESTION_GRADING_CONCURRENCY = max(
+    1, int(os.getenv("INGESTION_GRADING_CONCURRENCY", str(INGESTION_WORKER_CONCURRENCY)))
+)
 CALL_GROUP_GAP_MINUTES = max(0, int(os.getenv("CALL_GROUP_GAP_MINUTES", "5")))
 CALL_GROUP_QUIET_MINUTES = max(0, int(os.getenv("CALL_GROUP_QUIET_MINUTES", "5")))
 LOCAL_AUDIO_RETENTION_DAYS = int(os.getenv("LOCAL_AUDIO_RETENTION_DAYS", "7"))

@@ -329,12 +329,16 @@ class GroupHeartbeat(RecordingHeartbeat):
 # Uses a concurrency to process multiple recordings instead of one at a time.
 def process_downloaded_batch(
     limit: int = INGESTION_WORKER_BATCH_SIZE,
+    *, stage: str = "all", initialize: bool = True,
 ) -> dict[str, Any]:
+    if stage not in {"all", "transcription", "grading", "backup"}:
+        raise ValueError("stage must be all, transcription, grading, or backup")
     stale_seconds: float = float(INGESTION_WORKER_STALE_MINUTES) * 60
     if not math.isfinite(stale_seconds) or stale_seconds <= 0:
         raise ValueError("INGESTION_WORKER_STALE_MINUTES must be positive")
     heartbeat_interval: float = min(30.0, stale_seconds / 3.0)
-    init_db()
+    if initialize:
+        init_db()
 
     # Main connection is used for claiming the batch and later group grading.
     conn = get_connection()
@@ -353,7 +357,7 @@ def process_downloaded_batch(
             conn,
             limit,
             INGESTION_WORKER_MAX_ATTEMPTS,
-        )
+        ) if stage in {"all", "transcription"} else []
 
         stats: dict[str, int] = {
             "selected": len(rows),
@@ -919,7 +923,7 @@ def process_downloaded_batch(
                 finally:
                     group_conn.close()
 
-        groups: list[Any] = claim_ready_groups(conn, limit)
+        groups: list[Any] = claim_ready_groups(conn, limit) if stage in {"all", "grading"} else []
         grading_workers: int = min(10, len(groups))
 
         if grading_workers > 0:
@@ -947,8 +951,9 @@ def process_downloaded_batch(
                 group_heartbeat.stop()
 
         # Drain completed recordings using the backup function's public limit.
-        backup_stats: dict[str, int] = backup_pending_recordings(
-            conn, limit=max(1, limit * 10)
+        backup_stats: dict[str, int] = (
+            backup_pending_recordings(conn, limit=max(1, limit * 10))
+            if stage in {"all", "backup"} else {"selected": 0, "backed_up": 0, "failed": 0}
         )
 
         stats["backups_selected"] = backup_stats["selected"]

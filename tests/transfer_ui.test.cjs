@@ -6,7 +6,7 @@ const ts = require('../frontend/node_modules/typescript');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../frontend/src/TransferQa.tsx'), 'utf8');
 const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function harness({ canReview = true, fail = false, missing = false, listFail = false, summaryFail = false, segments = [], recordings = [] } = {}) {
+function harness({ canReview = true, fail = false, missing = false, listFail = false, summaryFail = false, segments = [], recordings = [], backlog = {} } = {}) {
   const cells = [], effects = [], calls = []; let index = 0;
   const hooks = {
     useState(initial) { const i = index++; if (!(i in cells)) cells[i] = initial; return [cells[i], value => { cells[i] = typeof value === 'function' ? value(cells[i]) : value; }]; },
@@ -15,7 +15,7 @@ function harness({ canReview = true, fail = false, missing = false, listFail = f
   };
   const jsx = (type, props) => ({ type, props });
   const api = async (url, options = {}) => {
-    if(url.endsWith('/summary')) { if(summaryFail) throw Error('Summary unavailable'); return {pass_count:502,fail_count:28,total_candidates:3237,confirmed_xfer:3138}; }
+    if(url.endsWith('/summary')) { if(summaryFail) throw Error('Summary unavailable'); return {pass_count:502,fail_count:28,total_candidates:3237,confirmed_xfer:3138,...backlog}; }
     calls.push({ url, options });
     if (url.startsWith('/api/v1/transfer-workspace/calls?') && listFail) throw Error('QA service unavailable');
     if (url.startsWith('/api/v1/transfer-workspace/calls?')) return { items: [{ evaluation_id: 7, agent_name: 'Alex', review_status: 'needs_review' }], total: 26 };
@@ -188,4 +188,17 @@ test('Refresh calls also reloads the open finalized decisions report', async () 
   const before=h.nodes(tree,n=>n.type==='TransferQaReport')[0].props.refreshKey;
   h.button(tree,'Refresh calls').props.onClick();tree=h.render();
   assert.equal(h.nodes(tree,n=>n.type==='TransferQaReport')[0].props.refreshKey,before+1);
+});
+
+
+test('transfer page distinguishes PASS from total processed and explains the adjudication backlog',async()=>{
+ const h=harness({backlog:{finalized:530,blocked:2709,awaiting_adjudication:2645}});
+ const tree=await h.ready();
+ const status=h.nodes(tree,n=>n.type==='p'&&n.props.role==='status')[0];
+ const text=JSON.stringify(status);
+ assert.match(text,/530/);assert.match(text,/2,709/);assert.match(text,/2,645/);
+ assert.match(text,/not the number of calls processed/);
+ assert.match(text,/increasing worker concurrency alone will not resolve/);
+ const pass=h.nodes(tree,n=>n.props?.['data-transfer-count']==='pass_count')[0];
+ assert.equal(pass.props.children,'502');
 });

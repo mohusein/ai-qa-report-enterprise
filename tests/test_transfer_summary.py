@@ -38,3 +38,21 @@ def test_source_failure_is_visible_without_fake_counts():
 def test_invalid_counts_are_rejected():
     with patch('urllib.request.urlopen',return_value=response({'pass_count':-1,'fail_count':28,'total_candidates':3237,'confirmed_xfer':3138})):
         with pytest.raises(HTTPException):workspace.load_transfer_summary()
+
+
+def test_summary_exposes_completion_and_adjudication_backlog_without_promoting_passes():
+    counts = dict(pass_count=502, fail_count=28, total_candidates=3239, confirmed_xfer=3138,
+                  finalized=530, blocked=2709, blocker_counts={"awaiting_adjudication":2645})
+    with patch('urllib.request.urlopen', return_value=response(counts)):
+        value = workspace.load_transfer_summary()
+    assert value['pass_count'] == 502
+    assert value['finalized'] == 530
+    assert value['blocked'] == 2709
+    assert value['awaiting_adjudication'] == 2645
+
+
+def test_invalid_backlog_counts_are_rejected():
+    counts = dict(pass_count=502, fail_count=28, total_candidates=3239, confirmed_xfer=3138,
+                  finalized=530, blocked=-1)
+    with patch('urllib.request.urlopen', return_value=response(counts)):
+        with pytest.raises(HTTPException): workspace.load_transfer_summary()

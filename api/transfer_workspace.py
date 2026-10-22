@@ -43,6 +43,13 @@ def load_transfer_summary():
             report = json.loads(payload)
             source = report['summary']
             result = {key: source[key] for key in ('pass_count', 'fail_count', 'total_candidates', 'confirmed_xfer')}
+            # Keep completion and evidence backlog visible alongside PASS/FAIL.
+            for key in ('finalized', 'blocked'):
+                if key in source:
+                    result[key] = source[key]
+            blockers = source.get('blocker_counts', {})
+            if 'awaiting_adjudication' in blockers:
+                result['awaiting_adjudication'] = blockers['awaiting_adjudication']
             if any(type(value) is not int or value < 0 for value in result.values()):
                 raise ValueError('Invalid summary counts')
         except Exception as exc:
