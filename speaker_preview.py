@@ -141,6 +141,8 @@ class SpeakerPreviews:
                     from speaker_roles import bind_customer_identity, recover_source_named_roles
                     result = recover_source_named_roles(result, participant)
                     result = bind_customer_identity(result, participant)
+                    from context_speaker_roles import infer_context_roles
+                    result = infer_context_roles(result, participant)
                     segments = canonicalize_segments(result.get('timestamps', []))
                     duration = result.get('duration_seconds')
                     if not segments or not isinstance(duration, (int,float)) or duration <= 0:
