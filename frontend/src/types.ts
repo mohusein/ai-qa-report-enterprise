@@ -77,6 +77,12 @@ export type Recording = {
   playback_token?: string;
 };
 export type Criterion = {
+  evidence_type?: string;
+  evidence_validation_code?: string;
+  evidence_validation_warning?: string;
+  evidence_validation_reason?: string;
+  branch_blockers?: Record<string, { rationale?: string; validation_code?: string }>;
+
   points?: number;
   points_earned?: number | null;
   points_available?: number;

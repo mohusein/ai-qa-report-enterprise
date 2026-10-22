@@ -1,3 +1,4 @@
+import { evidenceStatusText } from "./EvidenceStatus";
 import { helpForLabel } from "./tooltipHelp";
 import Trend from "./VolumeTrend";
 import CriterionPoints, { criterionStatus } from "./CriterionPoints";
@@ -954,7 +955,7 @@ function Drawer({
                         <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
                         <span><b>{evidence.speaker || "Unknown Speaker"}</b> — “{evidence.excerpt}”</span>
                       </div>
-                    )) : <p>{criterion.evidence_type === "ABSENCE" ? (criterion.reason || "Required statement was not found in the complete transcript.") : "No validated timestamped evidence recorded."}</p>}
+                    )) : <p className="evidence-status">{evidenceStatusText(criterion)}</p>}
                   </details>
                 ))
               ) : (
