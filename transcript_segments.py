@@ -107,6 +107,8 @@ def canonicalize_segments(raw_segments: Any) -> list[dict]:
                         "start_seconds": start,
                         "end_seconds": end,
                         "confidence": raw.get("confidence"),
+                        **({"contextual_role": {**raw["contextual_role"], "grading_authorized": False}}
+                           if isinstance(raw.get("contextual_role"), dict) and raw["contextual_role"] else {}),
                         "words": (
                             raw["words"]
                             if isinstance(raw.get("words"), list)
