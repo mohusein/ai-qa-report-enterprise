@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { Dashboard, MetricPoint } from "./types";
 import "./dashboardInsights.css";
+import { helpForLabel } from "./tooltipHelp";
 
 type View = "quality" | "people" | "campaigns" | "calibrations" | "activity";
 const views: Array<[View, string]> = [["quality", "Quality & outcomes"], ["people", "People"], ["campaigns", "Campaigns & clients"], ["calibrations", "Calibrations"], ["activity", "Activity"]];
@@ -10,6 +11,11 @@ export function dashboardDateRange(days: number, now = new Date()) {
   const start = new Date(now); start.setDate(start.getDate() - days + 1);
   const localDate = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
   return { date_from: localDate(start), date_to: localDate(now) };
+}
+
+export function latestAvailableRange(days: number, latest: string) {
+  const [year, month, day] = latest.split("-").map(Number);
+  return dashboardDateRange(days, new Date(year, month - 1, day, 12));
 }
 
 type Props = {
@@ -37,6 +43,7 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
   const hasDateRange = hasFrom || hasTo;
   const rangeDescription = hasFrom && hasTo ? `${dateFrom} through ${dateTo}`
     : hasFrom ? `From ${dateFrom}` : hasTo ? `Through ${dateTo}` : "All available dates";
+  const available = !loading && !error ? dashboard.available_date_range : null;
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next = index;
     if (event.key === "ArrowRight") next = (index + 1) % views.length;
@@ -56,8 +63,9 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
       </div>
     </header>
     <div className="dashboard-insights-scope"><span>{activeFilterCount ? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter" : "filters"}` : "All available records"} · Filters apply to every view</span><span>Average audio <strong>{loading ? "Updating…" : error ? "Unavailable" : duration}</strong></span></div>
+    <div className="dashboard-insights-scope"><span>Selected dates: {rangeDescription}</span>{available && <span>Available evaluated calls: {available.date_from} through {available.date_to}</span>}</div>
     <div className="dashboard-insights-tabs" role="tablist" aria-label="Dashboard insight views">
-      {views.map(([key, label], index) => <button type="button" role="tab" key={key} id={`dashboard-tab-${key}`} aria-selected={view === key} aria-controls={`dashboard-panel-${key}`} tabIndex={view === key ? 0 : -1} ref={element => { tabs.current[index] = element; }} onKeyDown={event => moveTab(event, index)} onClick={() => setView(key)}>{label}</button>)}
+      {views.map(([key, label], index) => <button type="button" role="tab" data-help={helpForLabel(label, "tab")} key={key} id={`dashboard-tab-${key}`} aria-selected={view === key} aria-controls={`dashboard-panel-${key}`} tabIndex={view === key ? 0 : -1} ref={element => { tabs.current[index] = element; }} onKeyDown={event => moveTab(event, index)} onClick={() => setView(key)}>{label}</button>)}
     </div>
     <section className="dashboard-insights-panel" id={`dashboard-panel-${view}`} role="tabpanel" aria-labelledby={`dashboard-tab-${view}`} tabIndex={0}>
       {loading ? <div className="dashboard-insights-request" role="status"><span className="insights-loading-mark" aria-hidden="true" /><div><h3>Loading {views.find(([key]) => key === view)?.[1].toLowerCase()}…</h3><p>Updating results for the selected filters.</p></div></div>
@@ -67,6 +75,8 @@ export default function DashboardInsights({ dashboard, activeFilterCount, dateFr
             <p>{rangeDescription}</p>
             <p>{hasDateRange ? "No evaluations were found in this date range with the current filters. Older calls may be available."
               : "Try adjusting the campaign, agent, team, or other filters."}</p>
+            {available && <><p>The latest matching evaluated call is dated {available.date_to}. Choose a range ending on that date:</p>
+              <div className="dashboard-date-presets">{[7, 30].map(days => <button type="button" key={days} onClick={() => onDates(latestAvailableRange(days, available.date_to))}>Latest available {days} days</button>)}</div></>}
             {hasDateRange && <button type="button" onClick={() => onDates(null)}>View all dates</button>}
           </div>
         </div>

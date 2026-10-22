@@ -8,6 +8,7 @@ function load(file, suffix = '') {
   const cells = []; let cursor = 0;
   const jsx = (type, props) => ({type, props});
   const scope = {exports:{}, require(name) {
+    if (name === './tooltipHelp') return load('frontend/src/tooltipHelp.ts').exports;
     if (name === 'react/jsx-runtime') return {jsx,jsxs:jsx};
     if (name === 'react') return {useState(initial) {
       const index = cursor++;

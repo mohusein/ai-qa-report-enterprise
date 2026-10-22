@@ -8,7 +8,7 @@ function load(file, suffix='') {
   const cells=[];let cursor=0;
   const jsx=(type,props)=>({type,props});
   const hooks={useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});}};
-  const scope={exports:{},Date,require(name){if(name==='react')return hooks;if(name==='react/jsx-runtime')return{jsx,jsxs:jsx};return{};}};
+  const scope={exports:{},Date,require(name){if(name==='./tooltipHelp')return load('frontend/src/tooltipHelp.ts').exports;if(name==='react')return hooks;if(name==='react/jsx-runtime')return{jsx,jsxs:jsx};return{};}};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8')+suffix,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,scope);
   return {exports:scope.exports,render(fn,props){cursor=0;return fn(props);}};
 }
@@ -124,4 +124,33 @@ test('empty totals never mask loading, errors, or unscored evaluations',()=>{
  }
  const h=load('frontend/src/DashboardInsights.tsx');const tree=h.render(h.exports.default,{...props,dashboard:{...dashboard,summary:{total:5,average_score:null}}});
  assert.ok(nodes(tree).find(n=>n.type==='quality'));assert.doesNotMatch(JSON.stringify(tree),/No evaluated calls match these filters/);
+});
+
+
+test('historical date recovery is explicit and anchors ranges to the latest matching call',()=>{
+ const h=load('frontend/src/DashboardInsights.tsx');const selected=[];
+ const input={...props,dateFrom:'2026-10-16',dateTo:'2026-10-22',dashboard:{...dashboard,summary:{total:0},available_date_range:{date_from:'2026-08-19',date_to:'2026-09-16'}},onDates:r=>selected.push(r)};
+ const tree=h.render(h.exports.default,input);
+ for(const days of [7,30]) nodes(tree).find(n=>n.type==='button'&&Array.isArray(n.props.children)&&n.props.children.join('')===`Latest available ${days} days`).props.onClick();
+ assert.equal(selected[0].date_from,'2026-09-10');assert.equal(selected[0].date_to,'2026-09-16');
+ assert.equal(selected[1].date_from,'2026-08-18');assert.equal(selected[1].date_to,'2026-09-16');
+ for(const extra of [{loading:true},{error:'Offline'},{dashboard:{...input.dashboard,available_date_range:null}}]){
+  assert.equal(nodes(h.render(h.exports.default,{...input,...extra})).filter(n=>n.type==='button'&&[n.props.children].flat().join('').startsWith('Latest available')).length,0);
+ }
+ const leap=h.exports.latestAvailableRange(7,'2024-03-01');assert.equal(leap.date_from,'2024-02-24');
+ const year=h.exports.latestAvailableRange(30,'2026-01-03');assert.equal(year.date_from,'2025-12-05');
+});
+
+
+test('Performance and Insights section links and headings carry explicit help independent of section numbers',()=>{
+ const h=load('frontend/src/PerformanceInsights.tsx');
+ const tree=h.render(h.exports.default,{dashboard,quality:null,outcomes:null,breakdowns:null,activeFilterCount:0,loading:false,onRefresh(){}});
+ const links=nodes(tree).filter(n=>n.type==='a');
+ assert.equal(links.length,3);
+ for(const link of links){
+  assert.ok(link.props['data-help'].length>40);
+  const heading=nodes(tree).find(n=>n.props?.id===link.props.href.slice(1)+'-title');
+  assert.equal(heading.props['data-help'],link.props['data-help']);assert.equal(heading.props.tabIndex,0);
+ }
+ assert.match(links[1].props['data-help'],/agent, team, campaign, client, and dialer/);
 });

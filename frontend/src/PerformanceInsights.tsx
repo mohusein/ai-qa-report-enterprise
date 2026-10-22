@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { Dashboard } from "./types";
 import "./performanceInsights.css";
+import { helpForLabel } from "./tooltipHelp";
 
 type Props = {
   dashboard: Dashboard;
@@ -27,20 +28,20 @@ export default function PerformanceInsights({ dashboard, quality, outcomes, brea
       <span>Filters apply to every section</span>
     </div>
     <nav className="insights-section-links" aria-label="Performance sections">
-      <a href="#insights-quality">Quality &amp; outcomes <span>01</span></a>
-      <a href="#insights-people">People &amp; campaigns <span>02</span></a>
-      <a href="#insights-calibrations">Calibrations <span>03</span></a>
+      <a href="#insights-quality" data-help={helpForLabel("Quality & outcomes")}>Quality &amp; outcomes <span>01</span></a>
+      <a href="#insights-people" data-help={helpForLabel("People & campaigns")}>People &amp; campaigns <span>02</span></a>
+      <a href="#insights-calibrations" data-help={helpForLabel("Calibrations")}>Calibrations <span>03</span></a>
     </nav>
     <section id="insights-quality" className="insights-section" aria-labelledby="insights-quality-title">
-      <div className="insights-section-heading"><span>01</span><div><h2 id="insights-quality-title">Quality &amp; outcomes</h2><p>QA scores, pass and review trends, and call dispositions.</p></div></div>
+      <div className="insights-section-heading"><span>01</span><div><h2 id="insights-quality-title" tabIndex={0} data-help={helpForLabel("Quality & outcomes")}>Quality &amp; outcomes</h2><p>QA scores, pass and review trends, and call dispositions.</p></div></div>
       <div className="insights-quality-grid">{quality}{outcomes}</div>
     </section>
     <section id="insights-people" className="insights-section" aria-labelledby="insights-people-title">
-      <div className="insights-section-heading"><span>02</span><div><h2 id="insights-people-title">Agents, teams &amp; campaigns</h2><p>Compare evaluated-call volume. Expand a ranking to see every result.</p></div></div>
+      <div className="insights-section-heading"><span>02</span><div><h2 id="insights-people-title" tabIndex={0} data-help={helpForLabel("People & campaigns")}>Agents, teams &amp; campaigns</h2><p>Compare evaluated-call volume. Expand a ranking to see every result.</p></div></div>
       <div className="insights-breakdowns">{breakdowns}</div>
     </section>
     <section id="insights-calibrations" className="insights-section" aria-labelledby="insights-calibrations-title">
-      <div className="insights-section-heading"><span>03</span><div><h2 id="insights-calibrations-title">Calibration results</h2><p>Dialer-specific grading results for the same selected calls.</p></div></div>
+      <div className="insights-section-heading"><span>03</span><div><h2 id="insights-calibrations-title" tabIndex={0} data-help={helpForLabel("Calibrations")}>Calibration results</h2><p>Dialer-specific grading results for the same selected calls.</p></div></div>
       <div className="insights-calibrations">
         {dashboard.calibrations.map(item => <article className="insights-calibration" key={item.dialer}>
           <header><div><span className="insights-dialer">{item.dialer.replaceAll("_", " ")}</span><h3>{item.program} calibration</h3></div><p><strong>{item.evaluated.toLocaleString()}</strong> evaluated calls</p></header>

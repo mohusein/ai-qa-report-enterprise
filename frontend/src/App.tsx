@@ -396,15 +396,15 @@ function IntakePage() {
         <div><span className="intake-kicker">CONNECTIONS &amp; SYNC</span><h3>Intake controls</h3><p>Refresh reads the latest status. Sync now requests up to 5 eligible recordings.</p></div>
 
         <div>
-          <button onClick={() => void load(true)} disabled={syncing || refreshingStatus}>{refreshingStatus ? "Refreshing status..." : "Refresh status"}</button>
-          {connectors?.manual_sync_allowed && <button onClick={syncNow} disabled={syncing || refreshingStatus}>
+          <button data-help="Read connector health and queue counts without downloading recordings or starting transcription or grading." onClick={() => void load(true)} disabled={syncing || refreshingStatus}>{refreshingStatus ? "Refreshing status..." : "Refresh status"}</button>
+          {connectors?.manual_sync_allowed && <button data-help="Request up to 5 eligible recordings from the configured connectors. This can download recordings and queue processing; availability depends on service permissions." onClick={syncNow} disabled={syncing || refreshingStatus}>
             {syncing ? "Syncing..." : "Sync now"}
           </button>}
         </div>
       </div>
       {connectors && !connectors.manual_sync_allowed && <p className="intake-readonly" role="status">Manual sync is unavailable on this service. Refresh status and inspection remain available.</p>}
 
-      <details className="intake-pipeline"><summary>How recordings reach QA</summary><div className="pipeline-steps">
+      <details className="intake-pipeline"><summary data-help="Expand the recording discovery, matching, transcription, and evaluation stages. Opening these details does not start processing.">How recordings reach QA</summary><div className="pipeline-steps">
         {[
           [
             "1",
@@ -436,7 +436,7 @@ function IntakePage() {
       </div>
 
       </details>
-      <h3 className="intake-section-title">Processing queue</h3><p className="intake-section-help">Current pipeline counts, independent of dashboard call filters.</p>
+      <h3 className="intake-section-title" tabIndex={0} data-help="System-wide processing counts, independent of dashboard filters. Hover or focus each count for its meaning.">Processing queue</h3><p className="intake-section-help">Current pipeline counts, independent of dashboard call filters.</p>
       <div className="intake-metrics">
         <Metric
           label="Processing"
@@ -464,21 +464,29 @@ function IntakePage() {
         />
       </div>
 
-      <h3 className="intake-section-title">Connector health</h3><p className="intake-section-help">Connection status and the last successful sync are shown separately.</p>
+      <h3 className="intake-section-title" tabIndex={0} data-help="Database connectivity, recording-server status, and successful synchronization are separate checks. A database connection alone does not confirm that recordings are syncing.">Connector health</h3><p className="intake-section-help">Connection status and the last successful sync are shown separately.</p>
       {!connectors && <p role="status">{refreshingStatus ? "Loading connector health..." : "Connector health is unavailable. Use Refresh status to retry."}</p>}
       {connectors && !Object.keys(connectors.connectors || {}).length && <p>No connectors were reported by this service.</p>}
       <div className="connector-status-grid">
-        {Object.entries(connectors?.connectors || {}).map(([source, item]) => (
-          <article className="intake-connector" key={source}>
-            <header><h4>{source.replace(/^vicidial_/, "").toUpperCase()}</h4><span className={`intake-health-badge ${item.database_status === "ok" ? "ok" : "attention"}`}>{item.database_status === "ok" ? "Database connected" : "Check database"}</span></header>
-            <dl><div><dt>Recording server</dt><dd>{item.recording_server_status || "Not reported"}</dd></div><div><dt>Last successful sync</dt><dd>{item.last_successful_sync ? new Date(item.last_successful_sync).toLocaleString() : "No successful sync reported"}</dd></div></dl>
+        {connectors && ["vicidial_blue", "vicidial_green", "vicidial_red"].map(source => {
+          const item = connectors.connectors?.[source];
+          const comingSoon = source !== "vicidial_blue";
+          if (comingSoon) return <article className="intake-connector" key={source}>
+            <header><h4 tabIndex={0} data-help="This dialer is planned for a future connection. Blue is the only currently connected dialer.">{source.replace(/^vicidial_/, "").toUpperCase()}</h4>
+              <span className="intake-health-badge coming-soon" tabIndex={0} data-help="Coming soon. This dialer is not currently connected; historical records may still be available elsewhere in the dashboard.">Coming soon</span></header>
+            <p>Connector integration is coming soon.</p>
+          </article>;
+          if (!item) return <article className="intake-connector" key={source}><header><h4>BLUE</h4><span className="intake-health-badge" tabIndex={0} data-help="Blue is the current dialer, but the service did not report its connection health. Refresh status to check again.">Status unavailable</span></header></article>;
+          return <article className="intake-connector" key={source}>
+            <header><h4 tabIndex={0} data-help="Blue is the only currently connected dialer. The health indicators below report its database, recording server, and synchronization separately.">{source.replace(/^vicidial_/, "").toUpperCase()}</h4><span tabIndex={0} data-help="Reports database connectivity only. Check recording-server status and the last successful sync separately." className={`intake-health-badge ${item.database_status === "ok" ? "ok" : "attention"}`}>{item.database_status === "ok" ? "Database connected" : "Check database"}</span></header>
+            <dl><div><dt tabIndex={0} data-help="The connector-reported recording-server status. Not reported means the service supplied no status; it does not confirm success.">Recording server</dt><dd>{item.recording_server_status || "Not reported"}</dd></div><div><dt tabIndex={0} data-help="When this connector last reported a successful sync. This differs from the last attempted connection.">Last successful sync</dt><dd>{item.last_successful_sync ? new Date(item.last_successful_sync).toLocaleString() : "No successful sync reported"}</dd></div></dl>
             {item.error && <p className="intake-connector-error">A connector error was reported. Expand Connector details to inspect it.</p>}
-            <details><summary>Connector details</summary><dl><div><dt>Source</dt><dd>{source}</dd></div><div><dt>Last attempt</dt><dd>{item.last_attempt ? new Date(item.last_attempt).toLocaleString() : "Not reported"}</dd></div></dl>{item.error && <p className="intake-connector-error">{item.error}</p>}</details>
-          </article>
-        ))}
+            <details><summary data-help="Inspect the connector source, last connection attempt, and reported error. Opening these details does not retry synchronization.">Connector details</summary><dl><div><dt>Source</dt><dd>{source}</dd></div><div><dt>Last attempt</dt><dd>{item.last_attempt ? new Date(item.last_attempt).toLocaleString() : "Not reported"}</dd></div></dl>{item.error && <p className="intake-connector-error">{item.error}</p>}</details>
+          </article>;
+        })}
       </div>
       <section className="panel intake-recent">
-        <header><div><h3>Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors ? `${connectors.recent_xfers?.length || 0} loaded` : "Unavailable"}</span></header>
+        <header><div><h3 tabIndex={0} data-help="Recent eligible XFER recordings reported by the connector service. These records may still be waiting for transcription or grading.">Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors ? `${connectors.recent_xfers?.length || 0} loaded` : "Unavailable"}</span></header>
         <div className="table-wrap intake-table" role="region" aria-label="Recent transferred calls" tabIndex={0}><table><thead><tr>
           <th>Time</th><th>Dialer</th><th>Lead</th><th>Agent</th>
           <th>Campaign</th><th>Client</th><th>Team</th><th>Status</th>

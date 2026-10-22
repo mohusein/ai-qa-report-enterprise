@@ -148,3 +148,22 @@ test('hovering an SVG icon still finds its enclosing action button', () => {
   assert.equal(h.popup.hidden, false); assert.match(h.popup.textContent, /current page and filters/);
   h.cleanup();
 });
+
+
+test('insight tabs explain their contents on keyboard focus and hover', () => {
+ for (const [label, expected] of [['Quality & outcomes', /scorecard/], ['People', /agent and team/], ['Campaigns & clients', /campaigns, clients, and dialers/], ['Calibrations', /partial, fail/]]) {
+  const h = harness(), tab = h.control('button', {role:'tab', 'data-help':help.helpForLabel(label, 'tab')}, label);
+  h.fire('focusin', tab); assert.equal(h.popup.hidden, false); assert.match(h.popup.textContent, expected);
+  h.fire('focusout', tab, {relatedTarget:null});h.flush();
+  h.fire('pointerover', tab); h.flush(); assert.equal(h.popup.hidden, false); assert.match(h.popup.textContent, expected);
+  h.cleanup();
+ }
+});
+
+
+test('intake queue tooltips distinguish pipeline counts from QA outcomes',()=>{
+ for(const [label,expected] of [['Processing',/independent/],['Downloaded',/waiting/],['Needs retry',/not the number/],['Stale',/recovery/]]){
+  const h=harness(),card=h.control('article',{'data-help':help.helpForLabel(label)},label);
+  h.fire('focusin',card);assert.equal(h.popup.hidden,false);assert.match(h.popup.textContent,expected);h.cleanup();
+ }
+});
