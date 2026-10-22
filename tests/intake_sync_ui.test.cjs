@@ -7,14 +7,14 @@ const source = fs.readFileSync('frontend/src/App.tsx','utf8');
 const start = source.indexOf('function IntakePage() {');
 const code = ts.transpileModule(source.slice(start,source.indexOf('// Timestamp helper',start))+'\nexports.Page=IntakePage;', {compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const flush=()=>new Promise(setImmediate);
-function harness({allowed=true,reply={summary:{observed:5,downloaded:2,skipped:3}},postError='',refreshFails=false,slow=false,statusFails=false,healthFails=false}={}) {
+function harness({allowed=true,reply={summary:{observed:5,downloaded:2,skipped:3}},postError='',refreshFails=false,slow=false,statusFails=false,healthFails=false,connectorRows={}}={}) {
  const cells=[],effects=[],calls=[];let cursor=0,posted=false,resolvePost;
  const scope={exports:{},Error,PageIntro:'PageIntro',Metric:'Metric',Badge:'Badge',
  useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},
  useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});},
  useEffect(fn){const i=cursor++;if(!cells[i]){cells[i]=true;effects.push(fn);}},
  require:()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),
- async api(url,options={}){calls.push({url,options});if(options.method==='POST'){posted=true;if(slow)await new Promise(r=>resolvePost=r);await flush();if(postError)throw Error(postError);return reply;}if(posted&&refreshFails)throw Error('Status service unavailable');if(statusFails&&url.includes('/system/status'))throw Error('Queue unavailable');if(healthFails&&url.includes('/connectors/health'))throw Error('Health unavailable');return url.includes('/connectors/health')?{manual_sync_allowed:allowed,connectors:{},recent_xfers:[]}:{queue:[]};}};
+ async api(url,options={}){calls.push({url,options});if(options.method==='POST'){posted=true;if(slow)await new Promise(r=>resolvePost=r);await flush();if(postError)throw Error(postError);return reply;}if(posted&&refreshFails)throw Error('Status service unavailable');if(statusFails&&url.includes('/system/status'))throw Error('Queue unavailable');if(healthFails&&url.includes('/connectors/health'))throw Error('Health unavailable');return url.includes('/connectors/health')?{manual_sync_allowed:allowed,connectors:connectorRows,recent_xfers:[]}:{queue:[]};}};
  vm.runInNewContext(code,scope);
  const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...nodes(tree.props?.children)];
  const render=()=>{cursor=0;const tree=scope.exports.Page();while(effects.length)effects.shift()();return tree;};
@@ -46,4 +46,19 @@ test('missing connector health hides sync and distinguishes unavailable recent c
  assert.equal(h.button(tree),undefined);assert.match(text,/Recent call status is unavailable/);
  assert.doesNotMatch(text,/No recent eligible XFER recordings found/);
  assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
+
+
+test('only Blue shows live connector health; Red and Green are coming soon even with historical errors',async()=>{
+ const h=harness({connectorRows:{vicidial_blue:{database_status:'ok',recording_server_status:'ok'},vicidial_red:{database_status:'error',error:'old red error'},vicidial_green:{database_status:'ok'}}});
+ const tree=await h.ready(),cards=h.nodes(tree).filter(n=>n.type==='article'&&n.props.className==='intake-connector');
+ assert.equal(cards.length,3);
+ assert.match(JSON.stringify(cards[0]),/Database connected/);
+ for(const card of cards.slice(1)) { const text=JSON.stringify(card);assert.match(text,/Coming soon/);assert.doesNotMatch(text,/Database connected|Check database|old red error/); }
+ assert.equal(h.calls.filter(c=>c.options.method==='POST').length,0);
+});
+
+test('unreported Blue health is unavailable rather than a fabricated connection',async()=>{
+ const h=harness();const tree=await h.ready();assert.match(JSON.stringify(tree),/Status unavailable/);
+ assert.equal(h.nodes(tree).filter(n=>n.props?.className==='intake-health-badge coming-soon').length,2);
 });

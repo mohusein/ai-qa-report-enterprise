@@ -10,7 +10,7 @@ import os
 import re
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -704,10 +704,22 @@ def dashboard(
         matches(row, raw_disposition, "raw_disposition"),
         matches(row, canonical_disposition, "canonical_disposition"),
         matches(row, disposition_resolution_status, "disposition_resolution_status"),
-        (not date_from or (row.get("call_date") or "") >= date_from),
-        (not date_to or (row.get("call_date") or "") <= date_to),
         (not q or q.casefold() in " ".join(str(row.get(k) or "") for k in ("agent", "client", "campaign", "dialer")).casefold()),
     ))]
+    # Coverage follows the other filters, but remains available when dates match no calls.
+    available_dates = []
+    for row in rows:
+        if str(row.get("raw_disposition") or "").upper() != "XFER":
+            continue
+        try:
+            available_dates.append(date.fromisoformat(str(row.get("call_date") or "")).isoformat())
+        except ValueError:
+            continue
+    available_date_range = ({"date_from": min(available_dates), "date_to": max(available_dates)}
+                            if available_dates else None)
+    rows = [row for row in rows
+            if (not date_from or (row.get("call_date") or "") >= date_from)
+            and (not date_to or (row.get("call_date") or "") <= date_to)]
     qa_rows = [row for row in rows if str(row.get("raw_disposition") or "").upper() == "XFER"]
     total = len(qa_rows)
     passing = sum(row.get("overall_status") == "PASS" for row in qa_rows)
@@ -730,6 +742,7 @@ def dashboard(
         day = (row.get("call_date") or row.get("call_timestamp") or "unknown")[:10]
         trend[day] = trend.get(day, 0) + 1
     return {
+        "available_date_range": available_date_range,
         "sample_data": False, "summary": {
             "total": total, "pass_rate": round(passing / total * 100, 1) if total else 0,
             "fail_rate": round(fail / total * 100, 1) if total else 0,

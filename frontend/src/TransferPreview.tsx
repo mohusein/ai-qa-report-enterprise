@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import TransferQa from "./TransferQa";
+import PageTooltips from "./PageTooltips";
 import "./styles.css";
 import { api } from "./api";
 
@@ -17,5 +18,6 @@ function Workspace() {
 }
 
 createRoot(document.getElementById("root")!).render(<React.StrictMode>
+  <PageTooltips />
   <Workspace />
 </React.StrictMode>);

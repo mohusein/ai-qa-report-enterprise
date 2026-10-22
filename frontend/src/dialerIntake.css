@@ -28,3 +28,5 @@
 
 .dialer-intake .intake-status-banner { background:#f1f5ff; border:1px solid #dce4f7; color:#304362; }
 .dialer-intake .intake-status-banner.pipeline-error { background:#fff2f1; border-color:#efc6c2; color:#913e32; }
+
+.intake-health-badge.coming-soon { background:#eef0fb; color:#5146ad; }

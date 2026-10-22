@@ -1,3 +1,4 @@
+import { helpForLabel } from "./tooltipHelp";
 import Trend from "./VolumeTrend";
 import CriterionPoints from "./CriterionPoints";
 import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters, ReviewQueueShortcut } from "./CallFilters";
@@ -116,18 +117,20 @@ function Metric({
   value,
   detail,
   tone = "",
+  help = true,
 }: {
   label: string;
   value: string;
   detail: string;
   tone?: string;
+  help?: boolean;
 }) {
   const icons: Record<string, string> = {
     "Evaluated calls": "✓", "Pass rate": "↗", "Needs review": "!",
     "Recordings found": "◉", "Average audio duration": "◷",
   };
   return (
-    <article className={`metric-card ${tone}`}>
+    <article className={`metric-card ${tone}`} data-help={help ? helpForLabel(label) : undefined} tabIndex={help ? 0 : undefined}>
       <div className="metric-title"><span className="metric-icon" aria-hidden="true">{icons[label] || "◆"}</span><p>{label}</p></div>
       <strong>{value}</strong>
       <span>{detail}</span>
@@ -393,15 +396,15 @@ function IntakePage() {
         <div><span className="intake-kicker">CONNECTIONS &amp; SYNC</span><h3>Intake controls</h3><p>Refresh reads the latest status. Sync now requests up to 5 eligible recordings.</p></div>
 
         <div>
-          <button onClick={() => void load(true)} disabled={syncing || refreshingStatus}>{refreshingStatus ? "Refreshing status..." : "Refresh status"}</button>
-          {connectors?.manual_sync_allowed && <button onClick={syncNow} disabled={syncing || refreshingStatus}>
+          <button data-help="Read connector health and queue counts without downloading recordings or starting transcription or grading." onClick={() => void load(true)} disabled={syncing || refreshingStatus}>{refreshingStatus ? "Refreshing status..." : "Refresh status"}</button>
+          {connectors?.manual_sync_allowed && <button data-help="Request up to 5 eligible recordings from the configured connectors. This can download recordings and queue processing; availability depends on service permissions." onClick={syncNow} disabled={syncing || refreshingStatus}>
             {syncing ? "Syncing..." : "Sync now"}
           </button>}
         </div>
       </div>
       {connectors && !connectors.manual_sync_allowed && <p className="intake-readonly" role="status">Manual sync is unavailable on this service. Refresh status and inspection remain available.</p>}
 
-      <details className="intake-pipeline"><summary>How recordings reach QA</summary><div className="pipeline-steps">
+      <details className="intake-pipeline"><summary data-help="Expand the recording discovery, matching, transcription, and evaluation stages. Opening these details does not start processing.">How recordings reach QA</summary><div className="pipeline-steps">
         {[
           [
             "1",
@@ -433,7 +436,7 @@ function IntakePage() {
       </div>
 
       </details>
-      <h3 className="intake-section-title">Processing queue</h3><p className="intake-section-help">Current pipeline counts, independent of dashboard call filters.</p>
+      <h3 className="intake-section-title" tabIndex={0} data-help="System-wide processing counts, independent of dashboard filters. Hover or focus each count for its meaning.">Processing queue</h3><p className="intake-section-help">Current pipeline counts, independent of dashboard call filters.</p>
       <div className="intake-metrics">
         <Metric
           label="Processing"
@@ -461,21 +464,29 @@ function IntakePage() {
         />
       </div>
 
-      <h3 className="intake-section-title">Connector health</h3><p className="intake-section-help">Connection status and the last successful sync are shown separately.</p>
+      <h3 className="intake-section-title" tabIndex={0} data-help="Database connectivity, recording-server status, and successful synchronization are separate checks. A database connection alone does not confirm that recordings are syncing.">Connector health</h3><p className="intake-section-help">Connection status and the last successful sync are shown separately.</p>
       {!connectors && <p role="status">{refreshingStatus ? "Loading connector health..." : "Connector health is unavailable. Use Refresh status to retry."}</p>}
       {connectors && !Object.keys(connectors.connectors || {}).length && <p>No connectors were reported by this service.</p>}
       <div className="connector-status-grid">
-        {Object.entries(connectors?.connectors || {}).map(([source, item]) => (
-          <article className="intake-connector" key={source}>
-            <header><h4>{source.replace(/^vicidial_/, "").toUpperCase()}</h4><span className={`intake-health-badge ${item.database_status === "ok" ? "ok" : "attention"}`}>{item.database_status === "ok" ? "Database connected" : "Check database"}</span></header>
-            <dl><div><dt>Recording server</dt><dd>{item.recording_server_status || "Not reported"}</dd></div><div><dt>Last successful sync</dt><dd>{item.last_successful_sync ? new Date(item.last_successful_sync).toLocaleString() : "No successful sync reported"}</dd></div></dl>
+        {connectors && ["vicidial_blue", "vicidial_green", "vicidial_red"].map(source => {
+          const item = connectors.connectors?.[source];
+          const comingSoon = source !== "vicidial_blue";
+          if (comingSoon) return <article className="intake-connector" key={source}>
+            <header><h4 tabIndex={0} data-help="This dialer is planned for a future connection. Blue is the only currently connected dialer.">{source.replace(/^vicidial_/, "").toUpperCase()}</h4>
+              <span className="intake-health-badge coming-soon" tabIndex={0} data-help="Coming soon. This dialer is not currently connected; historical records may still be available elsewhere in the dashboard.">Coming soon</span></header>
+            <p>Connector integration is coming soon.</p>
+          </article>;
+          if (!item) return <article className="intake-connector" key={source}><header><h4>BLUE</h4><span className="intake-health-badge" tabIndex={0} data-help="Blue is the current dialer, but the service did not report its connection health. Refresh status to check again.">Status unavailable</span></header></article>;
+          return <article className="intake-connector" key={source}>
+            <header><h4 tabIndex={0} data-help="Blue is the only currently connected dialer. The health indicators below report its database, recording server, and synchronization separately.">{source.replace(/^vicidial_/, "").toUpperCase()}</h4><span tabIndex={0} data-help="Reports database connectivity only. Check recording-server status and the last successful sync separately." className={`intake-health-badge ${item.database_status === "ok" ? "ok" : "attention"}`}>{item.database_status === "ok" ? "Database connected" : "Check database"}</span></header>
+            <dl><div><dt tabIndex={0} data-help="The connector-reported recording-server status. Not reported means the service supplied no status; it does not confirm success.">Recording server</dt><dd>{item.recording_server_status || "Not reported"}</dd></div><div><dt tabIndex={0} data-help="When this connector last reported a successful sync. This differs from the last attempted connection.">Last successful sync</dt><dd>{item.last_successful_sync ? new Date(item.last_successful_sync).toLocaleString() : "No successful sync reported"}</dd></div></dl>
             {item.error && <p className="intake-connector-error">A connector error was reported. Expand Connector details to inspect it.</p>}
-            <details><summary>Connector details</summary><dl><div><dt>Source</dt><dd>{source}</dd></div><div><dt>Last attempt</dt><dd>{item.last_attempt ? new Date(item.last_attempt).toLocaleString() : "Not reported"}</dd></div></dl>{item.error && <p className="intake-connector-error">{item.error}</p>}</details>
-          </article>
-        ))}
+            <details><summary data-help="Inspect the connector source, last connection attempt, and reported error. Opening these details does not retry synchronization.">Connector details</summary><dl><div><dt>Source</dt><dd>{source}</dd></div><div><dt>Last attempt</dt><dd>{item.last_attempt ? new Date(item.last_attempt).toLocaleString() : "Not reported"}</dd></div></dl>{item.error && <p className="intake-connector-error">{item.error}</p>}</details>
+          </article>;
+        })}
       </div>
       <section className="panel intake-recent">
-        <header><div><h3>Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors ? `${connectors.recent_xfers?.length || 0} loaded` : "Unavailable"}</span></header>
+        <header><div><h3 tabIndex={0} data-help="Recent eligible XFER recordings reported by the connector service. These records may still be waiting for transcription or grading.">Recent transferred calls</h3><p>Recent eligible recordings reported by the connector health service.</p></div><span>{connectors ? `${connectors.recent_xfers?.length || 0} loaded` : "Unavailable"}</span></header>
         <div className="table-wrap intake-table" role="region" aria-label="Recent transferred calls" tabIndex={0}><table><thead><tr>
           <th>Time</th><th>Dialer</th><th>Lead</th><th>Agent</th>
           <th>Campaign</th><th>Client</th><th>Team</th><th>Status</th>
@@ -650,13 +661,13 @@ function RegradePage() {
     {!capabilities && <p role="status">Checking regrading availability…</p>}
     {capabilities?.runner_ready && <p role="status">{job.runner_suspended ? "Existing work is suspended. Use Resume to continue it or Stop to cancel the remaining work." : "Regrade runner ready. Jobs started here will be processed automatically."}</p>}
     <div className="summary-grid" aria-busy={loading}>
-      <RegradeHint metric label="Eligible" text="Calls selected for the displayed job, out of all evaluated calls recorded when it was created. This is not a fresh eligibility preview."><Metric label="Eligible" value={loading && !job.job_id ? "—" : String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} /></RegradeHint>
-      <RegradeHint metric label="Progress" text="Percentage of job items finished, including completed, skipped, failed, and review-required calls. 100% does not mean every call passed QA."><Metric label="Progress" value={`${job.progress_percentage || 0}%`} detail={job.status.replaceAll("_", " ")} /></RegradeHint>
-      <RegradeHint metric label="Completed" text="Calls successfully regraded. This is processing completion, not the number of QA PASS results. Calls needing human review are counted separately."><Metric label="Completed" value={String(count("completed"))} detail={`${count("review_required")} review required`} /></RegradeHint>
-      <RegradeHint metric end label="Failed" text="Calls whose regrade attempt failed. Queued calls are waiting; processing calls are currently being worked on. Retry failed queues failed attempts again."><Metric label="Failed" value={String(count("failed"))} detail={`${count("queued")} queued · ${count("processing")} processing`} /></RegradeHint>
+      <RegradeHint metric label="Eligible" text="Calls selected for the displayed job, out of all evaluated calls recorded when it was created. This is not a fresh eligibility preview."><Metric help={false} label="Eligible" value={loading && !job.job_id ? "—" : String(job.eligible_recordings || 0)} detail={`of ${job.total_recordings || 0} recordings`} /></RegradeHint>
+      <RegradeHint metric label="Progress" text="Percentage of job items finished, including completed, skipped, failed, and review-required calls. 100% does not mean every call passed QA."><Metric help={false} label="Progress" value={`${job.progress_percentage || 0}%`} detail={job.status.replaceAll("_", " ")} /></RegradeHint>
+      <RegradeHint metric label="Completed" text="Calls successfully regraded. This is processing completion, not the number of QA PASS results. Calls needing human review are counted separately."><Metric help={false} label="Completed" value={String(count("completed"))} detail={`${count("review_required")} review required`} /></RegradeHint>
+      <RegradeHint metric end label="Failed" text="Calls whose regrade attempt failed. Queued calls are waiting; processing calls are currently being worked on. Retry failed queues failed attempts again."><Metric help={false} label="Failed" value={String(count("failed"))} detail={`${count("queued")} queued · ${count("processing")} processing`} /></RegradeHint>
     </div>
     <section className="panel">
-      <div className="connector-heading"><h3>Regrade controls</h3><RegradeHint label="Refresh status" end text="Read the latest counts, job status, permissions, and runner availability. This does not start or restart a regrade. The page also checks job progress automatically."><button onClick={() => void refresh()} disabled={loading || !!busy}>{loading ? "Refreshing…" : "Refresh status"}</button></RegradeHint></div>
+      <div className="connector-heading"><h3>Regrade controls</h3><RegradeHint marker={false} label="Refresh status" end text="Read the latest counts, job status, permissions, and runner availability. This does not start or restart a regrade. The page also checks job progress automatically."><button onClick={() => void refresh()} disabled={loading || !!busy}>{loading ? "Refreshing…" : "Refresh status"}</button></RegradeHint></div>
       <p>Run and validate a representative sample before starting the complete eligible population.</p>
       {job.job_id && <p>Job #{job.job_id} · {job.status.replaceAll("_", " ")}</p>}
       <div className="regrade-count-fields">
@@ -675,12 +686,12 @@ function RegradePage() {
       {count("cancelled") > 0 && <p>{count("cancelled").toLocaleString()} calls cancelled. Saved regrade results are retained.</p>}
 
       <div className="review-actions" aria-busy={!!busy}>
-        <RegradeHint label="Start sample" text={tip("Queue a representative sample of up to 12 eligible XFER calls within your selected count, across calibrations and previous results. Use it to check grading before a full run.", runnerUnavailable || (active ? "A job is already running or paused. Finish or stop it before starting another." : quantityError))}><button className="primary" disabled={!canRun || active || !!quantityError} onClick={() => void run("sample")}>{busy === "sample" ? "Starting sample…" : "Start sample"}</button></RegradeHint>
-        <RegradeHint label="Pause" text={tip("Stop taking new calls from this job. A call already processing may finish; queued work is kept for Resume.", unavailable || (!job.job_id ? "There is no job to pause." : job.status !== "running" ? "Pause is available only while a job is running." : ""))}><button disabled={!writable || !job.job_id || job.status !== "running"} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button></RegradeHint>
-        <RegradeHint label="Stop" text={tip("Stop this job and cancel its remaining queued calls. Saved grades and audit history are kept. A call already processing may finish. A stopped job cannot be resumed; start a new job to regrade remaining calls.", unavailable || (!job.job_id || !active ? "There is no running or paused job to stop." : ""))}><button className="regrade-stop" disabled={!writable || !job.job_id || !active} onClick={() => void run("stop")}>{busy === "stop" ? "Stopping…" : "Stop"}</button></RegradeHint>
-        <RegradeHint label="Resume" text={tip("Continue the same paused job from its remaining queue, without creating a new job.", runnerUnavailable || (!job.job_id ? "There is no job to resume." : !resumable ? "Resume is available only for paused or suspended work." : ""))}><button disabled={!canRun || !job.job_id || !resumable} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button></RegradeHint>
-        <RegradeHint label="Retry failed" text={tip("Queue only failed calls in this job for another attempt. Completed calls are not queued again.", runnerUnavailable || (!job.job_id ? "There is no job to retry." : job.status === "stopped" ? "Stopped jobs cannot be retried. Start a new job instead." : !count("failed") ? "This job has no failed calls." : job.status === "running" ? "Pause the job before retrying failed calls." : ""))}><button disabled={!canRun || !job.job_id || !count("failed") || job.status === "running" || job.status === "stopped"} onClick={() => void run("retry_failed")}>{busy === "retry_failed" ? "Queueing retries…" : "Retry failed"}</button></RegradeHint>
-        <RegradeHint end label="Start full regrade" text={tip("Queue your selected number of eligible XFER calls not yet graded with this grading version. Choose All available to run the complete pool. Calls are processed automatically using the configured grading provider, and previous grades remain in audit history. Grading uses API credits.", runnerUnavailable || (active ? "A job is already running or paused. Finish or stop it before starting another." : quantityError))}><button disabled={!canRun || active || !!quantityError} onClick={() => void run("full")}>{busy === "full" ? "Starting regrade…" : "Start full regrade"}</button></RegradeHint>
+        <RegradeHint marker={false} label="Start sample" text={tip("Queue a representative sample of up to 12 eligible XFER calls within your selected count, across calibrations and previous results. Use it to check grading before a full run.", runnerUnavailable || (active ? "A job is already running or paused. Finish or stop it before starting another." : quantityError))}><button className="primary" disabled={!canRun || active || !!quantityError} onClick={() => void run("sample")}>{busy === "sample" ? "Starting sample…" : "Start sample"}</button></RegradeHint>
+        <RegradeHint marker={false} label="Pause" text={tip("Stop taking new calls from this job. A call already processing may finish; queued work is kept for Resume.", unavailable || (!job.job_id ? "There is no job to pause." : job.status !== "running" ? "Pause is available only while a job is running." : ""))}><button disabled={!writable || !job.job_id || job.status !== "running"} onClick={() => void run("pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button></RegradeHint>
+        <RegradeHint marker={false} label="Stop" text={tip("Stop this job and cancel its remaining queued calls. Saved grades and audit history are kept. A call already processing may finish. A stopped job cannot be resumed; start a new job to regrade remaining calls.", unavailable || (!job.job_id || !active ? "There is no running or paused job to stop." : ""))}><button className="regrade-stop" disabled={!writable || !job.job_id || !active} onClick={() => void run("stop")}>{busy === "stop" ? "Stopping…" : "Stop"}</button></RegradeHint>
+        <RegradeHint marker={false} label="Resume" text={tip("Continue the same paused job from its remaining queue, without creating a new job.", runnerUnavailable || (!job.job_id ? "There is no job to resume." : !resumable ? "Resume is available only for paused or suspended work." : ""))}><button disabled={!canRun || !job.job_id || !resumable} onClick={() => void run("resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button></RegradeHint>
+        <RegradeHint marker={false} label="Retry failed" text={tip("Queue only failed calls in this job for another attempt. Completed calls are not queued again.", runnerUnavailable || (!job.job_id ? "There is no job to retry." : job.status === "stopped" ? "Stopped jobs cannot be retried. Start a new job instead." : !count("failed") ? "This job has no failed calls." : job.status === "running" ? "Pause the job before retrying failed calls." : ""))}><button disabled={!canRun || !job.job_id || !count("failed") || job.status === "running" || job.status === "stopped"} onClick={() => void run("retry_failed")}>{busy === "retry_failed" ? "Queueing retries…" : "Retry failed"}</button></RegradeHint>
+        <RegradeHint marker={false} end label="Start full regrade" text={tip("Queue your selected number of eligible XFER calls not yet graded with this grading version. Choose All available to run the complete pool. Calls are processed automatically using the configured grading provider, and previous grades remain in audit history. Grading uses API credits.", runnerUnavailable || (active ? "A job is already running or paused. Finish or stop it before starting another." : quantityError))}><button disabled={!canRun || active || !!quantityError} onClick={() => void run("full")}>{busy === "full" ? "Starting regrade…" : "Start full regrade"}</button></RegradeHint>
       </div>
       {(job.runner_error || (capabilities?.writes_enabled && capabilities.runner_ready === false)) && <p className="form-error" role="alert">{job.runner_error || capabilities?.reason || "The regrade runner is not ready. Refresh status shortly."}</p>}
       {(error || actionError) && <p className="form-error" role="alert">{error || actionError}</p>}
@@ -822,7 +833,7 @@ function Drawer({
             <p className="eyebrow">RECORDING DETAIL</p>
             <h2>{item?.client || item?.agent_name || "Evaluation"}</h2>
           </div>
-          <button className="icon-button" onClick={close}>
+          <button className="icon-button" aria-label="Close evaluation" onClick={close}>
             ×
           </button>
         </header>
@@ -1053,7 +1064,7 @@ function QaAssistant({ filters, page, evaluationId, onOpenEvaluation }: {
     {open ? <section className="assistant-panel" role="dialog" aria-label="QA Assistant">
       <header><span className="assistant-mark">✦</span><div><b>QA Assistant</b><small>{mode} · Read-only</small></div><button onClick={() => setOpen(false)} aria-label="Minimize assistant">—</button><button onClick={() => setOpen(false)} aria-label="Close assistant">×</button></header>
       <div className="assistant-messages">
-        {!messages.length && <div className="assistant-welcome"><span>✦</span><h3>How can I help?</h3><p>I’ll use the current dashboard filters and only approved read-only data.</p><div>{QUICK_PROMPTS.map((prompt) => <button key={prompt} onClick={() => send(prompt)}>{prompt}</button>)}</div></div>}
+        {!messages.length && <div className="assistant-welcome"><span>✦</span><h3>How can I help?</h3><p>I’ll use the current dashboard filters and only approved read-only data.</p><div>{QUICK_PROMPTS.map((prompt) => <button key={prompt} data-help="Send this suggested question to the QA assistant using the current filters. This may consume provider API credits." onClick={() => send(prompt)}>{prompt}</button>)}</div></div>}
         {messages.map((message, index) => <article className={`assistant-message ${message.role}`} key={`${message.role}-${index}`}><p>{message.content}</p>{message.sources?.length ? <footer>{message.sources.map((source, sourceIndex) => source.evaluation_id ? <button key={sourceIndex} onClick={() => onOpenEvaluation(source.evaluation_id!)}>Open evaluation {source.evaluation_id}</button> : <span key={sourceIndex}>{source.calls_analyzed ?? 0} records · {source.dialer && source.dialer !== "all" ? source.dialer : "current filters"}</span>)}</footer> : null}</article>)}
         {loading && <div className="assistant-loading"><i/><i/><i/><span>Analyzing approved QA data…</span></div>}
         {error && <div className="assistant-error">{error}</div>}<div ref={endRef}/>

@@ -171,6 +171,7 @@ export type ConnectorHealth = {
 };
 export type MetricPoint = { label: string; count: number };
 export type Dashboard = {
+  available_date_range?: { date_from: string; date_to: string } | null;
   sample_data: boolean;
   summary: {
     total: number;
