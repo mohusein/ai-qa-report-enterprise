@@ -287,6 +287,94 @@ def locate_excerpt(
         "seek_seconds": seek,
     }]
 
+def _amount_tokens(value: object) -> tuple[str, ...]:
+    """Whole numeric turns only; normalize grouping, never arithmetic or units."""
+    if not isinstance(value, str):
+        return ()
+    number = r"(?:\d{1,3}(?:\s*,\s*\d{3})+|\d{4,})(?:\.\d{1,2})?"
+    chunk = rf"\$?\s*({number})"
+    if not re.fullmatch(rf"\s*{chunk}(?:[.?!\s]+{chunk})*[.?!\s]*", value):
+        return ()
+    return tuple(re.sub(r"[\s,]", "", match.group(1))
+                 for match in re.finditer(chunk, value))
+
+
+def _reviewed_amount_context(index: int, usable: dict[int, dict],
+                             segments: list[dict]) -> list[dict]:
+    """Return source question/customer/optional echo, without assigning meaning."""
+    current = usable.get(index)
+    previous = usable.get(index - 1)
+    if current is None or previous is None:
+        return []
+    if current["speaker_role"] == "agent":
+        # An echo is agent evidence, not independent customer confirmation.
+        if previous["speaker_role"] not in {"customer", "homeowner"}:
+            return []
+        context = _reviewed_amount_context(index - 1, usable, segments)
+        if not context:
+            return []
+        if current["speaker_id"] != context[0]["speaker_id"]:
+            return []
+        amounts = _amount_tokens(current["text"])
+        customer_amounts = _amount_tokens(previous["text"])
+        if (len(customer_amounts) != 1 or not amounts
+                or any(amount != customer_amounts[0] for amount in amounts)):
+            return []
+    elif current["speaker_role"] in {"customer", "homeowner"}:
+        question = _spoken(previous["text"])
+        if (previous["speaker_role"] != "agent"
+                or len(_amount_tokens(current["text"])) != 1
+                or not re.search(r"\bhow much\b.*\b(?:debt|balance|owe|loan)\b", question)):
+            return []
+        context = [previous]
+    else:
+        return []
+    source = (current["ingestion_id"], current["recording_id"])
+    if (segments[index].get("speaker_role_reviewed") is not True
+            or segments[index - 1].get("speaker_role_reviewed") is not True
+            or not any(v not in (None, "") for v in source)
+            or source != (previous["ingestion_id"], previous["recording_id"])
+            or not current["speaker_id"] or not previous["speaker_id"]
+            or current["speaker_id"] == previous["speaker_id"]
+            or not 0 <= current["start"] - previous["end"] <= 15):
+        return []
+    return context + [current]
+
+
+def locate_reviewed_amount(entry: dict, segments: list[dict], duration: object) -> list[dict]:
+    """Locate an unambiguous complete numeric turn in a reviewed debt exchange."""
+    requested = _amount_tokens(entry.get("excerpt"))
+    if not requested:
+        return []
+    usable = {s["_source_index"]: s for s in normalize_segments(segments, duration)}
+    explicit = "amount_turn_index" in entry
+    if explicit and type(entry["amount_turn_index"]) is not int:
+        return []
+    matches = []
+    for index, turn in usable.items():
+        if explicit and index != entry["amount_turn_index"]:
+            continue
+        if _amount_tokens(turn["text"]) != requested:
+            continue
+        context = _reviewed_amount_context(index, usable, segments)
+        if context:
+            matches.append(context)
+    if len(matches) != 1:
+        return []
+    context = matches[0]
+    def evidence(turn):
+        return {"start_seconds": turn["start"], "end_seconds": turn["end"],
+                "timestamp": format_timestamp(turn["start"], turn["end"]),
+                "speaker": turn["speaker"], "speaker_id": turn["speaker_id"],
+                "speaker_role": turn["speaker_role"], "confidence": turn["confidence"],
+                "excerpt": turn["text"], "ingestion_id": turn["ingestion_id"],
+                "recording_id": turn["recording_id"],
+                "seek_seconds": turn["recording_start_seconds"]}
+    return [{**evidence(context[-1]), "amount_turn_index": context[-1]["_source_index"],
+             "evidence_match_method": "reviewed_debt_amount_turn",
+             "amount_context": [evidence(turn) for turn in context[:-1]]}]
+
+
 def _review_result(
     item: dict,
     message: str,
@@ -450,10 +538,19 @@ def validate_criterion_evidence(
     evidence: list[dict] = []
     for index, entry in enumerate(excerpts):
         anchored = any(k in entry for k in ("turn_index", "question_turn_index", "question_excerpt"))
-        located: list[dict] = (locate_reviewed_reply(entry, segments, duration) if anchored
-                              else locate_excerpt(entry["excerpt"], segments, duration))
-        if not located and not anchored and index > 0:
+        amount_anchored = "amount_turn_index" in entry
+        if anchored and amount_anchored:
+            located: list[dict] = []
+        elif amount_anchored:
+            located = locate_reviewed_amount(entry, segments, duration)
+        elif anchored:
+            located = locate_reviewed_reply(entry, segments, duration)
+        else:
+            located = locate_excerpt(entry["excerpt"], segments, duration)
+        if not located and not anchored and not amount_anchored and index > 0:
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
+        if not located and not anchored and not amount_anchored:
+            located = locate_reviewed_amount(entry, segments, duration)
         if not located:
             return _review_result(
                 item,
