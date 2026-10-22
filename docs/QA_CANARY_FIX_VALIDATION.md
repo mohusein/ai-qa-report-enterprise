@@ -67,5 +67,7 @@ were produced. Do not recommend a full regrade or deployment based on this run.
   an unchanged `origin/main` source copy in its own working directory. This is
   not presented as a clean full-suite pass. Windows sandbox socket restrictions
   initially blocked API TestClient startup; the suite was rerun with socket access.
+- Final broad run: 933 passed, 3 skipped, 1 deselected (the separately reproduced
+  manual-sync failure). Disposable PostgreSQL recovery/budget run: 28 passed.
 - The completed isolated canary was stopped. Production frontend and original
   worker remained on the previous revision, `bff56d8`.
