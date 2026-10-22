@@ -132,3 +132,77 @@ def test_debt_prompt_describes_request_and_disqualification_boundaries_only_for_
     assert "customer refusal alone does not justify partial or fail" in prompt
     assert "Do not invent eligibility thresholds" in prompt
     assert "DEBT decision boundaries" not in _prompt(PROFILES["VA"], transcript, metadata, "COMPLETE_CALL")
+
+def completed_failed_loan_fixture():
+    metadata, previous, answers = fixture()
+    source = metadata['timestamp_segments']
+    question = source[2]
+    question['text'] = 'And then do you have any personal loans or payday loans, anything like that?'
+    source.insert(3, dict(question, start=26, end=27, text='No.', speaker='Customer',
+                          speaker_id='c', speaker_role='homeowner'))
+    previous[2], error = validate_criterion_evidence(dict(
+        criterion_id='DEBT_UNSECURED_LOAN_AMOUNT', status='fail',
+        rationale='The collateral-backed mortgage, auto, and solar exclusions were omitted.',
+        evidence=question['text']), source, 100)
+    assert error is None
+    item, error = validate_criterion_evidence(dict(criterion_id='DEBT_EMAIL', status='review_required',
+        evidence=source[6]['text']), source, 100)
+    assert error is None
+    return metadata, previous, answers, item
+
+
+def test_email_sequence_accepts_completed_negative_loan_exchange_preserving_failure():
+    metadata, previous, answers, item = completed_failed_loan_fixture()
+    before = copy.deepcopy((metadata, previous, answers, item))
+    result = validate_debt_decision(item, previous, answers, metadata, 100)
+    assert result['status'] == 'pass'
+    proof = result['rule_validation']['completion_evidence'][0]
+    assert proof['criterion_status'] == 'fail'
+    assert proof['evidence'][0]['speaker_role'] == 'homeowner'
+    assert proof['evidence'][0]['excerpt'] == 'No.'
+    assert proof['evidence'][0]['question_context']['speaker_role'] == 'agent'
+    assert previous[2]['status'] == 'fail'
+    assert (metadata, previous, answers, item) == before
+
+
+@pytest.mark.parametrize('change', [
+    'qualified_no', 'positive_answer', 'unknown_role', 'same_voice', 'wrong_source',
+    'unreviewed_reply', 'unreviewed_question', 'late_reply', 'zero_duration',
+    'different_question', 'missing_question_evidence', 'unverified_failure',
+    'pending_failure', 'wrong_question_time', 'other_failed_criterion',
+    'email_before_reply', 'unknown_branch', 'intervening_turn',
+])
+def test_failed_loan_completion_requires_exact_reviewed_source_bound_negative_exchange(change):
+    metadata, previous, answers, item = completed_failed_loan_fixture()
+    source = metadata['timestamp_segments']; question, reply = source[2:4]
+    if change == 'qualified_no': reply['text'] = 'No, except one personal loan.'
+    elif change == 'positive_answer': reply['text'] = 'Yes.'
+    elif change == 'unknown_role': reply['speaker_role'] = 'unknown'
+    elif change == 'same_voice': reply['speaker_id'] = 'a'
+    elif change == 'wrong_source': reply['recording_id'] = 'other'
+    elif change == 'unreviewed_reply': reply['speaker_role_reviewed'] = False
+    elif change == 'unreviewed_question': question['speaker_role_reviewed'] = False
+    elif change == 'late_reply': reply.update(start=45, end=46)
+    elif change == 'zero_duration': reply['end'] = reply['start']
+    elif change == 'different_question': question['text'] = 'Do you have any loans or income?'
+    elif change == 'missing_question_evidence': previous[2]['evidence'] = []
+    elif change == 'unverified_failure': previous[2]['evidence_verified'] = False
+    elif change == 'pending_failure': previous[2]['status'] = 'review_required'
+    elif change == 'wrong_question_time': previous[2]['evidence'][0]['end_seconds'] = 24
+    elif change == 'other_failed_criterion': previous[1]['status'] = 'fail'
+    elif change == 'email_before_reply': source[6].update(start=25.5, end=26.5)
+    elif change == 'unknown_branch': answers['current_enrollment']['value'] = 'unknown'
+    elif change == 'intervening_turn': source.insert(3, dict(reply, start=25.1, end=25.2, text='Unclear'))
+    result = validate_debt_decision(item, previous, answers, metadata, 100)
+    assert result['status'] != 'pass'
+    assert previous[2]['status'] in {'fail', 'review_required'}
+
+def test_completed_failed_enquiry_does_not_grant_eligibility():
+    metadata, previous, answers, _ = completed_failed_loan_fixture()
+    item, error = validate_criterion_evidence(dict(criterion_id='DEBT_DISQUALIFICATION_ACCURACY',
+        status='pass', evidence=metadata['timestamp_segments'][-1]['text']), metadata['timestamp_segments'], 100)
+    assert error is None
+    result = validate_debt_decision(item, previous, answers, metadata, 100)
+    assert result['status'] == 'review_required'
+    assert result['rule_validation']['code'] == 'disqualification_rule_not_established'
+    assert previous[2]['status'] == 'fail'
