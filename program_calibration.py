@@ -148,7 +148,7 @@ def _prompt(
     call_type: str,
 ) -> str:
     segments_json: str = json.dumps(
-        [dict(segment, turn_index=index) for index, segment in
+        [dict(segment, segment_index=index, turn_index=index) for index, segment in
          enumerate(metadata.get("timestamp_segments") or [])],
         default=str,
     )
@@ -338,7 +338,7 @@ Return evidence as an array of objects.
 
 Example:
 "evidence": [
-  {{"excerpt": "exact words from the timestamped segment"}}
+  {{"excerpt": "exact words from the timestamped segment", "segment_index": 0}}
 ]
 
 The server resolves exact excerpts against authoritative stored Whisper
@@ -347,8 +347,10 @@ segment timestamps.
 For ordinary excerpts, include segment_index with the supplied zero-based turn
 index when the same words occur more than once. The excerpt must still match
 within that exact stored segment. An index is a location, never proof of a role.
-Use null for unused index/context fields; use the reviewed reply format below
-for brief answers. Do not provide both segment_index and reviewed reply indexes.
+For ordinary quotes, return only excerpt and segment_index (null if no index
+is needed). Do not include turn_index or question fields in an ordinary quote.
+Use the separate reviewed exchange format below for brief answers. Never mix
+ordinary segment_index with reviewed exchange indexes in the same object.
 
 For a short or repeated CUSTOMER reply in independently reviewed turns,
 bind the complete reply to the immediately preceding original-agent question:
@@ -491,9 +493,11 @@ Return exactly one object with this structure:
     {{
       "criterion_id": "EXACT_CRITERION_ID",
       "status": "pass",
+      "points_earned": {profile.criteria[0].points},
       "evidence": [
         {{
-          "excerpt": "exact transcript excerpt"
+          "excerpt": "exact transcript excerpt",
+          "segment_index": 0
         }}
       ],
       "rationale": "Short factual explanation."
