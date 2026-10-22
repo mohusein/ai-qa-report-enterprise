@@ -1,5 +1,6 @@
 """FastAPI service for calls, evaluations, reviews, and pipeline health."""
 from __future__ import annotations
+from criterion_credit import question_credit
 
 import json
 import hashlib
@@ -492,6 +493,13 @@ def _scorecard_summary(rows):
                 "count": 0, "passed": 0, "partial": 0, "failed": 0,
                 "review": 0,
             })
+            credit_status, earned = question_credit(criterion)
+            weight = criterion.get("points", criterion.get("points_available"))
+            # Legacy unweighted results retain their existing fraction.
+            fraction = (earned / weight if earned is not None and weight else
+                        {"pass": 1, "partial": .5}.get(status, 0) if weight is None else 0)
+            item["credit"] = item.get("credit", 0) + fraction
+            status = credit_status if weight is not None else ("pass" if status == "partial" else status)
             item["count"] += 1
             if status == "pass":
                 item["passed"] += 1
@@ -504,7 +512,7 @@ def _scorecard_summary(rows):
     result = []
     for item in questions.values():
         item["percent"] = round(
-            ((item["passed"] + item["partial"] * 0.5) / item["count"]) * 100, 1
+            (item.pop("credit", 0) / item["count"]) * 100, 1
         ) if item["count"] else 0
         result.append(item)
     return sorted(result, key=lambda item: (item["percent"], item["question"]))

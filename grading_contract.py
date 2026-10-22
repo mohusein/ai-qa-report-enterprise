@@ -23,9 +23,10 @@ def response_format(profile):
                            'properties': branches, 'required': list(branches)},
         'criteria': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
             'properties': {'criterion_id': {'type': 'string', 'enum': [c.criterion_id for c in profile.criteria]},
-                           'status': {'type': 'string', 'enum': ['pass', 'partial', 'fail', 'not_applicable', 'review_required']},
+                           'status': {'type': 'string', 'enum': ['pass', 'fail', 'not_applicable', 'review_required']},
+                           'points_earned': {'type': ['number', 'null']},
                            'evidence': {'type': 'array', 'items': evidence},
                            'rationale': {'type': 'string'}},
-            'required': ['criterion_id', 'status', 'evidence', 'rationale']}}},
+            'required': ['criterion_id', 'status', 'points_earned', 'evidence', 'rationale']}}},
         'required': ['summary', 'branch_answers', 'criteria']}
     return {'type': 'json_schema', 'json_schema': {'name': 'calibration_grade', 'strict': True, 'schema': schema}}

@@ -17,6 +17,7 @@ from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
+from criterion_credit import finalize_question_credit
 from debt_decision_validation import validate_debt_decision
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
@@ -216,7 +217,7 @@ def _prompt(
         "still cannot count as eligible unsecured debt. A clear minimum or more-than-minimum payment "
         "answer establishes current payments without also asking the behind alternative. Avoid a second "
         "script-path deduction solely for those accepted wording differences. Give a definitive Pass or "
-        "Fail when supported, and use Partial for a supported incomplete attempt; reserve Manual review "
+        "Fail when supported; use positive earned points and Pass for a supported incomplete attempt. Reserve Manual review "
         "for actual evidence, role, branch, eligibility or completeness uncertainty. Missing mandatory "
         "disclosures and real omissions are not excused. Never invent evidence or target a pass rate. "
         "Do not treat general disinterest by a non-enrolled prospect as the enrolled-prospect "
@@ -249,7 +250,6 @@ Evaluate every supplied criterion exactly once.
 Allowed statuses:
 - pass
 - fail
-- partial
 - not_applicable
 - review_required
 
@@ -265,9 +265,12 @@ Use fail only when:
 
 Do not infer a failure merely because wording differs from an example.
 
-PARTIAL
-Use partial only when the criterion was attempted and partially satisfied,
-and the criterion can meaningfully be partially satisfied.
+EARNED POINTS
+Return points_earned for each criterion, from zero to its supplied Points weight.
+Positive earned points use pass, including 1 out of 5. Zero earned points use fail.
+Preserve the actual earned fraction; never round positive credit up to full credit.
+Use null for review_required and not_applicable. Missing or ambiguous evidence
+still requires review; a positive point claim cannot override a safeguard.
 
 NOT_APPLICABLE
 Use not_applicable only when the supplied criterion's Rule or Conditional
@@ -1174,10 +1177,14 @@ def grade_program_call(
 
         validated_item: dict = validated[0]
 
+        before_rule = validated_item
         if program == "DEBT":
             validated_item = validate_debt_decision(
                 validated_item, criteria, branch_answers, metadata, timeline_duration,
             )
+
+        if validated_item is not before_rule:
+            validated_item.pop("points_earned", None)
 
         optional_timeline: bool = (
             program in {"DEBT", "IDRDEBT"}
@@ -1261,6 +1268,14 @@ def grade_program_call(
         elif status == "review_required":
             reviews.append(entry)
 
+    # Resolve labels only after every evidence and conditional-path safeguard.
+    for entry in criteria:
+        finalize_question_credit(entry)
+    passed = [entry for entry in criteria if entry["status"] == "pass"]
+    reviews = [entry for entry in criteria if entry["status"] == "review_required"]
+    critical_failures = [entry for entry in criteria if entry["status"] == "fail" and entry.get("severity") == "critical"]
+    coaching = [entry for entry in criteria if entry.get("severity") == "coaching" and entry["status"] in {"pass", "fail"} and entry["points_earned"] < entry["points"]]
+
     applicable: list[dict] = [
         item
         for item in criteria
@@ -1268,17 +1283,7 @@ def grade_program_call(
         and item.get("points", 1) > 0
     ]
 
-    earned: float = sum(
-        float(item.get("points", 1))
-        * (
-            1
-            if item["status"] == "pass"
-            else 0.5
-            if item["status"] == "partial"
-            else 0
-        )
-        for item in applicable
-    )
+    earned: float = sum(item["points_earned"] or 0 for item in applicable)
 
     available: float = sum(
         float(item.get("points", 1))
@@ -1359,7 +1364,7 @@ def grade_program_call(
         "review_required": overall == "REVIEW_REQUIRED",
         "score_basis": (
             "Weighted applicable criteria: "
-            "pass=100%, partial=50%, fail/review=0%"
+            "saved earned points / applicable possible points; positive credit is Pass"
         ),
         "areas_of_improvement": "; ".join(
             x["description"] for x in coaching
