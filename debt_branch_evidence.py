@@ -55,3 +55,11 @@ def reviewed_branch_answer(field, supplied, segments, duration):
     return {'value': value, 'evidence': evidence,
             'rationale': 'Established from the cited complete, independently reviewed question and customer reply.',
             'validation_code': 'reviewed_branch_exchange', 'validation_status': 'verified'}
+
+
+def source_reply_supports_branch(field, value, evidence):
+    """A located short reply still has to mean the declared branch answer."""
+    replies = [quote for quote in evidence
+               if quote.get('evidence_match_method') == 'source_question_reply']
+    return all(_answer_value(field, (quote.get('question_context') or {}).get('excerpt'),
+                             quote.get('excerpt')) == value for quote in replies)

@@ -348,10 +348,19 @@ segment timestamps.
 For ordinary excerpts, include segment_index with the supplied zero-based turn
 index when the same words occur more than once. The excerpt must still match
 within that exact stored segment. An index is a location, never proof of a role.
-For ordinary quotes, return only excerpt and segment_index (null if no index
-is needed). Do not include turn_index or question fields in an ordinary quote.
-Use the separate reviewed exchange format below for brief answers. Never mix
-ordinary segment_index with reviewed exchange indexes in the same object.
+For ordinary quotes, return only excerpt and segment_index (null if unused).
+Do not include reviewed exchange fields in ordinary evidence objects.
+For ordinary live transcripts, quote
+the agent's question followed by the complete customer reply as two consecutive
+evidence objects, with segment_index for each supplied turn. This also supports
+brief replies such as "No." or "Yeah." without inventing human-review flags.
+Copy the entire reply, including qualifiers. The server verifies the adjacent
+source turns, distinct stored agent/customer voices, recording identity and
+timing. A bare short answer is insufficient. This locates words only; it does
+not independently establish compliance or resolve uncertain source attribution.
+For a short agent greeting, quote the complete stored agent turn with its
+segment_index, and also quote the introduction that supplies company/name context.
+Do not provide both segment_index and reviewed reply indexes.
 
 For a short or repeated CUSTOMER reply in independently reviewed turns,
 bind the complete reply to the immediately preceding original-agent question:
@@ -734,6 +743,12 @@ def validate_debt_branch_answers(
                         failure = validated[0] if validated else {}
                         answer.update(validation_code=failure.get("evidence_validation_code") or "branch_evidence_invalid",
                                       rationale=failure.get("evidence_validation_reason") or "The branch evidence could not be validated.")
+                    if not errors and validated:
+                        from debt_branch_evidence import source_reply_supports_branch
+                        if not source_reply_supports_branch(field, value, validated[0]["evidence"]):
+                            errors = ["branch_reply_interpretation_unresolved"]
+                            answer.update(validation_code=errors[0],
+                                          rationale="The located customer reply does not establish the declared branch answer.")
                     if not errors and validated:
                         answer = {
                             "validation_status": "verified",
