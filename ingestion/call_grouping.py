@@ -334,6 +334,7 @@ def _clock(seconds) -> str:
 def _timestamped_transcript(
     row: Any,
     offset_seconds: float,
+    *, stored_segments: list[dict] | None = None,
 ) -> tuple[str, float]:
     """Render valid stored segments in 30-second evidence windows."""
     if not math.isfinite(offset_seconds) or offset_seconds < 0:
@@ -349,7 +350,7 @@ def _timestamped_transcript(
     if not isinstance(segments, list):
         segments = []
 
-    usable: list[dict] = canonicalize_segments(segments)
+    usable: list[dict] = canonicalize_segments(segments if stored_segments is None else stored_segments)
     lines: list[str] = []
     words: list[str] = []
     window_start: float | None = None
@@ -624,6 +625,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
 
     sections = []
     combined_segments = []
+    role_refreshes = []
     recording_offset = 0.0
     audio_durations_complete = bool(rows)
     total_audio_duration = 0.0
@@ -632,12 +634,21 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         segment_number: int = (
                 row["segment_order"] or row["segment_number"] or index
         )
-        rendered, segment_duration = _timestamped_transcript(row, recording_offset)
         try:
             stored_segments = json.loads(row['transcription_segments_json'] or '[]')
         except (TypeError, json.JSONDecodeError):
             stored_segments = []
-        canonical_stored = canonicalize_segments(stored_segments)
+        try:
+            participant_metadata = json.loads(row['metadata_json'] or '{}')
+        except (TypeError, ValueError):
+            participant_metadata = {}
+        from speaker_role_evidence import refresh_stored_source_roles
+        canonical_stored, role_refresh = refresh_stored_source_roles(
+            stored_segments, participant_metadata if isinstance(participant_metadata, dict) else {})
+        if role_refresh:
+            role_refreshes.append(dict(role_refresh, ingestion_id=row['ingestion_id'], recording_id=recording_id))
+        rendered, segment_duration = _timestamped_transcript(
+            row, recording_offset, stored_segments=canonical_stored)
         for stored in canonical_stored:
             local_start: float | None = None
             local_end: float | None = None
@@ -853,6 +864,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         metadata["duplicate_recording"] = False
 
     metadata["combined_timeline_seconds"] = recording_offset
+    metadata["speaker_role_refreshes"] = role_refreshes
     metadata["audio_duration_seconds"] = (
         total_audio_duration if audio_durations_complete else None
     )

@@ -679,11 +679,29 @@ def validate_criterion_ids(items: list, profile) -> None:
             "Missing criteria: " + ", ".join(sorted(missing))
         )
 
+def debt_branch_exclusions(branch_answers):
+    enrollment = branch_answers['current_enrollment']['value']
+    comparison = branch_answers['comparison_interest']['value']
+    payment = branch_answers['payment_status']['value']
+    return {
+        'DEBT_ENROLLED_PROVIDER': enrollment == 'no',
+        'DEBT_COMPARE_INTEREST': enrollment == 'no',
+        'DEBT_ENROLLED_UNSETTLED_AMOUNT': enrollment == 'no' or (enrollment == 'yes' and comparison == 'no'),
+        'DEBT_CREDIT_CARD_AMOUNT': enrollment == 'yes',
+        'DEBT_UNSECURED_LOAN_AMOUNT': enrollment == 'yes',
+        'DEBT_PAYMENT_STATUS': enrollment == 'yes',
+        'DEBT_INCOME': enrollment == 'yes',
+        'DEBT_MONTHS_BEHIND': enrollment == 'yes' or payment == 'current',
+    }
+
+
 def validate_debt_branch_answers(
     raw_answers: object,
     segments: list[dict],
     duration: object,
 ) -> dict[str, dict]:
+    from debt_branch_evidence import reviewed_branch_answers
+    recovered = reviewed_branch_answers(segments, duration)
     allowed_values: dict[str, set[str]] = {
         "current_enrollment": {"yes", "no"},
         "comparison_interest": {"yes", "no"},
@@ -721,7 +739,9 @@ def validate_debt_branch_answers(
                         duration,
                     )
 
-                    if not errors and validated:
+                    if (not errors and validated
+                            and not all(e.get('speaker_role') in {'agent', 'banker'}
+                                        for e in validated[0]['evidence'])):
                         answer = {
                             "value": value,
                             "evidence": validated[0]["evidence"],
@@ -730,6 +750,17 @@ def validate_debt_branch_answers(
                             ).strip(),
                         }
 
+        proof = recovered.get(field)
+        supplied = raw_answers.get(field) if isinstance(raw_answers, dict) else None
+        missing = (not isinstance(supplied, dict)
+                   or (str(supplied.get('value') or 'unknown').strip().lower() == 'unknown'
+                       and not supplied.get('evidence')))
+        if proof and (proof['value'] == 'unknown'
+                      or (answer['value'] != 'unknown' and answer['value'] != proof['value'])):
+            answer = {'value': 'unknown', 'evidence': [],
+                      'rationale': 'Conflicting supported branch interpretations require review.'}
+        elif proof and missing:
+            answer = proof
         answers[field] = answer
 
     return answers
@@ -964,6 +995,9 @@ def grade_program_call(
             if program == 'DEBT':
                 verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
                     metadata.get('timestamp_segments') or [], timeline_duration)
+                # Verified exclusions need no second model opinion or quote.
+                repair_ids.difference_update(key for key, excluded in
+                    debt_branch_exclusions(verified_branches).items() if excluded)
                 enrollment = verified_branches['current_enrollment']['value']
                 missing_branch = (enrollment == 'unknown'
                     or (enrollment == 'yes' and verified_branches['comparison_interest']['value'] == 'unknown')
@@ -1047,19 +1081,7 @@ def grade_program_call(
         comparison: str = branch_answers["comparison_interest"]["value"]
         payment: str = branch_answers["payment_status"]["value"]
 
-        debt_exclusions = {
-            "DEBT_ENROLLED_PROVIDER": enrollment == "no",
-            "DEBT_COMPARE_INTEREST": enrollment == "no",
-            "DEBT_ENROLLED_UNSETTLED_AMOUNT": (
-                enrollment == "no"
-                or (enrollment == "yes" and comparison == "no")
-            ),
-            "DEBT_CREDIT_CARD_AMOUNT": enrollment == "yes",
-            "DEBT_UNSECURED_LOAN_AMOUNT": enrollment == "yes",
-            "DEBT_PAYMENT_STATUS": enrollment == "yes",
-            "DEBT_INCOME": enrollment == "yes",
-            "DEBT_MONTHS_BEHIND": payment == "current",
-        }
+        debt_exclusions = debt_branch_exclusions(branch_answers)
 
         if enrollment == "unknown":
             debt_unknown_branches.update({
@@ -1070,6 +1092,7 @@ def grade_program_call(
                 "DEBT_UNSECURED_LOAN_AMOUNT",
                 "DEBT_PAYMENT_STATUS",
                 "DEBT_INCOME",
+                "DEBT_MONTHS_BEHIND",
             })
 
         if enrollment == "yes" and comparison == "unknown":

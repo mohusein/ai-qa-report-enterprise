@@ -19,7 +19,8 @@ def test_normal_ingestion_keeps_context_evidence_without_authorizing_roles(tmp_p
     monkeypatch.setattr(httpx, 'post', lambda url, **kw: httpx.Response(
         200, json=payload, request=httpx.Request('POST', url)))
     result = transcription.RemoteWhisperTranscriptionProvider().transcribe(str(audio),
-        participant_metadata={'agent_name': 'Example, Jordan', 'agent_correlation_status': 'RESOLVED'})
+        # A different source name supplies no independent role-mapping proof.
+        participant_metadata={'agent_name': 'Example, Alex', 'agent_correlation_status': 'RESOLVED'})
     turns = canonicalize_segments(result.segments_as_dicts())
     assert turns[2]['contextual_role']['role'] == 'homeowner'
     assert turns[2]['contextual_role']['grading_authorized'] is False

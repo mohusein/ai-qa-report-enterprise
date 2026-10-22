@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import math
 
 from evidence_timestamps import locate_excerpt, normalize_segments, locate_reviewed_reply, _spoken
 from debt_eligibility_policy import reviewed_minimum_proof
@@ -107,6 +108,31 @@ def _semantic_pass(item: dict, evidence: list[dict], code: str, reason: str) -> 
                                 "policy": "debt-flexible-script-v6"},
             "model_decision": {k: item.get(k) for k in ("status", "rationale", "evidence")}}
 
+
+def _reviewed_quote(quote: dict, usable: list[dict]) -> bool:
+    """Recheck current source turns; cached/model review flags confer no authority."""
+    start, end = quote.get('start_seconds'), quote.get('end_seconds')
+    if (type(start) not in (int, float) or type(end) not in (int, float)
+            or not math.isfinite(start) or not math.isfinite(end) or end <= start):
+        return False
+    selected = [turn for turn in usable
+                if (turn['ingestion_id'], turn['recording_id']) ==
+                   (quote.get('ingestion_id'), quote.get('recording_id'))
+                and turn['start'] >= quote.get('start_seconds', float('inf'))
+                and turn['end'] <= quote.get('end_seconds', float('-inf'))]
+    if (not selected or selected[0]['start'] != quote.get('start_seconds')
+            or selected[-1]['end'] != quote.get('end_seconds')
+            or any(not t['speaker_role_reviewed'] or not t['speaker_id']
+                   or t['speaker_role'] not in {'agent', 'homeowner', 'customer', 'banker'}
+                   or t['speaker_role'] != quote.get('speaker_role')
+                   or t['speaker_id'] != quote.get('speaker_id') for t in selected)):
+        return False
+    words = _spoken(quote.get('excerpt'))
+    if not words or f' {words} ' not in ' ' + ' '.join(_spoken(t['text']) for t in selected) + ' ':
+        return False
+    context = quote.get('question_context')
+    return not context or (isinstance(context, dict) and _reviewed_quote(context, usable))
+
 def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dict,
                            metadata: dict, duration: object) -> dict:
     """Do not change weights, source roles, evidence gates or eligibility policy."""
@@ -115,7 +141,6 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
     if (metadata.get("transcript_complete") is not True
             or metadata.get("transcript_status") != "completed"
             or len(usable) != len(segments) or not usable
-            or any(segments[t["_source_index"]].get("speaker_role_reviewed") is not True for t in usable)
             or item.get("evidence_verified") is not True):
         return item
     criterion_id = item.get("criterion_id")
@@ -142,6 +167,8 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
         if len(requests) != 1:
             return item
         request = requests[0]
+        if not request['speaker_role_reviewed']:
+            return item
         evidence = locate_excerpt(request["text"], segments, duration)
         if not evidence:
             return item
@@ -176,6 +203,7 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
                     or criterion.get("evidence_verified") is not True or not quotes
                     or not any(value not in (None, "") for value in source)
                     or any((quote.get("ingestion_id"), quote.get("recording_id")) != source
+                           or not _reviewed_quote(quote, usable)
                            or quote.get("end_seconds", float("inf")) > request["start"] for quote in quotes)):
                 return _review(item, "The email request must follow the verified applicable qualification branch.",
                                "email_branch_order_unverified")

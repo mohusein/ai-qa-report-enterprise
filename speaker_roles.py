@@ -81,12 +81,24 @@ def recover_source_named_roles(result, metadata):
     audit = result.get('speaker_attribution') or {}
     if (not turns or metadata.get('agent_correlation_status') != 'RESOLVED'
             or audit.get('status') == 'verified' or audit.get('review_status') == 'reviewed'
-            or audit.get('identity_collisions')
-            or any(t.get('speaker_role') not in {None, 'unknown'} for t in turns)):
+            or audit.get('identity_collisions')):
         return result
     from metadata_speaker_roles import map_metadata_roles
     technical = [dict(turn, speaker=_speaker_identity(turn) or 'UNKNOWN') for turn in turns]
     mapped, proof = map_metadata_roles(technical, metadata, audit)
     if not proof.get('roles'):
         return result
-    return dict(result, timestamps=mapped, speaker_attribution=proof)
+    aliases = {'customer': 'homeowner', 'client': 'homeowner', 'operator': 'agent'}
+    for original, proposed in zip(turns, mapped):
+        role = aliases.get(original.get('speaker_role'), original.get('speaker_role'))
+        # Partial prior mapping must agree with the independent source proof.
+        # A reviewed unknown is also intentional: never fill it automatically.
+        if ((role not in {None, 'unknown'} and role != proposed['speaker_role'])
+                or (original.get('speaker_role_reviewed') is True
+                    and role != proposed['speaker_role'])):
+            return result
+    merged = [dict(proposed, **{k: original[k] for k in
+                  ('speaker_role', 'speaker', 'speaker_label') if k in original})
+              if original.get('speaker_role') not in {None, 'unknown'} else proposed
+              for original, proposed in zip(turns, mapped)]
+    return dict(result, timestamps=merged, speaker_attribution=proof)
