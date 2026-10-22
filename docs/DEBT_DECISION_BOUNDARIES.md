@@ -1,8 +1,9 @@
 # DEBT email and disqualification decisions
 
-These checks enforce existing DEBT rule boundaries on independently reviewed
-complete transcripts. They do not change the profile, points, pass threshold,
-approved auto-fail rules, omissions policy, or historical grades.
+These checks enforce DEBT rule boundaries on independently reviewed complete
+transcripts. Points, pass threshold, approved auto-fail rules, omissions policy,
+and historical grades remain unchanged. The subsequently approved minimum is
+versioned separately in profile v5 and documented below.
 
 ## Email: requested, not collected
 
@@ -42,6 +43,12 @@ This does not create eligibility thresholds or infer that no disqualifier exists
 because the call proceeded. To approve the remaining decision, establish the
 applicable approved qualification rule and corresponding customer evidence.
 
+The owner subsequently supplied the inclusive $10,000 minimum on October 22.
+Profile v5 can use the narrow reviewed-customer amount proof documented in
+[DEBT eligibility policy](DEBT_ELIGIBILITY_POLICY.md). Unsupported claim-only
+decisions still require review when that proof or another approved basis is
+missing; the agent's assertion alone never approves qualification.
+
 ## Local evaluation 4453
 
 Both existing captured model responses were replayed offline against the same
@@ -52,3 +59,8 @@ versus 84.34 score discrepancy is no longer emitted as a final decision.
 
 These are offline replay results, not new production grades. No new model
 requests, production database writes, regrades, or deployments are performed.
+
+Those results describe v4 before the owner clarified the amount rule. With the
+approved v5 minimum, both local 4453 replays resolve the remaining disqualification
+review and produce 13 Pass / 5 Not applicable, 100% QA Pass. Saved production
+grades remain unchanged.
