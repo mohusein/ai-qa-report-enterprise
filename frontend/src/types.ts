@@ -77,6 +77,9 @@ export type Recording = {
   playback_token?: string;
 };
 export type Criterion = {
+  points?: number;
+  points_earned?: number | null;
+  points_available?: number;
   criterion_id?: string;
   key?: string;
   description?: string;

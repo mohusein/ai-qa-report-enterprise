@@ -10,6 +10,11 @@ function harness({reduced=false,failed=false,recordings=[],evidence=[],players={
   const hooks={useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});},useEffect(fn,deps){const i=cursor++,old=cells[i];if(!old||deps.some((v,j)=>v!==old.deps[j])){old?.cleanup?.();cells[i]={deps};effects.push(()=>cells[i].cleanup=fn());}}};
   const jsx=(type,props)=>({type,props});
   const scope={exports:{},AbortController,window:{matchMedia:()=>({matches:reduced})},require(name){
+      if (name === './CriterionPoints') {
+        const module = { exports: {}, require: dependency => dependency === 'react/jsx-runtime' ? { jsx, jsxs: jsx } : {} };
+        vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/CriterionPoints.tsx', 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, module);
+        return module.exports;
+      }
     if(name==='react')return hooks;
     if(name==='react/jsx-runtime')return {jsx,jsxs:jsx};
     if(name==='./api')return {transcriptUrl:id=>'/transcript/'+id,audioUrl:(id,token)=>'/audio/'+id+'?token='+token,api:async(url,options)=>{requests.push({url,options});if(failed)throw Error('Unavailable');return url.endsWith('/segments')?{items:[]}:{grading_json:JSON.stringify({criteria:[{name:'Test criterion',evidence}]}),recordings};}};

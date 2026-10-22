@@ -41,3 +41,13 @@ test('reported DEBT result retains eleven earned points out of thirteen applicab
  assert.equal(fractions.reduce((n,p)=>n+p[0],0),11);assert.equal(fractions.reduce((n,p)=>n+p[1],0),13);
  assert.equal(displayed.filter(s=>s==='Not applicable · excluded from score').length,5);
 });
+
+test('positive earned credit is Pass without rounding points up; pending stays pending',()=>{
+ const h=load('frontend/src/CriterionPoints.tsx').exports;
+ assert.equal(h.criterionStatus({status:'pass',points:5,points_earned:1}),'PASS');
+ assert.equal(h.criterionPointText({status:'pass',points:5,points_earned:1}),'1 / 5 points');
+ assert.equal(h.criterionStatus({status:'partial',points:5}),'PASS');
+ assert.equal(h.criterionPointText({status:'partial',points:5}),'2.5 / 5 points');
+ assert.equal(h.criterionStatus({status:'review_required',points:5,points_earned:5}),'review_required');
+ assert.equal(h.criterionStatus({status:'fail',points:5,points_earned:1}),'REVIEW_REQUIRED');
+});

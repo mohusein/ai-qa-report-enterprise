@@ -1,3 +1,4 @@
+import { criterionStatus } from "./CriterionPoints";
 import { useEffect, useRef, useState } from "react";
 import { api, audioUrl, transcriptUrl } from "./api";
 import type { Call, Evaluation } from "./types";
@@ -275,7 +276,7 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
             <h3>Transfer grade preview: {grade.overall_status || "REVIEW_REQUIRED"}</h3>
             <p>Score: {grade.score == null ? "Unavailable" : `${grade.score}%`} · Rubric: {grade.rubric_version || grade.program || "Unresolved"}</p>
             <p>{grade.summary}</p>{grade.review_reason && <p>{grade.review_reason}</p>}
-            {grade.criteria?.map((criterion, index) => <details key={criterion.key || criterion.criterion_id || index} open><summary>{criterion.name || criterion.description || criterion.key || criterion.criterion_id} · {criterion.status}</summary><p>{criterion.rationale || criterion.reason}</p>{typeof criterion.evidence === "string" ? <p>{criterion.evidence}</p> : Array.isArray(criterion.evidence) ? criterion.evidence.map((evidence: { timestamp?: string; excerpt?: string; text?: string; speaker?: string }, evidenceIndex: number) => <blockquote key={evidenceIndex}><strong>{evidence.timestamp || "Time unavailable"}{evidence.speaker ? ` · ${evidence.speaker}` : ""}</strong><p>{evidence.excerpt || evidence.text || "Evidence excerpt unavailable."}</p></blockquote>) : null}</details>)}
+            {grade.criteria?.map((criterion, index) => <details key={criterion.key || criterion.criterion_id || index} open><summary>{criterion.name || criterion.description || criterion.key || criterion.criterion_id} · {criterionStatus(criterion)}</summary><p>{criterion.rationale || criterion.reason}</p>{typeof criterion.evidence === "string" ? <p>{criterion.evidence}</p> : Array.isArray(criterion.evidence) ? criterion.evidence.map((evidence: { timestamp?: string; excerpt?: string; text?: string; speaker?: string }, evidenceIndex: number) => <blockquote key={evidenceIndex}><strong>{evidence.timestamp || "Time unavailable"}{evidence.speaker ? ` · ${evidence.speaker}` : ""}</strong><p>{evidence.excerpt || evidence.text || "Evidence excerpt unavailable."}</p></blockquote>) : null}</details>)}
           </section>}
         </>}
       </section>

@@ -1,6 +1,6 @@
 import { helpForLabel } from "./tooltipHelp";
 import Trend from "./VolumeTrend";
-import CriterionPoints from "./CriterionPoints";
+import CriterionPoints, { criterionStatus } from "./CriterionPoints";
 import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters, ReviewQueueShortcut } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
 import ReportsWorkspace from "./ReportsWorkspace";
@@ -257,7 +257,7 @@ function Scorecard({ items, expandable = false }: { items: Dashboard["scorecard"
   const visible = expandable && expanded ? items : items.slice(0, 12);
   return <section className="analytics-card scorecard-card"><div className="card-heading"><div><span className="section-kicker">CALIBRATION RESULTS</span><h3>Scorecard Evaluation</h3></div><span className="count-pill">{items.length} questions</span></div>
     {expandable && items.length > 12 && <div className="scorecard-controls"><span>Showing {visible.length} of {items.length} questions</span><button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Show first 12" : `Show all ${items.length} questions`}</button></div>}
-    <div className="scorecard-header"><span>Question</span><span>Weighted pass rate</span><span>Rated results</span></div><div className="scorecard-list">{visible.map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress" title="Passed plus half of partial results, divided by rated criterion results"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
+    <div className="scorecard-header"><span>Question</span><span>Weighted pass rate</span><span>Rated results</span></div><div className="scorecard-list">{visible.map((item) => <div className="scorecard-row" key={item.criterion_id}><div title={item.question}><b>{item.question}</b><small>{item.criterion_id}</small></div><div className="score-progress" title="Earned point credit divided by rated criterion results"><span><i style={{ width: `${item.percent}%` }} /></span><b>{item.percent}%</b></div><strong>{item.count}</strong></div>)}{!items.length && <div className="empty-chart">No calibration results match these filters.</div>}</div></section>;
 }
 
 function DispositionCard({ items }: { items: MetricPoint[] }) {
@@ -945,7 +945,7 @@ function Drawer({
                           criterion.description ||
                           criterion.key}
                       </b>
-                      <Badge value={criterion.status || "UNAVAILABLE"} />
+                      <Badge value={criterionStatus(criterion)} />
                       <CriterionPoints criterion={criterion} />
                     </summary>
                     <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
