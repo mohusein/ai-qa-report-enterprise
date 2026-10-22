@@ -451,6 +451,30 @@ def locate_reviewed_reply(entry: dict, segments: list[dict], duration: object) -
              "question_context": evidence(question, question_quote)}]
 
 
+
+def locate_reviewed_question(entry: dict, segments: list[dict], duration: object) -> list[dict]:
+    """Accept an explicitly indexed question only within a verified reply exchange."""
+    index = entry.get("turn_index")
+    if type(index) is not int or entry.get("question_turn_index") != index:
+        return []
+    if type(entry.get("question_turn_index")) is not int:
+        return []
+    usable = {s["_source_index"]: s for s in normalize_segments(segments, duration)}
+    following = usable.get(index + 1)
+    if following is None:
+        return []
+    # Reuse all reviewed-role, source, adjacency, timing and whole-turn checks.
+    # This question is evidence for the agent's words, never a customer answer.
+    matched = locate_reviewed_reply({"turn_index": index + 1,
+        "question_turn_index": index, "question_excerpt": entry.get("question_excerpt"),
+        "excerpt": following["text"]}, segments, duration)
+    if not matched or _spoken(entry.get("excerpt")) != _spoken(entry.get("question_excerpt")):
+        return []
+    return [{**matched[0]["question_context"], "question_turn_index": index,
+             "question_excerpt": entry["question_excerpt"],
+             "evidence_match_method": "reviewed_question_turn"}]
+
+
 def locate_reply_after_quote(entry: dict, previous: dict, segments: list[dict],
                              duration: object) -> list[dict]:
     """Accept existing excerpt-only output only with a uniquely quoted question.
@@ -544,7 +568,8 @@ def validate_criterion_evidence(
         elif amount_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
         elif anchored:
-            located = locate_reviewed_reply(entry, segments, duration)
+            located = (locate_reviewed_question(entry, segments, duration)
+                       or locate_reviewed_reply(entry, segments, duration))
         else:
             located = locate_excerpt(entry["excerpt"], segments, duration)
         if not located and not anchored and not amount_anchored and index > 0:
