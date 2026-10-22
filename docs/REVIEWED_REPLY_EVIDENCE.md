@@ -40,3 +40,33 @@ after this matcher reduced pending criteria from 11 to 2. The remaining debt
 amount and data-accuracy evidence did not match and stayed unresolved. No
 final score or final Pass/Fail was issued. This is a single reviewed-recording
 validation, not evidence of population-level automatic speaker-role accuracy.
+
+## Reviewed debt amounts
+
+Bare numeric turns have an additional narrow matching path. The entire turn
+must consist of numeric amounts. Formatting normalization is limited to valid
+thousands grouping, whitespace around commas, optional currency markers, and
+sentence punctuation. Decimal values are preserved; changed values, signs,
+units, arithmetic, ranges, and added or removed verbal qualifiers are rejected.
+The resulting excerpt is the original source text, never the normalized input.
+
+A customer amount requires an immediately preceding reviewed original-agent
+turn containing an explicit `how much` debt/balance/loan/owe question. A missing
+question mark in that transcript does not invent a question: both the request
+wording and the financial subject must already be present. The same role,
+source, positive-duration and 15-second gap checks apply. A repeated amount
+from the original agent can be located only directly after that customer
+answer, with identical value(s) and the same original-agent speaker ID.
+It remains agent evidence with question/customer context, not an independent
+customer statement. Multiple eligible full-turn matches remain ambiguous
+unless an explicit valid source turn reference is supplied.
+
+Offline replay for evaluation 4453 resolves both remaining debt-amount and
+data-accuracy evidence mismatches without changing transcript text, assigning
+roles, editing model decisions, or changing score rules. Both previously
+captured responses now have zero pending criteria. The unchanged first
+response returns provisional PASS 98.19; the unchanged retry response returns
+provisional PASS 84.34 because those model responses disagree on unrelated
+email/disqualification decisions. These are local replay results, not saved
+production grades or proof that the semantic decisions are correct. No new
+model requests or database access are required for this replay.
