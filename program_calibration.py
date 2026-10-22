@@ -18,6 +18,7 @@ from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
 from criterion_credit import finalize_question_credit
+from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
@@ -148,7 +149,7 @@ def _prompt(
     call_type: str,
 ) -> str:
     segments_json: str = json.dumps(
-        [dict(segment, turn_index=index) for index, segment in
+        [dict(segment, segment_index=index, turn_index=index) for index, segment in
          enumerate(metadata.get("timestamp_segments") or [])],
         default=str,
     )
@@ -338,7 +339,7 @@ Return evidence as an array of objects.
 
 Example:
 "evidence": [
-  {{"excerpt": "exact words from the timestamped segment"}}
+  {{"excerpt": "exact words from the timestamped segment", "segment_index": 0}}
 ]
 
 The server resolves exact excerpts against authoritative stored Whisper
@@ -347,7 +348,9 @@ segment timestamps.
 For ordinary excerpts, include segment_index with the supplied zero-based turn
 index when the same words occur more than once. The excerpt must still match
 within that exact stored segment. An index is a location, never proof of a role.
-Use null for unused index/context fields. For ordinary live transcripts, quote
+For ordinary quotes, return only excerpt and segment_index (null if unused).
+Do not include reviewed exchange fields in ordinary evidence objects.
+For ordinary live transcripts, quote
 the agent's question followed by the complete customer reply as two consecutive
 evidence objects, with segment_index for each supplied turn. This also supports
 brief replies such as "No." or "Yeah." without inventing human-review flags.
@@ -500,9 +503,11 @@ Return exactly one object with this structure:
     {{
       "criterion_id": "EXACT_CRITERION_ID",
       "status": "pass",
+      "points_earned": {profile.criteria[0].points},
       "evidence": [
         {{
-          "excerpt": "exact transcript excerpt"
+          "excerpt": "exact transcript excerpt",
+          "segment_index": 0
         }}
       ],
       "rationale": "Short factual explanation."
@@ -705,6 +710,8 @@ def validate_debt_branch_answers(
             "value": "unknown",
             "evidence": [],
             "rationale": "No supported answer was established.",
+            "validation_status": "unresolved",
+            "validation_code": "missing_branch_answer",
         }
 
         if isinstance(raw_answers, dict):
@@ -715,6 +722,8 @@ def validate_debt_branch_answers(
                     supplied_answer.get("value") or "unknown"
                 ).strip().lower()
 
+                answer.update(validation_code="model_branch_unresolved",
+                              rationale="The supplied branch answer remains unresolved.")
                 if value in permitted:
                     validated: list[dict]
                     errors: list[str]
@@ -730,14 +739,35 @@ def validate_debt_branch_answers(
                         duration,
                     )
 
+                    if errors or not validated:
+                        failure = validated[0] if validated else {}
+                        answer.update(validation_code=failure.get("evidence_validation_code") or "branch_evidence_invalid",
+                                      rationale=failure.get("evidence_validation_reason") or "The branch evidence could not be validated.")
+                    if not errors and validated:
+                        from debt_branch_evidence import source_reply_supports_branch
+                        if not source_reply_supports_branch(field, value, validated[0]["evidence"]):
+                            errors = ["branch_reply_interpretation_unresolved"]
+                            answer.update(validation_code=errors[0],
+                                          rationale="The located customer reply does not establish the declared branch answer.")
                     if not errors and validated:
                         answer = {
+                            "validation_status": "verified",
+                            "validation_code": "validated_branch_excerpts",
                             "value": value,
                             "evidence": validated[0]["evidence"],
                             "rationale": str(
                                 supplied_answer.get("rationale") or ""
                             ).strip(),
                         }
+
+                if answer["value"] == "unknown":
+                    repaired = reviewed_branch_answer(field, supplied_answer, segments, duration)
+                    if repaired:
+                        answer = repaired
+                    else:
+                        # Keep the rejected citation distinct from scoring evidence.
+                        answer["unverified_evidence"] = supplied_answer.get("evidence")
+                        answer["supplied_value"] = value
 
         answers[field] = answer
 
@@ -1136,12 +1166,18 @@ def grade_program_call(
             and criterion_id in debt_unknown_branches
         ):
             status = "review_required"
+            blocked_fields = (["current_enrollment"] if enrollment == "unknown" else
+                              ["comparison_interest"] if criterion_id == "DEBT_ENROLLED_UNSETTLED_AMOUNT" and comparison == "unknown" else
+                              ["payment_status"])
+            blockers = {field: branch_answers[field] for field in blocked_fields}
             item = {
                 **item,
+                "unverified_evidence": item.get("evidence"),
                 "evidence": [],
-                "rationale": (
-                    "The required branch answer could not be verified. "
-                    "Conditional applicability requires manual review."
+                "branch_blockers": blockers,
+                "rationale": "The required branch answer could not be verified. Conditional applicability is pending: " + "; ".join(
+                    field.replace("_", " ") + ": " + proof["rationale"]
+                    for field, proof in blockers.items()
                 ),
             }
 

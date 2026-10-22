@@ -102,6 +102,17 @@ def test_contextual_role_hypothesis_cannot_authorize_unknown_source_role():
     assert validate_criterion_evidence(item(source), source, 120)[1]
 
 
+@pytest.mark.parametrize("declared,expected", [("no", "no"), ("yes", "unknown")])
+def test_located_live_branch_reply_must_support_declared_value(declared, expected):
+    from program_calibration import validate_debt_branch_answers
+    source = turns()
+    source[0]["text"] = "Are you currently enrolled in a debt relief program?"
+    supplied = dict(value=declared, evidence=[dict(excerpt=source[i]["text"], segment_index=i)
+                                            for i in (0, 1)])
+    answer = validate_debt_branch_answers({"current_enrollment": supplied}, source, 120)
+    assert answer["current_enrollment"]["value"] == expected
+
+
 def test_complete_short_agent_greeting_is_locatable_without_assigning_customer_credit():
     source = turns()
     source[0]["text"] = "Hello Alex"

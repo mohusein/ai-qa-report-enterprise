@@ -3,12 +3,18 @@
 
 def response_format(profile):
     nullable_int = {'type': ['integer', 'null']}
-    nullable_text = {'type': ['string', 'null']}
-    evidence = {'type': 'object', 'additionalProperties': False, 'properties': {
-        'excerpt': {'type': 'string'}, 'segment_index': nullable_int,
-        'turn_index': nullable_int, 'question_turn_index': nullable_int,
-        'question_excerpt': nullable_text,
-    }, 'required': ['excerpt', 'segment_index', 'turn_index', 'question_turn_index', 'question_excerpt']}
+    # Ordinary source locations and reviewed exchanges are disjoint contracts.
+    # Requiring every nullable index in one object encouraged ambiguous anchors.
+    evidence = {'anyOf': [
+        {'type': 'object', 'additionalProperties': False, 'properties': {
+            'excerpt': {'type': 'string'}, 'segment_index': nullable_int,
+        }, 'required': ['excerpt', 'segment_index']},
+        {'type': 'object', 'additionalProperties': False, 'properties': {
+            'excerpt': {'type': 'string'}, 'turn_index': {'type': 'integer'},
+            'question_turn_index': {'type': 'integer'},
+            'question_excerpt': {'type': 'string'},
+        }, 'required': ['excerpt', 'turn_index', 'question_turn_index', 'question_excerpt']},
+    ]}
     def answer(values):
         return {'type': 'object', 'additionalProperties': False, 'properties': {
             'value': {'type': 'string', 'enum': values + ['unknown']},

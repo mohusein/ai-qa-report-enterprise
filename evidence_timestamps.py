@@ -468,6 +468,7 @@ def _review_result(
         "pre_validation_status": item.get("pre_validation_status", item.get("status", item.get("result"))),
         "status": "review_required",
         "result": "REVIEW_REQUIRED",
+        "unverified_evidence": item.get("evidence"),
         "evidence": [],
         "evidence_type": evidence_type,
         "evidence_verified": False,
@@ -727,7 +728,18 @@ def validate_criterion_evidence(
         anchored = any(entry.get(k) is not None for k in ("turn_index", "question_turn_index", "question_excerpt"))
         amount_anchored = entry.get("amount_turn_index") is not None
         segment_anchored = entry.get("segment_index") is not None
-        if sum((anchored, amount_anchored, segment_anchored)) > 1:
+        ordinary_turn = (entry.get("turn_index") is not None
+                         and entry.get("question_turn_index") is None
+                         and entry.get("question_excerpt") is None
+                         and not amount_anchored and not segment_anchored)
+        if ordinary_turn:
+            # The input prompt supplies turn_index for every stored segment.
+            # A standalone index locates an ordinary quote, never a reviewed reply.
+            # All existing text, bounds, short-reply and source checks still apply.
+            located = locate_segment_excerpt(
+                {**entry, "segment_index": entry["turn_index"]}, segments, duration,
+            )
+        elif sum((anchored, amount_anchored, segment_anchored)) > 1:
             located: list[dict] = []
         elif segment_anchored:
             located = locate_segment_excerpt(entry, segments, duration)

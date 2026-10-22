@@ -5,19 +5,19 @@ const vm = require('node:vm');
 const ts = require('../frontend/node_modules/typescript');
 const source = fs.readFileSync('frontend/src/App.tsx','utf8')+'\nexports.Drawer = Drawer;';
 const code = ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-function harness({reduced=false,failed=false,recordings=[],evidence=[],players={}}={}) {
+function harness({reduced=false,failed=false,recordings=[],evidence=[],players={},criterion={}}={}) {
   const cells=[],effects=[],actions=[],requests=[];let cursor=0,id=7;
   const hooks={useState(initial){const i=cursor++;if(!(i in cells))cells[i]=initial;return[cells[i],v=>cells[i]=typeof v==='function'?v(cells[i]):v];},useRef(initial){const i=cursor++;return cells[i]||(cells[i]={current:initial});},useEffect(fn,deps){const i=cursor++,old=cells[i];if(!old||deps.some((v,j)=>v!==old.deps[j])){old?.cleanup?.();cells[i]={deps};effects.push(()=>cells[i].cleanup=fn());}}};
   const jsx=(type,props)=>({type,props});
   const scope={exports:{},AbortController,window:{matchMedia:()=>({matches:reduced})},require(name){
-      if (name === './CriterionPoints') {
+      if (name === './CriterionPoints' || name === './EvidenceStatus') {
         const module = { exports: {}, require: dependency => dependency === 'react/jsx-runtime' ? { jsx, jsxs: jsx } : {} };
-        vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/CriterionPoints.tsx', 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, module);
+        vm.runInNewContext(ts.transpileModule(fs.readFileSync(name === './EvidenceStatus' ? 'frontend/src/EvidenceStatus.ts' : 'frontend/src/CriterionPoints.tsx', 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, module);
         return module.exports;
       }
     if(name==='react')return hooks;
     if(name==='react/jsx-runtime')return {jsx,jsxs:jsx};
-    if(name==='./api')return {transcriptUrl:id=>'/transcript/'+id,audioUrl:(id,token)=>'/audio/'+id+'?token='+token,api:async(url,options)=>{requests.push({url,options});if(failed)throw Error('Unavailable');return url.endsWith('/segments')?{items:[]}:{grading_json:JSON.stringify({criteria:[{name:'Test criterion',evidence}]}),recordings};}};
+    if(name==='./api')return {transcriptUrl:id=>'/transcript/'+id,audioUrl:(id,token)=>'/audio/'+id+'?token='+token,api:async(url,options)=>{requests.push({url,options});if(failed)throw Error('Unavailable');return url.endsWith('/segments')?{items:[]}:{grading_json:JSON.stringify({criteria:[{name:'Test criterion',evidence,...criterion}]}),recordings};}};
     return {};
   }};
   vm.runInNewContext(code,scope);
@@ -88,4 +88,15 @@ test('new timestamp and unmount cancel obsolete metadata listeners',async()=>{
 test('invalid timestamps fail visibly without starting playback',async()=>{
   const p=player(),h=audioHarness({11:p},[{timestamp:'Invalid',seek_seconds:-5}]);timestamp(h,await h.ready()).props.onClick();
   assert.match(JSON.stringify(h.render()),/invalid audio timestamp/);assert.equal(p.plays,0);
+});
+
+
+test('pending alignment explains the hold without rendering rejected quotes as playable evidence',async()=>{
+ const h=harness({criterion:{status:'review_required',points:5,evidence_validation_code:'excerpt_mismatch',unverified_evidence:[{timestamp:'99:99',excerpt:'unverified invented quote'}]}});
+ const tree=await h.ready();
+ const visible=node=>node==null?'':typeof node==='string'?node:Array.isArray(node)?node.map(visible).join(' '):typeof node==='object'?visible(node.props?.children):'';
+ const text=visible(tree);
+ assert.match(text,/Evidence alignment needs review/);
+ assert.doesNotMatch(text,/No validated timestamped evidence recorded|99:99|unverified invented quote/);
+ assert.match(text,/points remain pending/);
 });
