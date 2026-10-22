@@ -952,7 +952,9 @@ function Drawer({
                     <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
                     {Array.isArray(criterion.evidence) && criterion.evidence.length ? criterion.evidence.map((evidence: any, evidenceIndex: number) => (
                       <div className="evidence-row" key={`${evidence.timestamp}-${evidenceIndex}`}>
-                        <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
+                        {evidence.timestamp && (evidence.seek_seconds != null || evidence.start_seconds != null)
+                          ? <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
+                          : <span className="evidence-status">Transcript verified; timestamp unavailable.</span>}
                         <span><b>{evidence.speaker || "Unknown Speaker"}</b> — “{evidence.excerpt}”</span>
                       </div>
                     )) : <p className="evidence-status">{evidenceStatusText(criterion)}</p>}

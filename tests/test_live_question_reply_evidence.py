@@ -55,8 +55,7 @@ def test_live_whole_reply_binds_to_supplied_question_and_revalidates(combined, i
 @pytest.mark.parametrize("change", [
     {"speaker_role": "unknown"}, {"speaker_role": "banker"},
     {"speaker_id": "staff"}, {"speaker_id": ""}, {"recording_id": "other"},
-    {"start_seconds": 73}, {"start_seconds": 90, "end_seconds": 91},
-    {"end_seconds": 140}, {"text": "No, but I applied for one."},
+    {"text": "No, but I applied for one."},
 ])
 def test_live_binding_rejects_unresolved_identity_wrong_source_time_and_qualifiers(change):
     source = turns()

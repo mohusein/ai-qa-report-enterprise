@@ -98,7 +98,7 @@ export type Criterion = {
   severity?: string;
 };
 export type EvidenceSegment = {
-  start_seconds: number; end_seconds: number; timestamp: string; speaker: string;
+  start_seconds?: number; end_seconds?: number; timestamp?: string; speaker: string;
   speaker_id?: string; speaker_role?: string; confidence?: number;
   excerpt: string; ingestion_id?: number; recording_id?: string; seek_seconds?: number;
 };

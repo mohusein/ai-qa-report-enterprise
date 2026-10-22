@@ -156,9 +156,9 @@ def _prompt(
 
     segments = metadata.get("timestamp_segments") or []
 
-    if not segments:
+    if not segments and not transcript.strip():
         raise ValueError(
-            "Timestamped segments are required for evidence-based grading."
+            "Stored transcript text is required for evidence-based grading."
         )
 
     if (
@@ -326,7 +326,7 @@ If material uncertainty remains unresolved, use review_required rather
 than inventing a definite answer.
 
 EVIDENCE
-Evidence must come only from <timestamped_segments>.
+Evidence must come from the stored transcript turns in <timestamped_segments>; when no turns are supplied, quote the stored transcript verbatim. Timestamps are optional and must never determine credit.
 
 For spoken evidence:
 - copy the excerpt exactly
@@ -343,7 +343,7 @@ Example:
 ]
 
 The server resolves exact excerpts against authoritative stored Whisper
-segment timestamps.
+transcript text and source identity. Audio timestamps are optional navigation metadata.
 
 For ordinary excerpts, include segment_index with the supplied zero-based turn
 index when the same words occur more than once. The excerpt must still match
@@ -697,6 +697,7 @@ def validate_debt_branch_answers(
     raw_answers: object,
     segments: list[dict],
     duration: object,
+    *, transcript: str = "",
 ) -> dict[str, dict]:
     allowed_values: dict[str, set[str]] = {
         "current_enrollment": {"yes", "no"},
@@ -737,6 +738,7 @@ def validate_debt_branch_answers(
                         }],
                         segments,
                         duration,
+                        transcript=transcript,
                     )
 
                     if errors or not validated:
@@ -934,8 +936,8 @@ def grade_program_call(
                 replacements = {x['criterion_id']: x for x in subset}
                 next_branches = candidate.get('branch_answers', raw.get('branch_answers', {}))
                 if program == 'DEBT':
-                    previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration)
-                    next_answers = validate_debt_branch_answers(next_branches, metadata.get('timestamp_segments') or [], timeline_duration)
+                    previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
+                    next_answers = validate_debt_branch_answers(next_branches, metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
                     next_branches = dict(next_branches) if isinstance(next_branches, dict) else {}
                     for field, previous in previous_answers.items():
                         if previous['value'] == 'unknown':
@@ -983,6 +985,7 @@ def grade_program_call(
                 candidate["criteria"],
                 metadata.get("timestamp_segments") or [],
                 timeline_duration,
+                transcript=transcript,
             )
 
             if program in {"DEBT", "IDRDEBT"}:
@@ -1002,7 +1005,7 @@ def grade_program_call(
                               if str(x.get('status') or '').lower() == 'review_required')
             if program == 'DEBT':
                 verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
-                    metadata.get('timestamp_segments') or [], timeline_duration)
+                    metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
                 enrollment = verified_branches['current_enrollment']['value']
                 missing_branch = (enrollment == 'unknown'
                     or (enrollment == 'yes' and verified_branches['comparison_interest']['value'] == 'unknown')
@@ -1047,6 +1050,7 @@ def grade_program_call(
             raw.get("branch_answers"),
             metadata.get("timestamp_segments") or [],
             timeline_duration,
+            transcript=transcript,
         )
 
     supplied: dict[str, dict] = {
@@ -1218,6 +1222,7 @@ def grade_program_call(
             }],
             metadata.get("timestamp_segments") or [],
             timeline_duration,
+            transcript=transcript,
         )
 
         validated_item: dict = validated[0]
@@ -1420,7 +1425,7 @@ def grade_program_call(
         "model_name": QA_MODEL,
         "grading_track": "program_calibration",
         "loan_type": program.title(),
-        "grading_version": "timestamp-evidence-v1",
+        "grading_version": "transcript-evidence-optional-timestamps-v1",
         "timestamp_source": (
             metadata.get("timestamp_source")
             or "stored_whisper_segments"

@@ -52,6 +52,16 @@ function player(readyState=1){
 }
 function audioHarness(players,evidence){return harness({players,recordings:Object.keys(players).map(id=>({ingestion_id:Number(id),playback_token:'test-token'})),evidence});}
 function timestamp(h,tree){return h.nodes(tree).find(n=>n.type==='button'&&n.props.className==='timestamp-link');}
+
+test('verified transcript evidence without a timestamp remains visible without a seek button',async()=>{
+  const h=audioHarness({11:player()},[{excerpt:'I have a steady income.',speaker:'Customer',ingestion_id:11}]);
+  const tree=await h.ready();
+  assert.equal(timestamp(h,tree),undefined);
+  const rendered=JSON.stringify(tree);
+  assert.ok(rendered.includes('I have a steady income.'));
+  assert.ok(rendered.includes('Transcript verified; timestamp unavailable.'));
+  assert.equal(h.actions.length,0);
+});
 test('evidence player is inside the inspected region and uses its authorized audio URL',async()=>{
   const h=audioHarness({11:player()},[]),tree=await h.ready();
   const region=h.nodes(tree).find(n=>n.props?.role==='region');
