@@ -60,6 +60,8 @@ export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: n
         <label htmlFor="overall-score-reason">Reason for score change</label>
         <textarea id="overall-score-reason" value={reason} maxLength={2000} disabled={saving} onChange={event => setReason(event.target.value)} />
         <button type="submit" className="primary compact" disabled={saving}>{saving ? 'Saving score…' : 'Save revised score'}</button>
+        {error && <p role="alert" className="form-error">{error}</p>}
+        {success && <p role="status" className="success-text">{success}</p>}
       </form>
       {!!state.history.length && <details><summary>Score change history ({state.history.length})</summary>
         {state.history.slice().reverse().map(change => <div className="score-change" key={change.revision}>
@@ -69,7 +71,6 @@ export default function ScoreReview({ evaluationId, onSaved }: { evaluationId: n
       </details>}
     </>}
     {!state && !error && <p role="status">Loading evaluation score…</p>}
-    {error && <><p role="alert" className="form-error">{error}</p><button className="secondary" disabled={saving} onClick={() => setReload(value => value + 1)}>Reload current score</button></>}
-    {success && <p role="status" className="success-text">{success}</p>}
+    {error && <>{!state && <p role="alert" className="form-error">{error}</p>}<button className="secondary" disabled={saving} onClick={() => setReload(value => value + 1)}>Reload current score</button></>}
   </section>;
 }
