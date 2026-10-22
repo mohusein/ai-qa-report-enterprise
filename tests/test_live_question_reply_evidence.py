@@ -157,4 +157,38 @@ def test_grading_pipeline_does_not_withhold_score_for_locatable_live_answers(mon
             if criterion["criterion_id"] in {"DEBT_UNSECURED_LOAN_AMOUNT", "DEBT_INCOME", "DEBT_DISQUALIFICATION_ACCURACY"}:
                 assert criterion["status"] == "pass" and criterion["evidence_verified"] is True
     else:
-        assert result["overall_status"] == "REVIEW_REQUIRED" and result["score"] is None
+        assert result["overall_status"] == "PASS" and result["score"] == 100
+
+
+def test_indexed_whole_reply_derives_actual_question_without_copying_it():
+    source = turns()
+    supplied = dict(status="pass", evidence=[dict(excerpt="Yeah.", segment_index=3)])
+    result, error = validate_criterion_evidence(supplied, source, 120)
+    assert error is None and result["evidence"][0]["start_seconds"] == 92
+    assert result["evidence"][0]["question_context"]["excerpt"] == source[2]["text"]
+    assert result["evidence"][0]["question_context"]["segment_index"] == 2
+    assert validate_criterion_evidence(result, source, 120)[1] is None
+
+
+@pytest.mark.parametrize("change", [
+    {"speaker_role": "unknown"}, {"speaker_id": "staff"}, {"recording_id": "other"},
+    {"start_seconds": 73}, {"start_seconds": 90, "end_seconds": 91},
+    {"text": "No, but I applied for one."},
+])
+def test_indexed_reply_keeps_source_identity_timing_and_whole_answer_guards(change):
+    source = turns()
+    source[1].update(change)
+    value, error = validate_criterion_evidence(
+        dict(status="pass", evidence=[dict(excerpt="No.", segment_index=1)]), source, 120)
+    assert error and value["status"] == "review_required"
+
+
+def test_prompt_supplies_each_authoritative_criterion_weight():
+    from program_calibration import _prompt
+    from calibration_profiles.debt import PROFILE
+    source = turns()
+    prompt = _prompt(PROFILE, " ".join(s["text"] for s in source),
+                     {"timestamp_segments": source}, "COMPLETE_CALL")
+    for criterion in PROFILE.criteria:
+        section = prompt.split(f"- {criterion.criterion_id} [", 1)[1].split("\n- ", 1)[0]
+        assert f"  Points: {criterion.points}\n" in section

@@ -174,6 +174,7 @@ def _prompt(
         (
             f"- {c.criterion_id} [{c.severity}]\n"
             f"  Description: {c.description}\n"
+            f"  Points: {c.points}\n"
             f"  Rule: {c.rule}"
             + (
                 f"\n  Conditional: {c.conditional}"
@@ -356,8 +357,13 @@ evidence objects, with segment_index for each supplied turn. This also supports
 brief replies such as "No." or "Yeah." without inventing human-review flags.
 Copy the entire reply, including qualifiers. The server verifies the adjacent
 source turns, distinct stored agent/customer voices, recording identity and
-timing. A bare short answer is insufficient. This locates words only; it does
+timing. A short answer without an exact index or supplied question is insufficient.
+This locates words only; it does
 not independently establish compliance or resolve uncertain source attribution.
+An exact segment_index on a complete short customer reply also binds it to
+the immediately preceding stored agent question. The server attaches that
+question context; it does not infer a role or rewrite the answer. A short
+unindexed reply still requires the quoted question above.
 For a short agent greeting, quote the complete stored agent turn with its
 segment_index, and also quote the introduction that supplies company/name context.
 Do not provide both segment_index and reviewed reply indexes.
