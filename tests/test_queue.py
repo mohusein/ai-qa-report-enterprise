@@ -73,3 +73,58 @@ def test_dashboard_upload_uses_durable_worker_queue(tmp_path, monkeypatch):
     ).fetchone()
     conn.close()
     assert tuple(identifiers) == ("upload-conversation-1", "segment-1")
+
+
+def test_old_backlog_drains_despite_continuous_new_arrivals(tmp_path, monkeypatch):
+    monkeypatch.setattr(db.config, 'DATABASE_URL', '')
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'fifo.db')
+    db.init_db()
+    conn = db.get_connection()
+    try:
+        for i in range(4):
+            _insert_downloaded(conn, f'old-{i}', tmp_path / f'old-{i}.mp3')
+        conn.execute("UPDATE IngestedRecordings SET discovered_at='2026-09-02T00:00:00+00:00'")
+        # Include missing call dates: queue fairness uses discovery, not call metadata.
+        conn.execute("UPDATE IngestedRecordings SET call_started_at='2026-09-01' WHERE source_call_id='old-1'")
+        conn.commit()
+        for i in range(4):
+            _insert_downloaded(conn, f'new-{i}', tmp_path / f'new-{i}.mp3')
+            rows = db.claim_ingestion_batch(conn, 1, 3)
+            assert rows[0]['source_call_id'] == f'old-{i}'
+        assert len(db.claim_ingestion_batch(conn, 10, 3)) == 4
+        assert db.claim_ingestion_batch(conn, 10, 3) == []
+    finally:
+        conn.close()
+
+
+def test_queue_diagnostic_is_read_only_and_separates_review_from_work(tmp_path, monkeypatch, capsys):
+    import json
+    import sqlite3
+    import queue_status
+    import pytest
+
+    monkeypatch.setattr(db.config, 'DATABASE_URL', '')
+    monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'diagnostic.db')
+    db.init_db()
+    conn = db.get_connection()
+    for key in ('ready', 'delayed', 'exhausted', 'done', 'missing'):
+        _insert_downloaded(conn, key, tmp_path / f'{key}.mp3')
+    conn.execute("UPDATE IngestedRecordings SET next_attempt_at='9999-01-01' WHERE source_call_id='delayed'")
+    conn.execute("UPDATE IngestedRecordings SET processing_attempts=3 WHERE source_call_id='exhausted'")
+    conn.execute("UPDATE IngestedRecordings SET transcription_status='completed' WHERE source_call_id='done'")
+    conn.execute("UPDATE IngestedRecordings SET local_path='' WHERE source_call_id='missing'")
+    conn.execute("INSERT INTO CallEvaluations(call_uuid, final_result, grading_status) VALUES ('held','REVIEW_REQUIRED','REVIEW_REQUIRED')")
+    conn.commit()
+    conn.execute('PRAGMA query_only=ON')
+    report = queue_status.queue_snapshot(conn, 3, db.utc_now())
+    assert report['eligible_transcription'] == 1
+    assert report['evaluations'][0]['final_result'] == 'REVIEW_REQUIRED'
+    assert 'unknown' in report['worker_state']
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute('DELETE FROM IngestedRecordings')
+    conn.close()
+    # main must work without migrating and must leave no database changes.
+    monkeypatch.setattr(db, 'init_db', lambda: pytest.fail('Diagnostic attempted migration'))
+    capsys.readouterr()
+    queue_status.main()
+    assert json.loads(capsys.readouterr().out)['eligible_transcription'] == 1

@@ -1275,7 +1275,7 @@ def claim_ingestion_batch(conn, limit: int, max_attempts: int):
                  AND local_path IS NOT NULL
                  AND TRIM(local_path) <> ''
                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-               ORDER BY call_started_at DESC NULLS LAST, discovered_at DESC
+               ORDER BY discovered_at ASC NULLS LAST, ingestion_id ASC
                LIMIT ?""" + lock,
             (max_attempts, now, limit),
         ).fetchall()
