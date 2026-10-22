@@ -148,9 +148,11 @@ def _prompt(
     call_type: str,
 ) -> str:
     segments_json: str = json.dumps(
-        [dict(segment, turn_index=index) for index, segment in
+        [dict({k: v for k, v in segment.items() if k != 'words'},
+              segment_index=index, turn_index=index) for index, segment in
          enumerate(metadata.get("timestamp_segments") or [])],
         default=str,
+        separators=(',', ':'),
     )
 
     segments = metadata.get("timestamp_segments") or []
@@ -344,7 +346,7 @@ Example:
 The server resolves exact excerpts against authoritative stored Whisper
 segment timestamps.
 
-For ordinary excerpts, include segment_index with the supplied zero-based turn
+For ordinary excerpts, include segment_index with the supplied zero-based segment
 index when the same words occur more than once. The excerpt must still match
 within that exact stored segment. An index is a location, never proof of a role.
 Use null for unused index/context fields; use the reviewed reply format below
@@ -860,6 +862,12 @@ def grade_program_call(
 
     while attempt < 2 and not grading_complete:
         attempt += 1
+
+        from grading_budget import can_request
+        if raw is not None and not can_request(options):
+            # An optional repair must not discard the first validated response.
+            # Unresolved criteria remain REVIEW_REQUIRED under normal validation.
+            break
 
         response: Any = get_openai_client().chat.completions.create(
             **options
