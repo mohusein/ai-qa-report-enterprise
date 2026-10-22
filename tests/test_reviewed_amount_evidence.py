@@ -108,3 +108,80 @@ def test_invalid_intervening_turn_is_not_filtered_into_a_new_question_reply_pair
     source = turns()
     source.insert(1, dict(source[1], start=86, end=86, text="unresolved"))
     assert validate(segments=source)[1] == "excerpt_mismatch"
+
+def test_indexed_numeric_reply_uses_reviewed_debt_context_and_preserves_source():
+    result, error = validate(turn_index=1, question_turn_index=0,
+                             question_excerpt=turns()[0]['text'])
+    assert error is None
+    evidence = result['evidence'][0]
+    assert evidence['evidence_match_method'] == 'reviewed_debt_amount_turn'
+    assert evidence['amount_turn_index'] == 1
+    assert evidence['excerpt'] == turns()[1]['text']
+    assert evidence['speaker_role'] == 'homeowner'
+    assert validate_criterion_evidence(result, turns(), 200)[1] is None
+
+
+@pytest.mark.parametrize('change', [
+    {'turn_index': 2}, {'turn_index': True}, {'turn_index': '1'},
+    {'question_turn_index': True}, {'question_turn_index': -1},
+    {'question_turn_index': 1}, {'question_excerpt': 'How much do you earn?'},
+    {'excerpt': '150000'}, {'excerpt': 'about 15,000'},
+])
+def test_indexed_amount_does_not_discard_invalid_model_anchors(change):
+    evidence = dict(excerpt='15 ,000?', turn_index=1, question_turn_index=0,
+                    question_excerpt=turns()[0]['text'])
+    evidence.update(change)
+    assert validate_criterion_evidence(dict(status='pass', evidence=[evidence]), turns(), 200)[1]
+
+
+@pytest.mark.parametrize('index,change', [
+    (0, {'speaker_role_reviewed': False}), (1, {'speaker_role_reviewed': False}),
+    (1, {'recording_id': 'other'}), (1, {'speaker_role': 'agent'}),
+    (1, {'speaker_role': 'unknown'}), (1, {'speaker_id': 'a'}),
+    (1, {'start': 84}), (1, {'start': 110, 'end': 111}),
+    (1, {'text': 'About 15 ,000?'}),
+])
+def test_indexed_amount_preserves_source_role_timing_and_qualifier_checks(index, change):
+    source = turns(); source[index].update(change)
+    assert validate(segments=source, turn_index=1, question_turn_index=0,
+                    question_excerpt=source[0]['text'])[1]
+
+def leadin_exchange():
+    source = turns()
+    source.insert(0, dict(source[0], text='all', start=78, end=80))
+    evidence = [{'excerpt': 'all'}, {'excerpt': source[1]['text']},
+                dict(excerpt=source[2]['text'], turn_index=2,
+                     question_turn_index=1, question_excerpt=source[1]['text'])]
+    return source, dict(status='pass', evidence=evidence)
+
+
+def test_fragmented_agent_leadin_requires_following_indexed_reviewed_exchange():
+    source, item = leadin_exchange()
+    result, error = validate_criterion_evidence(item, source, 200)
+    assert error is None
+    assert result['evidence'][0]['excerpt'] == 'all'
+    assert result['evidence'][0]['start_seconds'] == 78
+    assert result['evidence'][0]['speaker_role'] == 'agent'
+    assert validate_criterion_evidence(result, source, 200)[1] is None
+    # A matching word on another turn does not change the anchored source turn.
+    source.append(dict(source[0], start=120, end=121))
+    assert validate_criterion_evidence(item, source, 200)[1] is None
+
+
+@pytest.mark.parametrize('change', [
+    {'speaker_role_reviewed': False}, {'speaker_role': 'homeowner'},
+    {'speaker_id': 'other'}, {'recording_id': 'other'},
+    {'start': 79, 'end': 81}, {'text': 'all, except one'},
+])
+def test_fragmented_leadin_preserves_whole_turn_role_source_and_timing(change):
+    source, item = leadin_exchange(); source[0].update(change)
+    assert validate_criterion_evidence(item, source, 200)[1]
+
+
+def test_fragmented_leadin_cannot_bind_without_indexed_numeric_reply():
+    source, item = leadin_exchange()
+    item['evidence'][2] = {'excerpt': source[2]['text']}
+    assert validate_criterion_evidence(item, source, 200)[1]
+    source, item = leadin_exchange()
+    item['evidence'][1]['excerpt'] = 'An invented question'
+    assert validate_criterion_evidence(item, source, 200)[1]

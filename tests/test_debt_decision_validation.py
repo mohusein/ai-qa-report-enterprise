@@ -56,12 +56,14 @@ def test_email_request_not_collection_is_consistent_and_auditable(status):
     assert (item, metadata, previous, answers) == original
 
 
-@pytest.mark.parametrize("change", ["pending_branch", "early_request", "wrong_source", "missing_branch", "unknown_enrollment", "unknown_payment", "behind_without_months"])
+@pytest.mark.parametrize("change", ["pending_branch", "failed_branch", "early_request", "wrong_source", "missing_branch", "unknown_enrollment", "unknown_payment", "behind_without_months"])
 def test_email_requires_supported_complete_ordered_branch(change):
     metadata, previous, answers = fixture()
     item = model_item(metadata, "DEBT_EMAIL", "pass")
     if change == "pending_branch":
         previous[2]["status"] = "review_required"
+    elif change == "failed_branch":
+        previous[2]["status"] = "fail"
     elif change == "early_request":
         previous[-1]["evidence"][0]["end_seconds"] = 67
     elif change == "wrong_source":

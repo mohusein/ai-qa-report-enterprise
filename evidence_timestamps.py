@@ -375,6 +375,62 @@ def locate_reviewed_amount(entry: dict, segments: list[dict], duration: object) 
              "amount_context": [evidence(turn) for turn in context[:-1]]}]
 
 
+
+def locate_indexed_reviewed_amount(entry: dict, segments: list[dict], duration: object) -> list[dict]:
+    """Route an explicitly indexed numeric reply through the debt-amount checks."""
+    index = entry.get("turn_index")
+    question = entry.get("question_turn_index")
+    if (type(index) is not int or type(question) is not int
+            or question < 0 or index != question + 1):
+        return []
+    matched = locate_reviewed_amount({"excerpt": entry.get("excerpt"),
+        "amount_turn_index": index}, segments, duration)
+    if not matched:
+        return []
+    evidence = matched[0]
+    context = evidence["amount_context"]
+    if (evidence["speaker_role"] not in {"homeowner", "customer"}
+            or len(context) != 1 or not isinstance(entry.get("question_excerpt"), str)
+            or _spoken(entry["question_excerpt"]) != _spoken(context[0]["excerpt"])):
+        return []
+    return matched
+
+
+def locate_reviewed_amount_leadin(entry: dict, question_entry: dict, reply_entry: dict,
+                                  segments: list[dict], duration: object) -> list[dict]:
+    """Locate a complete agent lead-in using the following indexed debt exchange."""
+    if "amount_turn_index" in reply_entry:
+        if any(key in reply_entry for key in ("turn_index", "question_turn_index", "question_excerpt")):
+            return []
+        matched = locate_reviewed_amount(reply_entry, segments, duration)
+        question_index = reply_entry["amount_turn_index"] - 1 if matched else -1
+    else:
+        matched = locate_indexed_reviewed_amount(reply_entry, segments, duration)
+        question_index = reply_entry.get("question_turn_index")
+    if (not matched or matched[0]["speaker_role"] not in {"customer", "homeowner"}
+            or len(matched[0]["amount_context"]) != 1):
+        return []
+    usable = {s["_source_index"]: s for s in normalize_segments(segments, duration)}
+    leadin, question = usable.get(question_index - 1), usable.get(question_index)
+    if leadin is None or question is None:
+        return []
+    if (segments[question_index - 1].get("speaker_role_reviewed") is not True
+            or leadin["speaker_role"] != "agent"
+            or leadin["speaker_id"] != question["speaker_id"]
+            or (leadin["ingestion_id"], leadin["recording_id"]) !=
+               (question["ingestion_id"], question["recording_id"])
+            or not 0 <= question["start"] - leadin["end"] <= 15
+            or _spoken(entry.get("excerpt")) != _spoken(leadin["text"])
+            or _spoken(question_entry.get("excerpt")) != _spoken(question["text"])):
+        return []
+    context = matched[0]["amount_context"][0]
+    return [{**context, "start_seconds": leadin["start"], "end_seconds": leadin["end"],
+             "timestamp": format_timestamp(leadin["start"], leadin["end"]),
+             "speaker": leadin["speaker"], "confidence": leadin["confidence"],
+             "excerpt": leadin["text"], "seek_seconds": leadin["recording_start_seconds"],
+             "evidence_match_method": "reviewed_debt_question_leadin"}]
+
+
 def _review_result(
     item: dict,
     message: str,
@@ -569,13 +625,19 @@ def validate_criterion_evidence(
             located = locate_reviewed_amount(entry, segments, duration)
         elif anchored:
             located = (locate_reviewed_question(entry, segments, duration)
-                       or locate_reviewed_reply(entry, segments, duration))
+                       or locate_reviewed_reply(entry, segments, duration)
+                       or locate_indexed_reviewed_amount(entry, segments, duration))
         else:
             located = locate_excerpt(entry["excerpt"], segments, duration)
         if not located and not anchored and not amount_anchored and index > 0:
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
         if not located and not anchored and not amount_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
+        if (not located and not anchored and not amount_anchored
+                and index + 2 < len(excerpts)):
+            located = locate_reviewed_amount_leadin(
+                entry, excerpts[index + 1], excerpts[index + 2], segments, duration,
+            )
         if not located:
             return _review_result(
                 item,
