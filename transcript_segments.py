@@ -98,6 +98,8 @@ def canonicalize_segments(raw_segments: Any) -> list[dict]:
                         role = "unknown"
 
                     items.append({
+                        **({"speaker_role_reviewed": raw.get("speaker_role_reviewed") is True}
+                           if "speaker_role_reviewed" in raw else {}),
                         "speaker_id": technical,
                         "speaker_role": role,
                         "speaker_label": str(

@@ -5,6 +5,7 @@ from dataclasses import asdict
 from typing import Any
 import json
 import re
+from grading_contract import response_format
 
 from calibration_profiles import PROFILES
 from config import QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER
@@ -339,6 +340,12 @@ Example:
 
 The server resolves exact excerpts against authoritative stored Whisper
 segment timestamps.
+
+For ordinary excerpts, include segment_index with the supplied zero-based turn
+index when the same words occur more than once. The excerpt must still match
+within that exact stored segment. An index is a location, never proof of a role.
+Use null for unused index/context fields; use the reviewed reply format below
+for brief answers. Do not provide both segment_index and reviewed reply indexes.
 
 For a short or repeated CUSTOMER reply in independently reviewed turns,
 bind the complete reply to the immediately preceding original-agent question:
@@ -841,9 +848,10 @@ def grade_program_call(
     if QA_PROVIDER == "ollama":
         options["temperature"] = 0
     else:
-        options["response_format"] = {"type": "json_object"}
+        options["response_format"] = response_format(profile)
 
     raw: dict[str, Any] | None = None
+    repair_ids: set[str] = set()
     attempt: int = 0
     grading_complete: bool = False
 
@@ -871,7 +879,34 @@ def grade_program_call(
                     "Grading response did not contain a criteria array"
                 )
 
-            validate_criterion_ids(candidate["criteria"], profile)
+            if raw is not None and repair_ids:
+                # Accept a complete retry for compatible providers, but retain
+                # already validated findings. A retry can change only targets.
+                from types import SimpleNamespace
+                subset = [x for x in candidate['criteria'] if isinstance(x, dict) and x.get('criterion_id') in repair_ids]
+                validate_criterion_ids(subset, SimpleNamespace(criteria=[
+                    c for c in profile.criteria if c.criterion_id in repair_ids]))
+                if any(not isinstance(x, dict) or x.get('criterion_id') not in {c.criterion_id for c in profile.criteria}
+                       for x in candidate['criteria']):
+                    raise ValueError('Unknown criterion in targeted reassessment')
+                replacements = {x['criterion_id']: x for x in subset}
+                next_branches = candidate.get('branch_answers', raw.get('branch_answers', {}))
+                if program == 'DEBT':
+                    previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration)
+                    next_answers = validate_debt_branch_answers(next_branches, metadata.get('timestamp_segments') or [], timeline_duration)
+                    next_branches = dict(next_branches) if isinstance(next_branches, dict) else {}
+                    for field, previous in previous_answers.items():
+                        if previous['value'] == 'unknown':
+                            continue
+                        if next_answers[field]['value'] == 'unknown':
+                            next_branches[field] = (raw.get('branch_answers') or {})[field]
+                        elif next_answers[field]['value'] != previous['value']:
+                            next_branches[field] = {'value': 'unknown', 'evidence': [], 'rationale': 'Conflicting supported branch interpretations require review.'}
+                candidate = {**raw,
+                             'branch_answers': next_branches,
+                             'criteria': [replacements.get(x['criterion_id'], x) for x in raw['criteria']]}
+            else:
+                validate_criterion_ids(candidate["criteria"], profile)
 
         except ValueError as exc:
             if attempt == 2:
@@ -920,9 +955,21 @@ def grade_program_call(
                 ]
 
             raw = candidate
+            repair_ids = {error.split(':', 1)[0] for error in validation_errors}
+            repair_ids.update(x['criterion_id'] for x in candidate['criteria']
+                              if str(x.get('status') or '').lower() == 'review_required')
+            if program == 'DEBT':
+                verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
+                    metadata.get('timestamp_segments') or [], timeline_duration)
+                enrollment = verified_branches['current_enrollment']['value']
+                missing_branch = (enrollment == 'unknown'
+                    or (enrollment == 'yes' and verified_branches['comparison_interest']['value'] == 'unknown')
+                    or (enrollment == 'no' and verified_branches['payment_status']['value'] == 'unknown'))
+                if missing_branch:
+                    repair_ids.update(c.criterion_id for c in profile.criteria if c.conditional)
 
             grading_complete = (
-                not validation_errors or attempt == 2
+                not repair_ids or attempt == 2
             )
 
             if not grading_complete:
@@ -930,11 +977,17 @@ def grade_program_call(
                     "role": "user",
                     "content": (
                         "Your previous grading response failed evidence validation. "
-                        "Generate the complete grading JSON again.\n"
+                        "Reassess only these unresolved criterion IDs: "
+                        + ', '.join(sorted(repair_ids))
+                        + ". Return the same JSON object with criteria for those IDs only. "
+                        "Already validated criteria remain unchanged. A second opinion is not proof: "
+                        "retain review_required whenever source evidence or applicability is unresolved.\n"
+                        "Include supported DEBT branch_answers with both question context and customer answers; "
+                        "never infer a branch from a question alone.\n"
                         "Validation errors:\n"
                         + "\n".join(validation_errors[:10])
                         + "\nUse only exact excerpts from <timestamped_segments>. "
-                        "Return every criterion exactly once."
+                        "Return each requested criterion exactly once."
                     ),
                 })
 
@@ -1058,7 +1111,15 @@ def grade_program_call(
         }:
             status = "review_required"
 
-        if (
+        if program == "DEBT" and debt_exclusions.get(criterion_id) is True:
+            # Applicability follows the already validated branch, not a model's
+            # ability to repeat that exclusion on every dependent criterion.
+            status = "not_applicable"
+            item = {**item, "status": status, "evidence": [],
+                    "rationale": "Not applicable under the verified DEBT branch answers.",
+                    "applicability_proof": branch_answers}
+
+        elif (
             program == "DEBT"
             and criterion_id in debt_unknown_branches
         ):
@@ -1292,6 +1353,7 @@ def grade_program_call(
         "review_flags": reviews,
         "summary": summary,
         "criteria": criteria,
+        "branch_answers": branch_answers,
         "score": score,
         "category": program,
         "review_required": overall == "REVIEW_REQUIRED",

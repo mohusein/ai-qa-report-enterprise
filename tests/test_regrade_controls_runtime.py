@@ -33,6 +33,9 @@ class RegradeControlsTests(unittest.TestCase):
         now = db.utc_now()
         for number, (program, disposition) in enumerate((("DEBT", "XFER"), ("VA", "XFER"), ("IDR", "XFER"), ("DEBT", "SALE")), 1):
             group = f"group-{number}"
+            conn.execute('''INSERT INTO CallGroups(call_group_id,source,grouping_method,grouping_reason,
+                latest_segment_received_at,group_status,ready_after,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?)''', (group,'test','test','test',now,'completed',now,now,now))
             for segment in range(2 if number == 1 else 1):
                 conn.execute("""INSERT INTO IngestedRecordings(source,remote_path,filename,call_group_id,remote_size,
                     remote_modified_at,status,raw_disposition,metadata_json,discovered_at,updated_at)

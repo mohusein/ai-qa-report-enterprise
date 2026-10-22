@@ -1,0 +1,31 @@
+"""Provider output shape and bounded, independently validated evidence repair."""
+
+
+def response_format(profile):
+    nullable_int = {'type': ['integer', 'null']}
+    nullable_text = {'type': ['string', 'null']}
+    evidence = {'type': 'object', 'additionalProperties': False, 'properties': {
+        'excerpt': {'type': 'string'}, 'segment_index': nullable_int,
+        'turn_index': nullable_int, 'question_turn_index': nullable_int,
+        'question_excerpt': nullable_text,
+    }, 'required': ['excerpt', 'segment_index', 'turn_index', 'question_turn_index', 'question_excerpt']}
+    def answer(values):
+        return {'type': 'object', 'additionalProperties': False, 'properties': {
+            'value': {'type': 'string', 'enum': values + ['unknown']},
+            'evidence': {'type': 'array', 'items': evidence}, 'rationale': {'type': 'string'}},
+            'required': ['value', 'evidence', 'rationale']}
+    branches = {'current_enrollment': answer(['yes', 'no']),
+                'comparison_interest': answer(['yes', 'no']),
+                'payment_status': answer(['current', 'behind'])} if profile.program == 'DEBT' else {}
+    schema = {'type': 'object', 'additionalProperties': False, 'properties': {
+        'summary': {'type': 'string'},
+        'branch_answers': {'type': 'object', 'additionalProperties': False,
+                           'properties': branches, 'required': list(branches)},
+        'criteria': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
+            'properties': {'criterion_id': {'type': 'string', 'enum': [c.criterion_id for c in profile.criteria]},
+                           'status': {'type': 'string', 'enum': ['pass', 'partial', 'fail', 'not_applicable', 'review_required']},
+                           'evidence': {'type': 'array', 'items': evidence},
+                           'rationale': {'type': 'string'}},
+            'required': ['criterion_id', 'status', 'evidence', 'rationale']}}},
+        'required': ['summary', 'branch_answers', 'criteria']}
+    return {'type': 'json_schema', 'json_schema': {'name': 'calibration_grade', 'strict': True, 'schema': schema}}

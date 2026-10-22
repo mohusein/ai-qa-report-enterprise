@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import argparse
 import time
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 
 from db import get_connection, save_evaluation, utc_now
@@ -13,6 +14,21 @@ from ingestion.worker import evaluate_routed_call
 
 GRADING_VERSION = "timestamp-evidence-v1"
 DEBT_RANGE_GRADING_VERSION = "debt-range-timeline-v3"
+
+
+class RegradeNoLongerEligible(RuntimeError):
+    """A source/decision changed; preserve it without another provider request."""
+
+
+def _source_fingerprint(conn, group_id, lock=False):
+    from review_backlog import digest
+    rows = conn.execute('''SELECT r.ingestion_id,r.transcription_text,
+        r.transcription_segments_json,r.transcription_status,r.metadata_json,
+        r.call_started_at,r.agent_username,r.lead_phone,r.record_id,r.checksum_sha256,
+        m.segment_order FROM CallGroupRecordings m JOIN IngestedRecordings r
+        ON r.ingestion_id=m.ingestion_id WHERE m.call_group_id=? ORDER BY r.ingestion_id'''
+        + (' FOR UPDATE' if lock and conn.backend == 'postgres' else ''), (group_id,)).fetchall()
+    return digest([dict(r) for r in rows])
 
 
 def _dict(row) -> dict:
@@ -32,6 +48,8 @@ def _eligible_rows(conn, requested_program, version):
                   COALESCE(e.overall_status,'UNKNOWN') AS result, r.filename
            FROM CallEvaluations e JOIN IngestedRecordings r ON r.call_group_id=e.call_group_id
            WHERE UPPER(COALESCE(r.raw_disposition,'')) = 'XFER'
+             AND COALESCE(e.decision_source,'automatic') <> 'manual'
+             AND COALESCE(e.reviewed,0)=0 AND COALESCE(e.review_status,'') <> 'reviewed'
              AND UPPER(COALESCE(e.calibration_program,e.detected_loan_type,'')) <> 'IDR'
              AND UPPER(COALESCE(r.metadata_json,'')) NOT LIKE '%%\"SOURCE_PROGRAM\": \"IDR\"%%'
              AND (?='' OR UPPER(COALESCE(e.calibration_program,e.detected_loan_type,''))=?)
@@ -130,7 +148,7 @@ def set_job_status(job_id: int, action: str) -> dict:
             if job["status"] not in {"running", "paused", "stopped"}:
                 raise ValueError(f"Cannot stop a {job['status']} regrade job")
             now = utc_now()
-            conn.execute("UPDATE RegradeItems SET status='cancelled',completed_at=?,updated_at=? WHERE job_id=? AND status='queued'", (now, now, job_id))
+            conn.execute("UPDATE RegradeItems SET status='cancelled',completed_at=?,updated_at=? WHERE job_id=? AND status IN ('queued','retryable_error')", (now, now, job_id))
             conn.execute("UPDATE RegradeJobs SET status='stopped',completed_at=?,updated_at=? WHERE job_id=?", (now, now, job_id))
             conn.commit()
             return {"job_id": job_id, "status": "stopped"}
@@ -170,7 +188,7 @@ def job_status(job_id: int | None = None) -> dict:
         counts = conn.execute("SELECT status,COUNT(*) AS count FROM RegradeItems WHERE job_id=? GROUP BY status", (job["job_id"],)).fetchall()
         result = _dict(job)
         result["counts"] = {row["status"]: row["count"] for row in counts}
-        done = sum(result["counts"].get(value, 0) for value in ("completed", "skipped", "failed", "review_required"))
+        done = sum(result["counts"].get(value, 0) for value in ("completed", "skipped", "failed", "review_required", "rolled_back", "cancelled"))
         result["progress_percentage"] = round(done / result["eligible_recordings"] * 100, 1) if result["eligible_recordings"] else 0
         return result
     finally:
@@ -178,40 +196,104 @@ def job_status(job_id: int | None = None) -> dict:
 
 
 def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
+    from regrade_reports import claim_regrade, release_regrade, RegradeHeartbeat
     conn = get_connection()
+    job_token = None
+    job_heartbeat = None
+    job_key = None
     stats = {"selected": 0, "completed": 0, "failed": 0, "review_required": 0, "skipped": 0}
     try:
         stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-        conn.execute("UPDATE RegradeItems SET status='queued',error='Recovered interrupted regrade lease',updated_at=? WHERE status='processing' AND updated_at<? AND (?=0 OR job_id=?) AND EXISTS (SELECT 1 FROM RegradeJobs j WHERE j.job_id=RegradeItems.job_id AND j.status IN ('running','paused'))", (utc_now(), stale, job_id or 0, job_id or 0))
+        conn.execute("UPDATE RegradeItems SET status='queued',lease_token=NULL,error='Recovered interrupted regrade lease',updated_at=? WHERE status='processing' AND updated_at<? AND (?=0 OR job_id=?) AND EXISTS (SELECT 1 FROM RegradeJobs j WHERE j.job_id=RegradeItems.job_id AND j.status IN ('running','paused'))", (utc_now(), stale, job_id or 0, job_id or 0))
         conn.commit()
         job = conn.execute("SELECT * FROM RegradeJobs WHERE status='running' AND (?=0 OR job_id=?) ORDER BY job_id LIMIT 1", (job_id or 0, job_id or 0)).fetchone()
         if not job:
             return stats
+        controlled = job["grading_version"].startswith("review-recovery-v1:")
+        if controlled:
+            # Every consumer, including ingestion's regrade thread, observes the
+            # same database lease. Multiple runners cannot exceed concurrency one.
+            job_key = 'review-recovery-job:' + str(job['job_id'])
+            job_token = claim_regrade(conn, job_key, 30)
+            if job_token is None:
+                return stats
+            job_heartbeat = RegradeHeartbeat(job_key, job_token, 30)
+            job_heartbeat.start()
+        retry_cutoff = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
         rows = conn.execute(
             """SELECT i.*,e.* FROM RegradeItems i JOIN CallEvaluations e ON e.evaluation_id=i.evaluation_id
-               WHERE i.job_id=? AND i.status='queued' ORDER BY i.item_id LIMIT ?""",
-            (job["job_id"], max(1, int(limit))),
+               WHERE i.job_id=? AND (i.status='queued' OR (i.status='retryable_error' AND i.updated_at<?))
+               ORDER BY i.item_id LIMIT ?""",
+            (job["job_id"], retry_cutoff, 1 if controlled else max(1, int(limit))),
         ).fetchall()
         stats["selected"] = len(rows)
         for row in rows:
             now = utc_now()
-            claimed = conn.execute("UPDATE RegradeItems SET status='processing',attempts=attempts+1,started_at=?,updated_at=? WHERE item_id=? AND status='queued' AND EXISTS (SELECT 1 FROM RegradeJobs j WHERE j.job_id=RegradeItems.job_id AND j.status='running')", (now, now, row["item_id"]))
+            item_token = uuid4().hex
+            claimed = conn.execute("UPDATE RegradeItems SET status='processing',lease_token=?,attempts=attempts+1,started_at=?,updated_at=? WHERE item_id=? AND status IN ('queued','retryable_error') AND EXISTS (SELECT 1 FROM RegradeJobs j WHERE j.job_id=RegradeItems.job_id AND j.status='running')", (item_token, now, now, row["item_id"]))
             conn.commit()
             if claimed.rowcount != 1:
                 continue
+            group_token = None
+            heartbeat = None
             try:
+                from review_backlog import manual, digest
+                from regrade_reports import claim_regrade, release_regrade, RegradeHeartbeat
+                current = conn.execute('SELECT * FROM CallEvaluations WHERE evaluation_id=?', (row['evaluation_id'],)).fetchone()
+                if current is None or manual(dict(current)):
+                    raise RegradeNoLongerEligible('manual_or_missing')
+                if controlled and digest(current['grading_json']) != row['expected_grading_sha256']:
+                    raise RegradeNoLongerEligible('baseline_changed')
+                if controlled and row['attempts'] >= 2:
+                    raise RuntimeError('retry_limit_exhausted')
+                group_token = claim_regrade(conn, row['call_group_id'], 30)
+                if group_token is None:
+                    raise RegradeNoLongerEligible('group_busy')
+                heartbeat = RegradeHeartbeat(row['call_group_id'], group_token, 30)
+                heartbeat.start()
+                group_before = conn.execute('SELECT group_status,grading_token,updated_at FROM CallGroups WHERE call_group_id=?', (row['call_group_id'],)).fetchone()
+                if group_before is None or group_before['group_status'] in ('accumulating','grading') or group_before['grading_token']:
+                    raise RegradeNoLongerEligible('group_busy')
+                source_before = _source_fingerprint(conn, row['call_group_id'])
                 transcript, _, metadata = combined_group_transcript(conn, row["call_group_id"])
                 if not metadata.get("timestamp_segments"):
                     raise RuntimeError("No stored Whisper segment timestamps are available; retranscription is required")
-                snapshot = _dict(row)
+                original = _dict(current)
+                conn.commit()
+                from grading_budget import Budget, bounded_grading
+                budget = Budget(max_requests=3)
+                if controlled:
+                    with bounded_grading(budget):
+                        analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
+                    analysis['recovery_budget'] = vars(budget)
+                else:
+                    analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
+                heartbeat.stop()
+                if heartbeat.is_ownership_lost.is_set():
+                    raise RegradeNoLongerEligible('lease_lost')
+                lock = ' FOR UPDATE' if conn.backend == 'postgres' else ''
+                if conn.backend != 'postgres':
+                    conn.execute('BEGIN IMMEDIATE')
+                group_after = conn.execute('SELECT group_status,grading_token,updated_at FROM CallGroups WHERE call_group_id=?' + lock, (row['call_group_id'],)).fetchone()
+                current = conn.execute('SELECT * FROM CallEvaluations WHERE evaluation_id=?' + lock, (row['evaluation_id'],)).fetchone()
+                owned = conn.execute('SELECT claim_token FROM RegradeClaims WHERE call_group_id=? AND claim_token=?' + lock, (row['call_group_id'], group_token)).fetchone()
+                item_owned = conn.execute('SELECT item_id FROM RegradeItems WHERE item_id=? AND lease_token=? AND status=?' + lock, (row['item_id'], item_token, 'processing')).fetchone()
+                source_after = _source_fingerprint(conn, row['call_group_id'], lock=True)
+                if (not owned or not item_owned or current is None or manual(dict(current))
+                        or current['grading_json'] != original['grading_json']
+                        or source_after != source_before
+                        or group_after is None or dict(group_after) != dict(group_before)):
+                    raise RegradeNoLongerEligible('source_or_decision_changed')
                 conn.execute(
                     """INSERT INTO EvaluationGradeHistory(evaluation_id,call_uuid,grading_version,
                        snapshot_json,replaced_at,regrade_job_id) VALUES(?,?,?,?,?,?)""",
-                    (row["evaluation_id"], row["call_uuid"], row["grading_version"], json.dumps(snapshot, default=str), utc_now(), job["job_id"]),
+                    (row["evaluation_id"], row["call_uuid"], original["grading_version"], json.dumps(original, default=str), utc_now(), job["job_id"]),
                 )
-                analysis = evaluate_routed_call(QAEngine(), transcript, metadata)
                 analysis["grading_version"] = job["grading_version"]
+                if controlled:
+                    analysis['recovery_source_sha256'] = source_before
                 save_evaluation(conn, row["call_uuid"], metadata, transcript, analysis)
+                saved_grade = conn.execute('SELECT grading_json FROM CallEvaluations WHERE evaluation_id=?', (row['evaluation_id'],)).fetchone()[0]
                 final = analysis.get("overall_status")
                 item_status = "review_required" if final == "REVIEW_REQUIRED" else "completed"
                 conn.execute(
@@ -220,26 +302,43 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
                 )
                 conn.execute(
                     """UPDATE RegradeItems SET status=?,calibration_used=?,calibration_version=?,
-                       transcription_model=?,grading_model=?,final_score=?,final_result=?,completed_at=?,updated_at=? WHERE item_id=?""",
+                       transcription_model=?,grading_model=?,final_score=?,final_result=?,completed_at=?,updated_at=?,result_grading_sha256=? WHERE item_id=? AND lease_token=?""",
                     (item_status, analysis.get("program"), analysis.get("calibration_version"),
                      metadata.get("transcription_model"), analysis.get("model_name"), analysis.get("score"),
-                     final, utc_now(), utc_now(), row["item_id"]),
+                     final, utc_now(), utc_now(), digest(saved_grade), row["item_id"], item_token),
                 )
                 conn.commit()
                 stats[item_status] += 1
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {str(exc)[:500]}"
+            except RegradeNoLongerEligible as exc:
                 conn.rollback()
-                conn.execute("UPDATE RegradeItems SET status='failed',error=?,completed_at=?,updated_at=? WHERE item_id=?", (error, utc_now(), utc_now(), row["item_id"]))
-                conn.execute("UPDATE CallEvaluations SET regrade_status='failed',regrade_error=? WHERE evaluation_id=?", (error, row["evaluation_id"]))
+                conn.execute("UPDATE RegradeItems SET status='skipped',error=?,completed_at=?,updated_at=? WHERE item_id=? AND lease_token=?", (str(exc), utc_now(), utc_now(), row['item_id'], item_token))
                 conn.commit()
-                stats["failed"] += 1
-        remaining = conn.execute("SELECT COUNT(*) FROM RegradeItems WHERE job_id=? AND status IN ('queued','processing')", (job["job_id"],)).fetchone()[0]
+                stats['skipped'] += 1
+            except Exception as exc:
+                from ingestion.worker import retryable_grading_error
+                retry = controlled and retryable_grading_error(exc) and row['attempts'] + 1 < 2
+                error = type(exc).__name__
+                conn.rollback()
+                state = 'retryable_error' if retry else 'failed'
+                conn.execute("UPDATE RegradeItems SET status=?,error=?,completed_at=?,updated_at=? WHERE item_id=? AND lease_token=?", (state, error, None if retry else utc_now(), utc_now(), row["item_id"], item_token))
+                conn.execute("UPDATE CallEvaluations SET regrade_status=?,regrade_error=? WHERE evaluation_id=? AND COALESCE(decision_source,'automatic')<>'manual' AND COALESCE(reviewed,0)=0 AND EXISTS (SELECT 1 FROM RegradeItems WHERE item_id=? AND lease_token=?)", (state, error, row["evaluation_id"], row['item_id'], item_token))
+                conn.commit()
+                stats[state] = stats.get(state, 0) + 1
+            finally:
+                if heartbeat is not None:
+                    heartbeat.stop()
+                if group_token is not None:
+                    release_regrade(conn, row['call_group_id'], group_token)
+        remaining = conn.execute("SELECT COUNT(*) FROM RegradeItems WHERE job_id=? AND status IN ('queued','processing','retryable_error')", (job["job_id"],)).fetchone()[0]
         if not remaining:
             conn.execute("UPDATE RegradeJobs SET status='completed',completed_at=?,updated_at=? WHERE job_id=? AND status='running'", (utc_now(), utc_now(), job["job_id"]))
             conn.commit()
         return stats
     finally:
+        if job_heartbeat is not None:
+            job_heartbeat.stop()
+        if job_token is not None:
+            release_regrade(conn, job_key, job_token)
         conn.close()
 
 

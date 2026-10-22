@@ -287,6 +287,22 @@ def locate_excerpt(
         "seek_seconds": seek,
     }]
 
+def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) -> list[dict]:
+    """Locate a quote within an explicit source segment; do not assign a role.
+
+    The caller's index selects stored provenance only. The text and valid bounds
+    must still match; brief replies still need the existing reviewed-turn path.
+    """
+    index = entry.get("segment_index")
+    if type(index) is not int or not 0 <= index < len(segments):
+        return []
+    source = segments[index]
+    if not isinstance(source, dict):
+        return []
+    located = locate_excerpt(entry.get("excerpt"), [source], duration)
+    return [{**quote, "segment_index": index} for quote in located]
+
+
 def _amount_tokens(value: object) -> tuple[str, ...]:
     """Whole numeric turns only; normalize grouping, never arithmetic or units."""
     if not isinstance(value, str):
@@ -446,6 +462,7 @@ def _review_result(
         "evidence_type": evidence_type,
         "evidence_verified": False,
         "evidence_validation_reason": message,
+        "evidence_validation_code": error_code,
     }
     return result, error_code
 
@@ -617,10 +634,13 @@ def validate_criterion_evidence(
 
     evidence: list[dict] = []
     for index, entry in enumerate(excerpts):
-        anchored = any(k in entry for k in ("turn_index", "question_turn_index", "question_excerpt"))
-        amount_anchored = "amount_turn_index" in entry
-        if anchored and amount_anchored:
+        anchored = any(entry.get(k) is not None for k in ("turn_index", "question_turn_index", "question_excerpt"))
+        amount_anchored = entry.get("amount_turn_index") is not None
+        segment_anchored = entry.get("segment_index") is not None
+        if sum((anchored, amount_anchored, segment_anchored)) > 1:
             located: list[dict] = []
+        elif segment_anchored:
+            located = locate_segment_excerpt(entry, segments, duration)
         elif amount_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
         elif anchored:
@@ -629,11 +649,11 @@ def validate_criterion_evidence(
                        or locate_indexed_reviewed_amount(entry, segments, duration))
         else:
             located = locate_excerpt(entry["excerpt"], segments, duration)
-        if not located and not anchored and not amount_anchored and index > 0:
+        if not located and not anchored and not amount_anchored and not segment_anchored and index > 0:
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
-        if not located and not anchored and not amount_anchored:
+        if not located and not anchored and not amount_anchored and not segment_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
-        if (not located and not anchored and not amount_anchored
+        if (not located and not anchored and not amount_anchored and not segment_anchored
                 and index + 2 < len(excerpts)):
             located = locate_reviewed_amount_leadin(
                 entry, excerpts[index + 1], excerpts[index + 2], segments, duration,
@@ -679,6 +699,7 @@ def validate_criterion_evidence(
     }
     # Clear stale validation errors if this item was successfully revalidated.
     result.pop("evidence_validation_reason", None)
+    result.pop("evidence_validation_code", None)
     return result, None
 
 
