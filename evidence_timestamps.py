@@ -8,7 +8,7 @@ import math
 
 
 def _spoken(value: object) -> str:
-    text: str = str(value or "")
+    text: str = str(value or "").replace("\u2019", "'").replace("\u2018", "'")
 
     text = re.sub(
         r"^\s*(?:speaker\s+[^:]+|agent|customer|homeowner|"
@@ -115,6 +115,7 @@ def normalize_segments(
                             "speaker": speaker,
                             "speaker_id": raw.get("speaker_id"),
                             "speaker_role": raw.get("speaker_role"),
+                            "speaker_role_reviewed": raw.get("speaker_role_reviewed") is True,
                             "confidence": raw.get("confidence"),
                             "ingestion_id": raw.get("ingestion_id"),
                             "recording_id": raw.get("recording_id"),
@@ -240,7 +241,7 @@ def locate_excerpt(
     }
 
     if (
-        len(speakers) > 1
+        (len(speakers) > 1 and not (len(speaker_ids) == 1 and next(iter(speaker_ids))))
         or len(speaker_ids) > 1
         or len(speaker_roles) > 1
     ):
@@ -277,9 +278,10 @@ def locate_excerpt(
         "start_seconds": start,
         "end_seconds": end,
         "timestamp": format_timestamp(start, end),
-        "speaker": next(iter(speakers)),
+        "speaker": selected[0]["speaker"],
         "speaker_id": next(iter(speaker_ids)),
         "speaker_role": next(iter(speaker_roles)),
+        "speaker_role_reviewed": all(s["speaker_role_reviewed"] for s in selected),
         "confidence": min(confidences) if confidences else None,
         "excerpt": str(excerpt).strip(),
         "ingestion_id": selected[0].get("ingestion_id"),
@@ -299,8 +301,34 @@ def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) 
     source = segments[index]
     if not isinstance(source, dict):
         return []
-    located = locate_excerpt(entry.get("excerpt"), [source], duration)
-    return [{**quote, "segment_index": index} for quote in located]
+    # The index identifies the first stored segment, not necessarily the whole
+    # quote. ASR can split a single speaker's sentence across adjacent segments.
+    for end in range(index + 1, min(index + 8, len(segments)) + 1):
+        located = locate_excerpt(entry.get("excerpt"), segments[index:end], duration)
+        if located:
+            normalized = normalize_segments([source], duration)
+            if normalized and located[0]["start_seconds"] == normalized[0]["start"]:
+                return [{**quote, "segment_index": index} for quote in located]
+    return []
+
+
+def locate_stored_excerpt(entry: dict, segments: list[dict], duration: object) -> list[dict]:
+    """A saved timestamp/source can disambiguate text only if stored bounds agree."""
+    start, end = entry.get('start_seconds'), entry.get('end_seconds')
+    if (type(start) not in (int, float) or type(end) not in (int, float)
+            or not math.isfinite(start) or not math.isfinite(end) or end <= start):
+        return []
+    source = (entry.get('ingestion_id'), entry.get('recording_id'))
+    usable = normalize_segments(segments, duration)
+    starts = [t for t in usable if t['start'] == start
+              and (t['ingestion_id'], t['recording_id']) == source]
+    if len(starts) != 1 or not any(v not in (None, '') for v in source):
+        return []
+    located = locate_segment_excerpt({**entry, 'segment_index': starts[0]['_source_index']}, segments, duration)
+    if not located or located[0]['end_seconds'] != end:
+        return []
+    # Preserve the canonical shape of older located evidence on repeated saves.
+    return [{k: v for k, v in quote.items() if k != 'segment_index'} for quote in located]
 
 
 def _amount_tokens(value: object) -> tuple[str, ...]:
@@ -513,6 +541,7 @@ def locate_reviewed_reply(entry: dict, segments: list[dict], duration: object) -
             "timestamp": format_timestamp(turn["start"], turn["end"]),
             "speaker": turn["speaker"], "speaker_id": turn["speaker_id"],
             "speaker_role": turn["speaker_role"], "confidence": turn["confidence"],
+            "speaker_role_reviewed": turn["speaker_role_reviewed"],
             "excerpt": text.strip(), "ingestion_id": turn["ingestion_id"],
             "recording_id": turn["recording_id"],
             "seek_seconds": turn["recording_start_seconds"],
@@ -637,10 +666,16 @@ def validate_criterion_evidence(
         anchored = any(entry.get(k) is not None for k in ("turn_index", "question_turn_index", "question_excerpt"))
         amount_anchored = entry.get("amount_turn_index") is not None
         segment_anchored = entry.get("segment_index") is not None
+        stored_anchored = (not (anchored or amount_anchored or segment_anchored)
+                           and entry.get('start_seconds') is not None
+                           and entry.get('end_seconds') is not None
+                           and any(entry.get(k) not in (None, '') for k in ('ingestion_id', 'recording_id')))
         if sum((anchored, amount_anchored, segment_anchored)) > 1:
             located: list[dict] = []
         elif segment_anchored:
             located = locate_segment_excerpt(entry, segments, duration)
+        elif stored_anchored:
+            located = locate_stored_excerpt(entry, segments, duration)
         elif amount_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
         elif anchored:
@@ -649,15 +684,18 @@ def validate_criterion_evidence(
                        or locate_indexed_reviewed_amount(entry, segments, duration))
         else:
             located = locate_excerpt(entry["excerpt"], segments, duration)
-        if not located and not anchored and not amount_anchored and not segment_anchored and index > 0:
+        if not located and not anchored and not amount_anchored and not segment_anchored and not stored_anchored and index > 0:
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
-        if not located and not anchored and not amount_anchored and not segment_anchored:
+        if not located and not anchored and not amount_anchored and not segment_anchored and not stored_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
         if (not located and not anchored and not amount_anchored and not segment_anchored
                 and index + 2 < len(excerpts)):
             located = locate_reviewed_amount_leadin(
                 entry, excerpts[index + 1], excerpts[index + 2], segments, duration,
             )
+            if stored_anchored:
+                located = [quote for quote in located if all(quote.get(key) == entry.get(key)
+                    for key in ('start_seconds', 'end_seconds', 'ingestion_id', 'recording_id'))]
         if not located:
             return _review_result(
                 item,

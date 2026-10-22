@@ -34,6 +34,7 @@ class TranscriptSegment:
     speaker_label: str | None = None
     words: list[dict] = field(default_factory=list)
     contextual_role: dict = field(default_factory=dict)
+    speaker_role_reviewed: bool = False
 
 @dataclass
 class TranscriptionResult:
@@ -635,6 +636,7 @@ class RemoteWhisperTranscriptionProvider:
                     speaker=str(item.get('speaker_id') or item.get('speaker') or 'UNKNOWN'),
                     speaker_id=str(item['speaker_id']) if item.get('speaker_id') is not None else None,
                     speaker_role=item.get('speaker_role'),
+                    speaker_role_reviewed=item.get('speaker_role_reviewed') is True,
                     speaker_label=item.get('speaker_label'),
                     words=item.get('words') if isinstance(item.get('words'), list) else [],
                     contextual_role=item.get('contextual_role') if isinstance(item.get('contextual_role'), dict) else {},
