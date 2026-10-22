@@ -145,7 +145,8 @@ def _prompt(
     call_type: str,
 ) -> str:
     segments_json: str = json.dumps(
-        metadata.get("timestamp_segments") or [],
+        [dict(segment, turn_index=index) for index, segment in
+         enumerate(metadata.get("timestamp_segments") or [])],
         default=str,
     )
 
@@ -318,6 +319,20 @@ Example:
 
 The server resolves exact excerpts against authoritative stored Whisper
 segment timestamps.
+
+For a short or repeated CUSTOMER reply in independently reviewed turns,
+bind the complete reply to the immediately preceding original-agent question:
+{{"excerpt": "complete reply exactly as transcribed", "turn_index": 1,
+  "question_turn_index": 0, "question_excerpt": "complete preceding question?"}}
+Use the supplied zero-based turn_index values, not invented timestamps.
+Both input turns must have speaker_role_reviewed=true. Copy the whole turn,
+including qualifiers; do not shorten, join, or repair it. The question must end
+in a question mark, be from the original agent, and immediately precede the
+customer reply. The server checks roles, recording identity, and timing.
+This only locates evidence: it does not prove a yes/no interpretation, rule
+applicability, or compliance. Keep ambiguous answers review_required.
+Use this format in criterion evidence and branch_answers evidence alike.
+For unreviewed turns or any other quote, use the ordinary excerpt format.
 
 For an omission, evidence may be an empty array. The rationale must
 identify exactly what applicable requirement was absent.
