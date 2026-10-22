@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from evidence_timestamps import locate_excerpt, normalize_segments
+from evidence_timestamps import locate_excerpt, normalize_segments, locate_reviewed_reply, _spoken
 from debt_eligibility_policy import reviewed_minimum_proof
 
 
@@ -22,6 +22,46 @@ def _review(item: dict, reason: str, code: str) -> dict:
             "rule_validation": {"status": "unresolved", "code": code},
             "model_decision": {k: item.get(k) for k in ("status", "rationale", "evidence")}}
 
+
+
+def _completed_failed_loan_enquiry(criterion: dict, segments: list[dict], duration: object) -> list[dict]:
+    """Prove completion for email sequencing; never change the loan grade.
+
+    A reviewed, explicit no-other-loans reply completes this enquiry even when
+    the separate unsecured-debt criterion failed its collateral-exclusion rule.
+    Unknown answers, missing questions and positive/qualified replies stay pending.
+    """
+    if (criterion.get("criterion_id") != "DEBT_UNSECURED_LOAN_AMOUNT"
+            or criterion.get("status") != "fail"
+            or criterion.get("evidence_verified") is not True):
+        return []
+    question_pattern = re.compile(
+        r"(?:and then )?do you have any (?:unsecured personal loans?|"
+        r"personal loans?(?: or payday loans?)?|payday loans?)(?: anything like that)?"
+    )
+    negative_pattern = re.compile(r"(?:no|nope|none|no i don't(?: have any)?|i don't have any)")
+    usable = {turn["_source_index"]: turn for turn in normalize_segments(segments, duration)}
+    matches = []
+    for index, question in usable.items():
+        if not question_pattern.fullmatch(_spoken(question["text"])):
+            continue
+        # The failed criterion must itself cite this complete question.
+        if not any(_spoken(quote.get("excerpt")) == _spoken(question["text"])
+                   and quote.get("start_seconds") == question["start"]
+                   and quote.get("end_seconds") == question["end"]
+                   and (quote.get("ingestion_id"), quote.get("recording_id")) ==
+                       (question["ingestion_id"], question["recording_id"])
+                   for quote in criterion.get("evidence") or []):
+            continue
+        reply = usable.get(index + 1)
+        if reply is None or not negative_pattern.fullmatch(_spoken(reply["text"])):
+            continue
+        located = locate_reviewed_reply({"turn_index": index + 1,
+            "question_turn_index": index, "question_excerpt": question["text"],
+            "excerpt": reply["text"]}, segments, duration)
+        if located:
+            matches.extend(located)
+    return matches if len(matches) == 1 else []
 
 def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dict,
                            metadata: dict, duration: object) -> dict:
@@ -68,20 +108,32 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
                            "email_branch_unresolved")
         source = (request["ingestion_id"], request["recording_id"])
         by_id = {criterion["criterion_id"]: criterion for criterion in previous}
+        completion_evidence = []
         for key in required:
             criterion = by_id.get(key, {})
             quotes = criterion.get("evidence") or []
-            if (criterion.get("status") != "pass" or not quotes
+            completed_failure = _completed_failed_loan_enquiry(criterion, segments, duration)
+            if ((criterion.get("status") != "pass" and not completed_failure)
+                    or criterion.get("evidence_verified") is not True or not quotes
                     or not any(value not in (None, "") for value in source)
                     or any((quote.get("ingestion_id"), quote.get("recording_id")) != source
                            or quote.get("end_seconds", float("inf")) > request["start"] for quote in quotes)):
                 return _review(item, "The email request must follow the verified applicable qualification branch.",
                                "email_branch_order_unverified")
+            if completed_failure:
+                # Include the answer in the ordering/source checks as well as the question.
+                if any((quote.get("ingestion_id"), quote.get("recording_id")) != source
+                       or quote["end_seconds"] > request["start"] for quote in completed_failure):
+                    return _review(item, "The email request must follow the completed loan enquiry.",
+                                   "email_branch_order_unverified")
+                completion_evidence.append({"criterion_id": key, "criterion_status": "fail",
+                    "basis": "reviewed_no_other_loans_answer", "evidence": completed_failure})
         reason = ("The original agent requested an email address after the verified applicable branch. "
                   "The rule requires a request; customer refusal does not require a deduction.")
         return {**item, "status": "pass", "result": "PASS", "evidence": evidence,
                 "rationale": reason, "reason": reason,
-                "rule_validation": {"status": "verified", "code": "email_request_after_branch"},
+                "rule_validation": {"status": "verified", "code": "email_request_after_branch",
+                                    "completion_evidence": completion_evidence},
                 "model_decision": {k: item.get(k) for k in ("status", "rationale", "evidence")}}
     if criterion_id == "DEBT_DISQUALIFICATION_ACCURACY":
         # Preserve a separately established enrolled/no-comparison outcome.
