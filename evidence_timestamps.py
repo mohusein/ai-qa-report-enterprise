@@ -458,6 +458,7 @@ def _review_result(
         **item,
         "status": "review_required",
         "result": "REVIEW_REQUIRED",
+        "unverified_evidence": item.get("evidence"),
         "evidence": [],
         "evidence_type": evidence_type,
         "evidence_verified": False,
