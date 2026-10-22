@@ -308,6 +308,17 @@ def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) 
         and _spoken(entry.get("excerpt")) == _spoken(usable[0]["text"]))
     located = locate_excerpt(entry.get("excerpt"), [source], duration,
                              _allow_short_agent_turn=short_agent_turn)
+    if (not located and index > 0 and usable
+            and usable[0]["speaker_role"] in {"customer", "homeowner"}
+            and _spoken(entry.get("excerpt")) == _spoken(usable[0]["text"])
+            and isinstance(segments[index - 1], dict)):
+        # The explicit index already selects the whole source turn. Attach its
+        # actual adjacent question even when this criterion did not recopy it.
+        # The shared locator checks source, voices, adjacency and timing.
+        located = locate_source_reply(entry, {
+            "excerpt": segments[index - 1].get("text"),
+            "segment_index": index - 1,
+        }, segments, duration)
     return [{**quote, "segment_index": index} for quote in located]
 
 
@@ -639,7 +650,7 @@ def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
              "excerpt": entry["excerpt"].strip(), "segment_index": index,
              "ingestion_id": reply["ingestion_id"], "recording_id": reply["recording_id"],
              "seek_seconds": reply["recording_start_seconds"],
-             "question_context": quote,
+             "question_context": {**quote, "segment_index": question["_source_index"]},
              "evidence_match_method": "source_question_reply"}]
 
 
