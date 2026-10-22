@@ -540,6 +540,8 @@ def init_db():
             "ON CallEvaluations(call_group_id) WHERE call_group_id IS NOT NULL"
         )
         for sql in (
+            "CREATE INDEX IF NOT EXISTS idx_ingestion_source_record "
+            "ON IngestedRecordings(source, record_id)",
             "CREATE INDEX IF NOT EXISTS idx_ingestion_linkedid "
             "ON IngestedRecordings(source, source_linkedid)",
             "CREATE INDEX IF NOT EXISTS idx_ingestion_interaction "

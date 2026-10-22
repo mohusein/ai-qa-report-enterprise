@@ -454,6 +454,7 @@ def claim_ready_groups(conn, limit: int) -> list[Any]:
                FROM CallGroups g
                WHERE g.group_status IN ('accumulating', 'grade_failed')
                  AND COALESCE(g.grading_attempts, 0) < ?
+                 AND (g.group_status <> 'grade_failed' OR g.ready_after <= ?)
                  AND EXISTS (
                      SELECT 1
                      FROM CallGroupRecordings m
@@ -489,6 +490,7 @@ def claim_ready_groups(conn, limit: int) -> list[Any]:
             + lock,
             (
                 GRADING_MAX_ATTEMPTS,
+                now,
                 now,
                 limit,
             ),
@@ -543,6 +545,28 @@ def claim_ready_groups(conn, limit: int) -> list[Any]:
     except Exception:
         conn.rollback()
         raise
+
+def requeue_grading(conn, call_group_id: str, grading_token: str, retry_seconds: float) -> bool:
+    """Release a transient provider failure without consuming the grading budget."""
+    retry_at = (datetime.now(timezone.utc) + timedelta(seconds=retry_seconds)).isoformat()
+    try:
+        cursor = conn.execute(
+            """UPDATE CallGroups SET group_status='grade_failed', grading_token=NULL,
+               grading_attempts=CASE WHEN grading_attempts>0 THEN grading_attempts-1 ELSE 0 END,
+               ready_after=?, updated_at=?, last_error='Transient grading provider failure; retry scheduled'
+               WHERE call_group_id=? AND grading_token=? AND group_status='grading'""",
+            (retry_at, utc_now(), call_group_id, grading_token),
+        )
+        owned = cursor.rowcount == 1
+        if owned:
+            conn.commit()
+        else:
+            conn.rollback()
+        return owned
+    except Exception:
+        conn.rollback()
+        raise
+
 
 def recover_stale_grading(conn, stale_minutes: int) -> int:
     """Release expired grading claims while preserving attempt counts."""

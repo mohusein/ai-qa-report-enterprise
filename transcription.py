@@ -608,7 +608,7 @@ class RemoteWhisperTranscriptionProvider:
                         )
                     )
                 )
-            if response.status_code >= 500:
+            if response.status_code in {408, 429} or response.status_code >= 500:
                 raise WhisperServiceUnavailable('Whisper service failed temporarily')
             response.raise_for_status()
         except (httpx.TimeoutException, httpx.NetworkError) as exc:

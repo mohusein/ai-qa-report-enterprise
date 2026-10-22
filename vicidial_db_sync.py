@@ -140,6 +140,18 @@ def sync_all(limit: int | None = None) -> dict:
         return results
 
 
+def scheduled_sync_delay(result: dict, limit: int | None = None) -> float:
+    """Drain a full successful download batch promptly; back off on errors/idle."""
+    from config import VICIDIAL_MAX_DOWNLOADS_PER_RUN
+    batch_limit = max(1, limit or VICIDIAL_MAX_DOWNLOADS_PER_RUN)
+    full_batch = any(
+        isinstance(value, dict) and key not in {"summary", "agent_correlation"}
+        and value.get("downloaded", 0) >= batch_limit and not value.get("failed", 0)
+        for key, value in result.items()
+    )
+    return 1.0 if full_batch else VICIDIAL_SYNC_INTERVAL_SECONDS
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--scheduled", action="store_true")
@@ -157,8 +169,10 @@ if __name__ == "__main__":
         raise SystemExit(1 if result.get("summary", {}).get("connectors_failed") else 0)
     else:
         while True:
+            result = {}
             try:
-                print(json.dumps(sync_all(args.limit)), flush=True)
+                result = sync_all(args.limit)
+                print(json.dumps(result), flush=True)
             except Exception as exc:
                 _log("vicidial_sync_failed", reason=f"{type(exc).__name__}: sync cycle failed")
-            time.sleep(VICIDIAL_SYNC_INTERVAL_SECONDS)
+            time.sleep(scheduled_sync_delay(result, args.limit))

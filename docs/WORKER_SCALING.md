@@ -74,3 +74,51 @@ its counts are read from its isolated database and are not substituted for live 
 7. Verify the Transfer QA candidate/finalized/blocked counts and monitor progress.
 
 This branch does not merge, deploy, enable ingestion, or run paid model requests.
+
+
+## Follow-up streaming audit
+
+- Transfer discovery previously enriched every candidate before the first
+  download. It now emits recordings incrementally and stops querying upstream
+  once the bounded download budget is consumed. Legacy archive discovery pages
+  through the window instead of permanently repeating the oldest 500 records.
+- A full successful scheduled batch resumes after one second rather than
+  sleeping the normal five-minute interval while a backlog remains. Idle and
+  failed batches retain the configured poll delay.
+- Production EXPLAIN confirmed a sequential scan for every stable
+  `(source, record_id)` duplicate lookup. Startup migration now creates
+  `idx_ingestion_source_record`; an upgrade/query-plan regression verifies use.
+- Dialer connection failures and close failures now always close the QA database
+  connection as well, preventing a leak across repeated sync failures.
+- Calibration routing now happens before optional agent-name extraction.
+  Unrouted calls make no agent-name request. Authoritative dialer agent names
+  avoid that redundant model call and retain explicit metadata-only provenance;
+  they do not count as spoken identity or speaker-role evidence. If optional
+  extraction fails, verified calibration grading can still run with a labelled
+  metadata/username fallback.
+- The shared engine model client is initialized once under a lock. Calls use
+  `QA_REQUEST_TIMEOUT_SECONDS` (default 180) and `QA_REQUEST_MAX_RETRIES` (default 1)
+  instead of unconfigured SDK waits/retries. A request may use the timeout once
+  per SDK attempt; grading response validation can also request a second answer.
+- Remote Whisper HTTP 408/429 are treated as transient backpressure, like 5xx,
+  so the existing durable requeue path handles them. No transcription model,
+  audio chunking, diarization, speaker roles, or evidence validation was changed.
+
+Tests include a continuously fed 3,237-call synthetic pipeline (grading starts
+before transcription finishes), lazy source discovery, paging past 500,
+backlog scheduling, concurrent engine-client initialization, transport retry
+classification, index migration, and connection-failure cleanup. Production
+workers remain untouched; actual throughput still requires a controlled rollout
+and measurements against the transcription service and provider rate limits.
+
+- Transient grading provider failures (timeouts, connection errors, HTTP 408/429
+  and 5xx) release the grading lease, preserve the grading-attempt budget, and
+  schedule a retry via `ready_after` using `GRADING_RETRY_SECONDS` (default 60).
+  Ready groups continue to flow through other slots. Expected segment counts
+  cannot bypass the cooldown. No placeholder evaluation is saved for an outage;
+  permanent errors retain the existing bounded failure/review path.
+
+PostgreSQL follow-up validation also confirmed an Index Scan using
+`idx_ingestion_source_record`, and verified that a stale grading token cannot
+requeue a call, a successful retry releases its token, the attempt budget is
+preserved on an outage, and expected segment counts cannot bypass cooldown.

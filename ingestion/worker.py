@@ -21,7 +21,7 @@ from config import (
     INGESTION_WORKER_BATCH_SIZE,
     INGESTION_WORKER_MAX_ATTEMPTS,
     INGESTION_WORKER_STALE_MINUTES,
-    WHISPER_RETRY_SECONDS,
+    WHISPER_RETRY_SECONDS, GRADING_RETRY_SECONDS,
 )
 from db import (
     claim_ingestion_batch,
@@ -40,7 +40,7 @@ from db import (
 from transcription import TranscriptionRetryableError, WhisperServiceUnavailable
 from ingestion.call_grouping import (
     assign_recording_to_group, claim_ready_groups, combined_group_transcript,
-    finish_group, recover_stale_grading, store_segment_transcript,
+    finish_group, recover_stale_grading, store_segment_transcript, requeue_grading,
 )
 from program_calibration import grade_program_call, grading_failure_result
 from calibration_routing import select_calibration, log_resolution
@@ -151,8 +151,6 @@ def two_agent_not_applicable_result(metadata: dict[str, Any]) -> dict[str, Any]:
 
 def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict[str, Any]) -> dict[str, Any]:
     """Select an authoritative calibration, then grade the transcript."""
-    identity: dict[str, Any] = engine.extract_agent_name(transcript, metadata)
-    metadata.update(resolve_agent_identity(transcript, metadata, identity))
     route: dict[str, Any] = select_calibration(metadata, transcript)
     metadata.update(route)
     log_resolution(metadata, route)
@@ -165,8 +163,28 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict[str, 
             "is_gradable": False, "criteria": [],
             "summary": "Calibration routing could not be resolved from authoritative call metadata.",
         }
+    # Agent-name extraction is display enrichment, not a prerequisite for
+    # grading an already-routed call. Preserve metadata fallback on its outage.
+    identity = {}
+    if not str(metadata.get("metadata_agent_name") or "").strip():
+        try:
+            identity = engine.extract_agent_name(transcript, metadata)
+        except Exception as exc:
+            metadata["agent_identity_enrichment_error"] = type(exc).__name__
+    metadata.update(resolve_agent_identity(transcript, metadata, identity))
     return grade_program_call(
         transcript, metadata, forced_program=route.get("selected_calibration")
+    )
+
+
+def retryable_grading_error(exc: Exception) -> bool:
+    import httpx
+    from openai import APIConnectionError, APIStatusError
+    if isinstance(exc, (TimeoutError, ConnectionError, httpx.TimeoutException,
+                        httpx.NetworkError, APIConnectionError)):
+        return True
+    return isinstance(exc, APIStatusError) and (
+        exc.status_code in {408, 429} or exc.status_code >= 500
     )
 
 
@@ -880,9 +898,17 @@ def process_downloaded_batch(
                     group_counts["groups_failed"] += 1
 
                 except Exception as exc:
-                    traceback.print_exc()
                     group_conn.rollback()
 
+                    if retryable_grading_error(exc):
+                        if requeue_grading(group_conn, group_id, group["grading_token"], GRADING_RETRY_SECONDS):
+                            group_counts["requeued"] += 1
+                            print(json.dumps({"event":"grading_requeued", "error_type":type(exc).__name__}), flush=True)
+                        else:
+                            group_counts["groups_failed"] += 1
+                        return group_counts
+
+                    traceback.print_exc()
                     try:
                         error_result: dict[str, Any] = grading_failure_result(
                             transcript,
