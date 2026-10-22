@@ -409,7 +409,8 @@ def get_openai_client():
                                    timeout=QA_REQUEST_TIMEOUT_SECONDS, max_retries=QA_REQUEST_MAX_RETRIES)
             else:
                 raise RuntimeError("QA_PROVIDER must be 'openai' or 'ollama'.")
-    return ai_client
+    from grading_budget import budget_client
+    return budget_client(ai_client)
 
 
 class QAEngine:

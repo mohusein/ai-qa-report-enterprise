@@ -416,7 +416,9 @@ def regrade_reports(
                     "Usable timestamp evidence is missing."
                 )
 
-            metadata["timestamp_segments"] = segments
+            # Normalization is a validation view: it intentionally drops trusted
+            # review flags and other provenance. Grade the unchanged source turns.
+            metadata["timestamp_segments"] = raw_segments
 
             # Each task owns its engine.
             engine: QAEngine = QAEngine()

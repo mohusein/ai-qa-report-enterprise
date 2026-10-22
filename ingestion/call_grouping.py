@@ -669,6 +669,8 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
 
                 if text:
                     combined_segments.append({
+                        **({"speaker_role_reviewed": stored["speaker_role_reviewed"]}
+                           if "speaker_role_reviewed" in stored else {}),
                         "ingestion_id": row["ingestion_id"],
                         "recording_id": recording_id,
                         "start": recording_offset + local_start,

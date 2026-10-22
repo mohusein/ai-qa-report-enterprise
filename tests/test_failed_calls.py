@@ -12,6 +12,10 @@ def store(tmp_path,monkeypatch):
     db.init_db()
     conn=db.get_connection()
     for number,result,error in [(1,'REVIEW_REQUIRED','Provider timeout'),(2,'FAIL',None),(3,'PASS',None)]:
+        now=db.utc_now()
+        conn.execute('''INSERT INTO CallGroups(call_group_id,source,grouping_method,grouping_reason,
+            latest_segment_received_at,group_status,ready_after,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?)''', (f'g{number}','test','test','test',now,'completed',now,now,now))
         conn.execute('''INSERT INTO CallEvaluations(evaluation_id,call_uuid,call_group_id,overall_status,final_result,processing_error,calibration_program) VALUES(?,?,?,?,?,?,?)''',(number,f'g{number}',f'g{number}',result,result,error,'DEBT'))
         conn.execute('''INSERT INTO IngestedRecordings(source,remote_path,filename,call_group_id,remote_size,remote_modified_at,status,raw_disposition,metadata_json,discovered_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',('test',f'r{number}',f'{number}.mp3',f'g{number}',1,1,'completed','XFER','{}',db.utc_now(),db.utc_now()))
     conn.commit();conn.close()

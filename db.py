@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS RegradeItems (
     item_id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL,
     evaluation_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
     attempts INTEGER NOT NULL DEFAULT 0, previous_grading_version TEXT,
+    expected_grading_sha256 TEXT, result_grading_sha256 TEXT, lease_token TEXT,
     new_grading_version TEXT, calibration_used TEXT, calibration_version TEXT,
     transcription_model TEXT, grading_model TEXT, final_score REAL, final_result TEXT,
     error TEXT, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL,
@@ -497,6 +498,11 @@ def init_db():
                    FOR EACH ROW EXECUTE FUNCTION qa_fill_ingestion_lead_id()"""
             )
         # Existing databases also need the group grading attempt counter.
+        for column in ("expected_grading_sha256", "result_grading_sha256", "lease_token"):
+            if conn.backend == "postgres":
+                conn.execute(f"ALTER TABLE RegradeItems ADD COLUMN IF NOT EXISTS {column} TEXT")
+            elif column not in {row[1] for row in conn.execute("PRAGMA table_info(RegradeItems)")}:
+                conn.execute(f"ALTER TABLE RegradeItems ADD COLUMN {column} TEXT")
         # Add group grading columns to existing databases.
         if conn.backend == "postgres":
             conn.execute(

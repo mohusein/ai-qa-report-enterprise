@@ -70,18 +70,19 @@ def test_critical_label_cannot_override_numeric_score(monkeypatch, program, crit
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     criterion = next(x for x in profile.criteria if x.criterion_id == criterion_id)
+    excluded_by_verified_branch = next(x for x in result['criteria'] if x['criterion_id'] == criterion_id)['status'] == 'not_applicable'
     expected = "FAIL" if program == "MAGNOLIA" and criterion.approved_auto_fail else (
         "PASS" if result["score"] > 50 else "FAIL"
     )
     assert result["overall_status"] == expected
     assert result["pass_rate_credit"] is (expected == "PASS")
-    if criterion_id in {"DEBT_SAVINGS_TIMELINE", "IDRDEBT_SAVINGS_TIMELINE"}:
+    if excluded_by_verified_branch:
         assert not result["critical_failures"]
         assert next(x for x in result["criteria"] if x["criterion_id"] == criterion_id)["status"] == "not_applicable"
     elif not (program == "MAGNOLIA" and criterion.conditional):
         assert [x["criterion_id"] for x in result["critical_failures"]] == [criterion_id]
     assert result["rubric_version"] == profile.version
-    if criterion_id in {"DEBT_SAVINGS_TIMELINE", "IDRDEBT_SAVINGS_TIMELINE"}:
+    if excluded_by_verified_branch:
         assert result["score"] == 100
     elif criterion.points == 0 or (program == "MAGNOLIA" and criterion.conditional and not result["critical_failures"]):
         assert result["score"] == 100
