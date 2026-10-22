@@ -222,7 +222,7 @@ def test_debt_profile_is_consumer_relief_type_29_replacement():
     profile = PROFILES["DEBT"]
     ids = {criterion.criterion_id for criterion in profile.criteria}
     assert profile.source_name == "Consumer Relief Group DEBT Script (type 29)"
-    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-10-21-v4"
+    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-10-22-v5"
     assert {
         "DEBT_INTRO_IDENTITY", "DEBT_STATE_VERIFIED", "DEBT_CURRENT_ENROLLMENT",
         "DEBT_COMPARE_INTEREST", "DEBT_CREDIT_CARD_AMOUNT",

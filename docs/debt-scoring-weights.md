@@ -1,6 +1,8 @@
 # DEBT scoring weights
 
-Profile version: `DEBT-CONSUMER-RELIEF-2026-10-21-v4`.
+Weights introduced in `DEBT-CONSUMER-RELIEF-2026-10-21-v4` remain unchanged in
+`DEBT-CONSUMER-RELIEF-2026-10-22-v5`, which adds the owner-approved eligibility
+minimum described in [DEBT eligibility policy](DEBT_ELIGIBILITY_POLICY.md).
 The user authorized implementing this proposed distribution locally for issue #10 on October 21, 2026. Merge and deployment require separate approval.
 
 The complete profile totals 100 points:

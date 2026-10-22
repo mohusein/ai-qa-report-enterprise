@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from evidence_timestamps import locate_excerpt, normalize_segments
+from debt_eligibility_policy import reviewed_minimum_proof
 
 
 EMAIL_REQUEST = re.compile(
@@ -92,6 +93,17 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
             quote.get("speaker_role") == "agent"
             and ELIGIBILITY_CLAIM.search(quote.get("excerpt") or "") for quote in quotes)
         if claim_only:
+            proof = reviewed_minimum_proof(previous, branch_answers, metadata, duration)
+            if proof is not None:
+                reason = (
+                    "The reviewed customer credit-card debt meets the owner-approved inclusive $10,000 minimum. "
+                    "The prospect is not enrolled, so enrolled comparison refusal does not apply; "
+                    "the applicable qualification branch and data accuracy are verified."
+                )
+                return {**item, "status": "pass", "result": "PASS", "rationale": reason,
+                        "reason": reason, "evidence": [proof["evidence"]],
+                        "rule_validation": {"status": "verified", "code": "debt_minimum_verified", **proof},
+                        "model_decision": {k: item.get(k) for k in ("status", "rationale", "evidence")}}
             return _review(item,
                 "The agent's eligibility claim does not establish qualification or a disqualifying answer. "
                 "General disinterest is not the enrolled-prospect comparison-refusal rule. "
