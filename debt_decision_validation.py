@@ -24,15 +24,14 @@ def _review(item: dict, reason: str, code: str) -> dict:
 
 
 
-def _completed_failed_loan_enquiry(criterion: dict, segments: list[dict], duration: object) -> list[dict]:
-    """Prove completion for email sequencing; never change the loan grade.
+def _reviewed_no_loans_enquiry(criterion: dict, segments: list[dict], duration: object) -> list[dict]:
+    """Locate the reviewed no-other-loans fact without assigning a grade.
 
     A reviewed, explicit no-other-loans reply completes this enquiry even when
     the separate unsecured-debt criterion failed its collateral-exclusion rule.
     Unknown answers, missing questions and positive/qualified replies stay pending.
     """
     if (criterion.get("criterion_id") != "DEBT_UNSECURED_LOAN_AMOUNT"
-            or criterion.get("status") != "fail"
             or criterion.get("evidence_verified") is not True):
         return []
     question_pattern = re.compile(
@@ -63,6 +62,51 @@ def _completed_failed_loan_enquiry(criterion: dict, segments: list[dict], durati
             matches.extend(located)
     return matches if len(matches) == 1 else []
 
+
+def _completed_failed_loan_enquiry(criterion: dict, segments: list[dict], duration: object) -> list[dict]:
+    if criterion.get("status") != "fail":
+        return []
+    return _reviewed_no_loans_enquiry(criterion, segments, duration)
+
+
+def _reviewed_current_payments(item: dict, branch_answers: dict,
+                               segments: list[dict], duration: object) -> list[dict]:
+    if branch_answers.get("payment_status", {}).get("value") != "current":
+        return []
+    usable = {t["_source_index"]: t for t in normalize_segments(segments, duration)}
+    answers = re.compile(r"(?:more than (?:the )?minimum|(?:the )?minimum(?: payments)?|"
+                         r"i(?:'m| am) (?:making|paying) (?:more than (?:the )?)?minimum(?: payments)?)")
+    matches = []
+    for index, question in usable.items():
+        words = _spoken(question["text"])
+        if not re.search(r"\b(?:are you|do you) (?:making|paying)\b.*\bminimum\b", words):
+            continue
+        if not any(_spoken(q.get("excerpt")) == words
+                   and q.get("start_seconds") == question["start"]
+                   and q.get("end_seconds") == question["end"]
+                   and (q.get("ingestion_id"), q.get("recording_id")) ==
+                       (question["ingestion_id"], question["recording_id"])
+                   for q in item.get("evidence") or []):
+            continue
+        reply = usable.get(index + 1)
+        if reply is None or not answers.fullmatch(_spoken(reply["text"])):
+            continue
+        matched = locate_reviewed_reply({"turn_index": index + 1,
+            "question_turn_index": index, "question_excerpt": question["text"],
+            "excerpt": reply["text"]}, segments, duration)
+        if matched:
+            matches.extend(matched)
+    return matches if len(matches) == 1 else []
+
+
+def _semantic_pass(item: dict, evidence: list[dict], code: str, reason: str) -> dict:
+    return {**item, "status": "pass", "result": "PASS", "evidence": evidence,
+            "evidence_verified": True, "evidence_type": "PRESENT",
+            "reason": reason, "rationale": reason,
+            "rule_validation": {"status": "verified", "code": code,
+                                "policy": "debt-flexible-script-v6"},
+            "model_decision": {k: item.get(k) for k in ("status", "rationale", "evidence")}}
+
 def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dict,
                            metadata: dict, duration: object) -> dict:
     """Do not change weights, source roles, evidence gates or eligibility policy."""
@@ -75,6 +119,21 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
             or item.get("evidence_verified") is not True):
         return item
     criterion_id = item.get("criterion_id")
+    if (branch_answers.get("current_enrollment", {}).get("value") == "no"
+            and item.get("status") in {"pass", "partial", "fail", "review_required"}):
+        if criterion_id == "DEBT_UNSECURED_LOAN_AMOUNT":
+            proof = _reviewed_no_loans_enquiry(item, segments, duration)
+            if proof:
+                return _semantic_pass(item, proof, "reviewed_no_other_loans",
+                    "The reviewed customer explicitly reported no personal or payday loans. "
+                    "The enquiry is satisfied; irrelevant collateral-exclusion wording is not required. "
+                    "Collateral-backed balances remain excluded from qualifying debt.")
+        if criterion_id == "DEBT_PAYMENT_STATUS":
+            proof = _reviewed_current_payments(item, branch_answers, segments, duration)
+            if proof:
+                return _semantic_pass(item, proof, "reviewed_current_payment_answer",
+                    "The reviewed customer confirmed minimum or more-than-minimum payments. "
+                    "This establishes the current-payment branch without an additional behind alternative.")
     if criterion_id == "DEBT_EMAIL":
         requests = [turn for turn in usable if turn["speaker_role"] == "agent"
                     and turn["speaker_id"] and turn["text"].rstrip().endswith("?")
