@@ -25,6 +25,11 @@ function harness({ canReview = true, fail = false, missing = false, listFail = f
   };
   const context = { exports: {}, AbortController, AbortSignal, URLSearchParams, Error, JSON,
     require(name) {
+      if (name === './CriterionPoints') {
+        const module = { exports: {}, require: dependency => dependency === 'react/jsx-runtime' ? { jsx, jsxs: jsx } : {} };
+        vm.runInNewContext(ts.transpileModule(fs.readFileSync('frontend/src/CriterionPoints.tsx', 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, module);
+        return module.exports;
+      }
       if (name === 'react') return hooks;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === './api') return { api, audioUrl: id => `/audio/${id}`, transcriptUrl: id => `/transcript/${id}` };
