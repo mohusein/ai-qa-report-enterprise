@@ -213,3 +213,23 @@ def test_grouping_rejects_an_expired_recording_claim(tmp_path, monkeypatch):
         assign_owned_recording(conn, row, metadata, processing_token="expired")
     assert conn.execute("SELECT COUNT(*) FROM CallGroupRecordings").fetchone()[0] == 0
     conn.close()
+
+def test_context_evidence_survives_storage_without_becoming_reviewed_identity(tmp_path, monkeypatch):
+    from transcription import TranscriptSegment, TranscriptionResult
+    conn = _database(tmp_path, monkeypatch)
+    row, metadata = _recording(conn, 1, duration=60, linkedid='context-call')
+    group_id = assign_recording_to_group(conn, row, metadata)[0]
+    token = _claim(conn, row['ingestion_id'])
+    segment = TranscriptSegment('B', 'About 30 thousand.', 8, 9, speaker_id='B',
+        speaker_role='unknown', contextual_role={'role': 'homeowner', 'status': 'inferred',
+            'grading_authorized': True})
+    result = TranscriptionResult('About 30 thousand.', 'test', 'test', [segment])
+    store_owned_transcript(conn, row['ingestion_id'], result.text, result, processing_token=token)
+    _, _, combined = combined_group_transcript(conn, group_id)
+    turn = combined['timestamp_segments'][0]
+    assert turn['contextual_role']['role'] == 'homeowner'
+    assert turn['contextual_role']['grading_authorized'] is False
+    assert turn['speaker_role'] == 'unknown'
+    assert turn['speaker_id'] == 'B'
+    assert not turn.get('speaker_role_reviewed')
+    conn.close()

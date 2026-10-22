@@ -344,6 +344,9 @@ customer reply. The server checks roles, recording identity, and timing.
 This only locates evidence: it does not prove a yes/no interpretation, rule
 applicability, or compliance. Keep ambiguous answers review_required.
 Use this format in criterion evidence and branch_answers evidence alike.
+A contextual_role field is an unverified hypothesis, even when it suggests a
+customer or agent. It never replaces speaker_role, establishes reviewed identity,
+or resolves an ambiguous answer or branch. Keep unsupported attribution pending.
 For unreviewed turns or any other quote, use the ordinary excerpt format.
 
 For an omission, evidence may be an empty array. The rationale must

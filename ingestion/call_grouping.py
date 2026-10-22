@@ -683,6 +683,7 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
                         "speaker_role": stored.get("speaker_role"),
                         "speaker_label": stored.get("speaker_label"),
                         "confidence": stored.get("confidence"),
+                        **({"contextual_role": stored["contextual_role"]} if stored.get("contextual_role") else {}),
                         "words": (
                             stored["words"]
                             if isinstance(stored.get("words"), list)

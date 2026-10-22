@@ -25,7 +25,11 @@ def test_context_combines_signals_but_preserves_grading_contract_and_input():
     assert out['timestamps'][1]['contextual_role']['role'] == 'agent'
     assert out['timestamps'][2]['contextual_role']['role'] == 'homeowner'
     assert out['timestamps'][4]['contextual_role']['role'] == 'banker'
-    assert canonicalize_segments(out['timestamps']) == canonicalize_segments(before['timestamps'])
+    canonical = canonicalize_segments(out['timestamps'])
+    assert all(t['contextual_role']['grading_authorized'] is False for t in canonical)
+    assert [{k: v for k, v in t.items() if k != 'contextual_role'} for t in canonical] == [
+        {k: v for k, v in t.items() if k != 'contextual_role'}
+        for t in canonicalize_segments(before['timestamps'])]
     assert out['speaker_attribution']['status'] == 'partial'
     assert not out['speaker_attribution']['context_role_analysis']['grading_authorized']
 

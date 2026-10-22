@@ -33,6 +33,7 @@ class TranscriptSegment:
     speaker_role: str | None = None
     speaker_label: str | None = None
     words: list[dict] = field(default_factory=list)
+    contextual_role: dict = field(default_factory=dict)
 
 @dataclass
 class TranscriptionResult:
@@ -627,6 +628,8 @@ class RemoteWhisperTranscriptionProvider:
                 raise ValueError('Remote job did not complete')
             if payload.get('recording_id') != recording_id:
                 raise ValueError('Remote recording ID mismatch')
+            from speaker_role_evidence import enrich_speaker_evidence
+            payload = enrich_speaker_evidence(payload, _participant_context(participant_metadata))
             segments = [
                 TranscriptSegment(
                     speaker=str(item.get('speaker_id') or item.get('speaker') or 'UNKNOWN'),
@@ -634,6 +637,7 @@ class RemoteWhisperTranscriptionProvider:
                     speaker_role=item.get('speaker_role'),
                     speaker_label=item.get('speaker_label'),
                     words=item.get('words') if isinstance(item.get('words'), list) else [],
+                    contextual_role=item.get('contextual_role') if isinstance(item.get('contextual_role'), dict) else {},
                      text=str(
                         item.get(
                             'text'
