@@ -16,6 +16,7 @@ from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
+from debt_decision_validation import validate_debt_decision
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
 PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
@@ -206,6 +207,17 @@ def _prompt(
         else ""
     )
 
+    debt_decision_rules = (
+        "DEBT decision boundaries: The email criterion requires a request after the applicable branch, "
+        "not successful collection; customer refusal alone does not justify partial or fail. "
+        "Do not treat general disinterest by a non-enrolled prospect as the enrolled-prospect "
+        "comparison-refusal rule. An agent saying 'you are eligible' proves only that the statement "
+        "was made, not actual eligibility or correct disqualification handling. Cite the applicable "
+        "approved rule and relevant customer answer; if these cannot be established, return "
+        "review_required for disqualification accuracy. Do not invent eligibility thresholds."
+        if profile.program == "DEBT" else ""
+    )
+
     return f"""
 You are auditing exactly one call against exactly one calibration profile.
 
@@ -384,6 +396,8 @@ was resolved; examine the customer's subsequent answer.
 
 CALIBRATION CRITERIA
 {criteria}
+
+{debt_decision_rules}
 
 <metadata>
 {metadata_json}
@@ -1087,6 +1101,11 @@ def grade_program_call(
         )
 
         validated_item: dict = validated[0]
+
+        if program == "DEBT":
+            validated_item = validate_debt_decision(
+                validated_item, criteria, branch_answers, metadata, timeline_duration,
+            )
 
         optional_timeline: bool = (
             program in {"DEBT", "IDRDEBT"}
