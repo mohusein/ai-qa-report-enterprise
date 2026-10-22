@@ -139,3 +139,40 @@ def test_prompt_assigns_input_indexes_and_does_not_mutate_segments():
     block = prompt.split("\n<timestamped_segments>\n")[1].split("</timestamped_segments>")[0]
     assert [t["turn_index"] for t in json.loads(block)] == [0, 1, 2, 3]
     assert segments == before
+
+def test_self_indexed_question_and_customer_reply_validate_branch():
+    question = dict(excerpt=turns()[0]['text'], turn_index=0,
+                    question_turn_index=0, question_excerpt=turns()[0]['text'])
+    item = dict(status='pass', evidence=[question, entry()])
+    result, error = validate_criterion_evidence(item, turns(), 60)
+    assert error is None
+    assert [e['speaker_role'] for e in result['evidence']] == ['agent', 'homeowner']
+    assert result['evidence'][0]['evidence_match_method'] == 'reviewed_question_turn'
+    assert validate_criterion_evidence(result, turns(), 60)[1] is None
+    answers = validate_debt_branch_answers({'current_enrollment': {
+        'value': 'no', 'evidence': [question, entry()]}}, turns(), 60)
+    assert answers['current_enrollment']['value'] == 'no'
+
+
+@pytest.mark.parametrize('change', [
+    {'turn_index': True}, {'question_turn_index': False},
+    {'turn_index': 2}, {'excerpt': 'No.'},
+    {'question_excerpt': 'An invented question?'},
+])
+def test_self_indexed_question_rejects_invalid_anchors(change):
+    question = dict(excerpt=turns()[0]['text'], turn_index=0,
+                    question_turn_index=0, question_excerpt=turns()[0]['text'])
+    question.update(change)
+    assert validate_criterion_evidence(dict(status='pass', evidence=[question]), turns(), 60)[1]
+
+
+@pytest.mark.parametrize('index,change', [
+    (0, {'speaker_role_reviewed': False}), (1, {'speaker_role_reviewed': False}),
+    (1, {'recording_id': 'other'}), (1, {'speaker_id': 'a'}),
+    (1, {'speaker_role': 'unknown'}), (1, {'start': 22, 'end': 23}),
+])
+def test_question_anchor_preserves_reviewed_exchange_safeguards(index, change):
+    source = turns(); source[index].update(change)
+    question = dict(excerpt=source[0]['text'], turn_index=0,
+                    question_turn_index=0, question_excerpt=source[0]['text'])
+    assert validate_criterion_evidence(dict(status='pass', evidence=[question]), source, 60)[1]
