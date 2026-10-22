@@ -133,3 +133,13 @@ test('suspended running jobs can be explicitly resumed', async () => {
   const h = harness({ status:'running', suspended:true }), tree = await h.ready();
   assert.equal(h.button(tree,'Resume').props.disabled,false);
 });
+
+test('timestamp regrading buttons keep help without question-mark badges', async () => {
+  const h = harness(), tree = await h.ready();
+  for (const label of ['Refresh status', 'Start sample', 'Pause', 'Stop', 'Resume', 'Retry failed', 'Start full regrade']) {
+    const hint = h.nodes(tree, node => node.type === 'RegradeHint' && node.props.label === label)[0];
+    assert.ok(hint, label);
+    assert.equal(hint.props.marker, false, label);
+    assert.ok(hint.props.text.length > 30, label);
+  }
+});

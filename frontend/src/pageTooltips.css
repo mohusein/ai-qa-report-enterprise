@@ -1,0 +1,19 @@
+.page-help-tooltip {
+  position: fixed;
+  z-index: 10000;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: #202a43;
+  color: #fff;
+  box-shadow: 0 6px 24px #18254435;
+  font: 400 13px/1.5 system-ui, sans-serif;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.page-help-tooltip[hidden] { display: none; }
+[data-help]:focus-visible { outline: 2px solid #6258e8; outline-offset: 3px; }

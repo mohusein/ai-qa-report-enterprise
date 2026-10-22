@@ -40,7 +40,7 @@ export default function TokenCosts({ refreshKey }: { refreshKey: number }) {
       });
     return () => controller.abort();
   }, [refreshKey, retry]);
-  return <section className="calibration-section token-cost-section" aria-label="AI token costs">
+  return <section className="calibration-section token-cost-section" aria-label="AI token costs" data-help="Recorded provider requests and token costs across the system, independent of the current call filters. Unknown costs are not zero." tabIndex={0}>
     <div className="analytics-heading"><div><h2>AI token costs</h2><p>All recorded requests across providers; independent of dashboard filters.</p></div></div>
     {costs ? <>
       <dl className="cost-summary">

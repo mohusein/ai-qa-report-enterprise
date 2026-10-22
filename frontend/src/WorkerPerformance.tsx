@@ -51,7 +51,7 @@ export default function WorkerPerformance({ refreshKey }: { refreshKey: number }
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [refreshKey]);
 
-  return <section className="calibration-section" aria-label="Worker performance">
+  return <section className="calibration-section" aria-label="Worker performance" data-help="Reported transcription and grading activity from workers. These figures are independent of the current call filters." tabIndex={0}>
     <div className="analytics-heading"><div><h2>Worker performance</h2><p>Transcription and grading telemetry across worker processes. Updates every 10 seconds.</p></div></div>
     {error && <p role="status">{error}</p>}
     {!workers && !error && <p role="status">Loading worker metrics…</p>}
