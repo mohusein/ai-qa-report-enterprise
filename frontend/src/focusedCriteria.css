@@ -1,0 +1,11 @@
+.focused-criteria { display: grid; gap: 1rem; }
+.focused-criteria-toolbar, .focused-criteria nav { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.focused-criteria h4 { margin: 0 0 .4rem; font-size: 1rem; }
+.focused-criteria-toolbar p { margin: 0; }
+.focused-criteria-safeguard, .focused-criteria-unverified { color: #74491b; background: #fff8e9; border-radius: .5rem; padding: .75rem; }
+.focused-criterion { padding: 1rem; border: 1px solid #d9e0eb; border-radius: .75rem; background: #fff; }
+.focused-criteria-excerpt { padding: .75rem 0; border-top: 1px solid #e5e9f0; overflow-wrap: anywhere; }
+.focused-criteria-excerpt small { display: block; margin-top: .4rem; color: #52637b; }
+.focused-criteria-index { padding-left: 1.25rem; }
+.focused-criteria-index li { margin: .75rem 0; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+@media (max-width: 600px) { .focused-criteria nav { align-items: stretch; } .focused-criteria nav span { width: 100%; order: -1; } }

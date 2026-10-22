@@ -1,5 +1,7 @@
 import Trend from "./VolumeTrend";
 import CriterionPoints from "./CriterionPoints";
+import FocusedCriteria from "./FocusedCriteria";
+import { limitPlayback } from "./audioClip";
 import TopFilters, { emptyFilters, initialFilters, activeQaFilters, DIALER_LABELS, type Filters, ReviewQueueShortcut } from "./CallFilters";
 import EvaluationBrowser from "./EvaluationBrowser";
 import ReportsWorkspace from "./ReportsWorkspace";
@@ -712,6 +714,7 @@ function Drawer({
   const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
   const pendingSeek = useRef<{ player: HTMLAudioElement; listener: () => void } | null>(null);
   const evidencePanel = useRef<HTMLElement | null>(null);
+  const clipCleanup = useRef<(() => void) | null>(null);
   function inspectEvidence() {
     const panel = evidencePanel.current;
     if (!panel) return;
@@ -721,18 +724,29 @@ function Drawer({
       block: "start",
     });
   }
+  function stopEvidencePlayback() {
+    clipCleanup.current?.();
+    clipCleanup.current = null;
+    if (pendingSeek.current) pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
+    pendingSeek.current = null;
+    Object.values(audioPlayers.current).forEach(player => player?.pause());
+  }
   function seekEvidence(evidence: any) {
+    stopEvidencePlayback();
     const id = Number(evidence.ingestion_id || (item?.recordings?.length === 1 ? item.recordings[0].ingestion_id : 0));
     const player = audioPlayers.current[id];
     if (!player) { setAudioError("The recording for this evidence is unavailable. Select an available recording below."); return; }
     const seconds = Number(evidence.seek_seconds ?? evidence.start_seconds ?? 0);
     if (!Number.isFinite(seconds) || seconds < 0) { setAudioError("This evidence has an invalid audio timestamp."); return; }
+    const clipEnd = evidence.clip_end_seconds;
+    if (clipEnd != null && (typeof clipEnd !== "number" || !Number.isFinite(clipEnd) || clipEnd <= seconds)) { setAudioError("This evidence has an invalid clip interval."); return; }
     setAudioError("");
-    if (pendingSeek.current) pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
-    Object.values(audioPlayers.current).forEach(other => { if (other && other !== player) other.pause(); });
     const seek = () => {
       pendingSeek.current = null;
-      try { player.currentTime = Number.isFinite(player.duration) ? Math.min(seconds, player.duration) : seconds; }
+      try {
+        player.currentTime = Number.isFinite(player.duration) ? Math.min(seconds, player.duration) : seconds;
+        if (clipEnd != null) clipCleanup.current = limitPlayback(player, clipEnd);
+      }
       catch { setAudioError("Unable to seek this recording. Reload audio and try again."); }
     };
     if (player.readyState >= 1) seek();
@@ -755,6 +769,8 @@ function Drawer({
       .catch(() => {});
     return () => {
       controller.abort();
+      clipCleanup.current?.();
+      clipCleanup.current = null;
       if (pendingSeek.current) {
         pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
         pendingSeek.current = null;
@@ -925,6 +941,8 @@ function Drawer({
               <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
               <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
               <p className="criterion-points-note">Points earned / possible use this evaluation’s saved calibration weights. Pending review has no awarded points yet; not applicable criteria are excluded. Overall score overrides are recorded separately below.</p>
+              <FocusedCriteria key={id} criteria={criteria} onStop={stopEvidencePlayback} onClip={(evidence, clip) => seekEvidence({ ...evidence, seek_seconds: clip.start, clip_end_seconds: clip.end })} />
+              <details className="all-criterion-details"><summary>All saved criterion details</summary>
               {criteria.length ? (
                 criteria.map((criterion, index) => (
                   <details key={criterion.key || index} open={index === 0}>
@@ -949,6 +967,7 @@ function Drawer({
               ) : (
                 <p>No criterion results available.</p>
               )}
+              </details>
             </section>
             <section className="panel metadata-panel">
               <p className="eyebrow">METADATA</p>
