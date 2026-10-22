@@ -12,6 +12,19 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+def request_units(options, budget):
+    options = dict(options)
+    options.pop('max_tokens', None)
+    options.pop('max_completion_tokens', None)
+    return len(json.dumps(options, ensure_ascii=False).encode()) + budget.output_tokens
+
+
+def can_request(options):
+    budget = _current.get()
+    return budget is None or (budget.requests < budget.max_requests and
+        budget.reserved_units + request_units(options, budget) <= budget.max_units)
+
+
 @dataclass
 class Budget:
     max_requests: int = 2
@@ -22,6 +35,7 @@ class Budget:
     reserved_units: int = 0
     input_tokens: int = 0
     generated_tokens: int = 0
+    usage_missing_requests: int = 0
 
 
 @contextmanager
@@ -47,13 +61,19 @@ def budget_client(client):
         options = dict(options)
         options.pop('max_tokens', None)
         options['max_tokens' if QA_PROVIDER == 'ollama' else 'max_completion_tokens'] = budget.output_tokens
-        units = len(json.dumps(options, ensure_ascii=False).encode()) + budget.output_tokens
-        if budget.requests >= budget.max_requests or budget.reserved_units + units > budget.max_units:
+        units = request_units(options, budget)
+        if not can_request(options):
             raise BudgetExceeded('Recovery provider budget exhausted')
         budget.requests += 1
         budget.reserved_units += units
-        response = transport.chat.completions.create(**options)
+        try:
+            response = transport.chat.completions.create(**options)
+        except Exception:
+            budget.usage_missing_requests += 1
+            raise
         usage = getattr(response, 'usage', None)
+        if usage is None:
+            budget.usage_missing_requests += 1
         budget.input_tokens += int(getattr(usage, 'prompt_tokens', 0) or 0)
         budget.generated_tokens += int(getattr(usage, 'completion_tokens', 0) or 0)
         return response

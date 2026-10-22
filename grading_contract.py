@@ -9,6 +9,15 @@ def response_format(profile):
         'turn_index': nullable_int, 'question_turn_index': nullable_int,
         'question_excerpt': nullable_text,
     }, 'required': ['excerpt', 'segment_index', 'turn_index', 'question_turn_index', 'question_excerpt']}
+    # Strict structured outputs must express the mutually exclusive anchor modes.
+    # Requiring every field without this constraint encourages conflicting indexes.
+    ordinary = {**evidence, 'properties': {**evidence['properties'],
+        'turn_index': {'type': 'null'}, 'question_turn_index': {'type': 'null'},
+        'question_excerpt': {'type': 'null'}}}
+    reviewed = {**evidence, 'properties': {**evidence['properties'],
+        'segment_index': {'type': 'null'}, 'turn_index': {'type': 'integer'},
+        'question_turn_index': {'type': 'integer'}, 'question_excerpt': {'type': 'string'}}}
+    evidence = {'anyOf': [ordinary, reviewed]}
     def answer(values):
         return {'type': 'object', 'additionalProperties': False, 'properties': {
             'value': {'type': 'string', 'enum': values + ['unknown']},

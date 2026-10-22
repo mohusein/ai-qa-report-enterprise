@@ -236,6 +236,7 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
                 continue
             group_token = None
             heartbeat = None
+            budget = None
             try:
                 from review_backlog import manual, digest
                 from regrade_reports import claim_regrade, release_regrade, RegradeHeartbeat
@@ -325,10 +326,22 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
                 conn.commit()
                 stats[state] = stats.get(state, 0) + 1
             finally:
-                if heartbeat is not None:
-                    heartbeat.stop()
-                if group_token is not None:
-                    release_regrade(conn, row['call_group_id'], group_token)
+                try:
+                    if controlled and budget is not None:
+                        # Persist every attempt, including provider failures and
+                        # budget exhaustion, without storing prompts or responses.
+                        previous = conn.execute('SELECT budget_usage_json FROM RegradeItems WHERE item_id=?',
+                                                (row['item_id'],)).fetchone()
+                        usage = json.loads(previous[0] or '[]')
+                        usage.append(vars(budget))
+                        conn.execute('UPDATE RegradeItems SET budget_usage_json=? WHERE item_id=? AND lease_token=?',
+                                     (json.dumps(usage), row['item_id'], item_token))
+                        conn.commit()
+                finally:
+                    if heartbeat is not None:
+                        heartbeat.stop()
+                    if group_token is not None:
+                        release_regrade(conn, row['call_group_id'], group_token)
         remaining = conn.execute("SELECT COUNT(*) FROM RegradeItems WHERE job_id=? AND status IN ('queued','processing','retryable_error')", (job["job_id"],)).fetchone()[0]
         if not remaining:
             conn.execute("UPDATE RegradeJobs SET status='completed',completed_at=?,updated_at=? WHERE job_id=? AND status='running'", (utc_now(), utc_now(), job["job_id"]))
