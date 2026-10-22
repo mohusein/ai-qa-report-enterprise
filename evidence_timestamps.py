@@ -130,6 +130,8 @@ def locate_excerpt(
     excerpt: object,
     segments: list[dict],
     duration: object = None,
+    *,
+    _allow_short_agent_turn: bool = False,
 ) -> list[dict]:
     """Locate one unambiguous quote using stored segment bounds."""
     words: list[str] = _spoken(excerpt).split()
@@ -147,7 +149,7 @@ def locate_excerpt(
         str(excerpt).strip(),
         flags=re.I,
     )
-    if len(words) < 3 and amount is None:
+    if len(words) < 3 and amount is None and not _allow_short_agent_turn:
         return []
 
     usable: list[dict] = normalize_segments(segments, duration)
@@ -290,8 +292,8 @@ def locate_excerpt(
 def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) -> list[dict]:
     """Locate a quote within an explicit source segment; do not assign a role.
 
-    The caller's index selects stored provenance only. The text and valid bounds
-    must still match; brief replies still need the existing reviewed-turn path.
+    The caller's index selects stored provenance only. Brief customer replies
+    require question context; a complete short staff turn may use its index.
     """
     index = entry.get("segment_index")
     if type(index) is not int or not 0 <= index < len(segments):
@@ -299,7 +301,13 @@ def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) 
     source = segments[index]
     if not isinstance(source, dict):
         return []
-    located = locate_excerpt(entry.get("excerpt"), [source], duration)
+    usable = normalize_segments([source], duration)
+    short_agent_turn = bool(usable and usable[0]["speaker_role"] == "agent"
+        and usable[0]["speaker_id"]
+        and any(usable[0].get(k) not in (None, "") for k in ("ingestion_id", "recording_id"))
+        and _spoken(entry.get("excerpt")) == _spoken(usable[0]["text"]))
+    located = locate_excerpt(entry.get("excerpt"), [source], duration,
+                             _allow_short_agent_turn=short_agent_turn)
     return [{**quote, "segment_index": index} for quote in located]
 
 
@@ -456,6 +464,8 @@ def _review_result(
     """Return a consistent unresolved decision without verified evidence."""
     result: dict = {
         **item,
+        "original_evidence": item.get("original_evidence", item.get("evidence")),
+        "pre_validation_status": item.get("pre_validation_status", item.get("status", item.get("result"))),
         "status": "review_required",
         "result": "REVIEW_REQUIRED",
         "evidence": [],
@@ -577,6 +587,61 @@ def locate_reply_after_quote(entry: dict, previous: dict, segments: list[dict],
         "question_turn_index": index, "question_excerpt": turn["text"]}, segments, duration)
 
 
+def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
+                        duration: object) -> list[dict]:
+    """Locate a whole reply using a supplied question and stored source roles.
+
+    Ordinary live transcripts do not carry human-review flags. Those flags
+    are not needed to locate words; never manufacture reviewed attribution.
+    The reviewed-index path remains separate and retains its stricter checks.
+    """
+    question_quote = previous.get("excerpt")
+    if not isinstance(question_quote, str) or not question_quote.rstrip().endswith("?"):
+        return []
+    located = (locate_segment_excerpt(previous, segments, duration)
+               if previous.get("segment_index") is not None
+               else locate_excerpt(question_quote, segments, duration))
+    if len(located) != 1:
+        return []
+    quote = located[0]
+    usable = {s["_source_index"]: s for s in normalize_segments(segments, duration)}
+    questions = [s for s in usable.values()
+                 if s["start"] == quote["start_seconds"] and s["end"] == quote["end_seconds"]
+                 and s["recording_id"] == quote["recording_id"]
+                 and s["ingestion_id"] == quote["ingestion_id"]]
+    if len(questions) != 1:
+        return []
+    question = questions[0]
+    index = question["_source_index"] + 1
+    reply = usable.get(index)
+    if entry.get("segment_index") is not None:
+        if type(entry["segment_index"]) is not int or entry["segment_index"] != index:
+            return []
+    if reply is None:
+        return []
+    source = (question["ingestion_id"], question["recording_id"])
+    if (not any(v not in (None, "") for v in source)
+            or source != (reply["ingestion_id"], reply["recording_id"])
+            or question["speaker_role"] != "agent"
+            or reply["speaker_role"] not in {"customer", "homeowner"}
+            or not question["speaker_id"] or not reply["speaker_id"]
+            or question["speaker_id"] == reply["speaker_id"]
+            or not question["text"].rstrip().endswith("?")
+            or not 0 <= reply["start"] - question["end"] <= 15
+            or not _spoken(entry.get("excerpt"))
+            or _spoken(entry["excerpt"]) != _spoken(reply["text"])):
+        return []
+    return [{"start_seconds": reply["start"], "end_seconds": reply["end"],
+             "timestamp": format_timestamp(reply["start"], reply["end"]),
+             "speaker": reply["speaker"], "speaker_id": reply["speaker_id"],
+             "speaker_role": reply["speaker_role"], "confidence": reply["confidence"],
+             "excerpt": entry["excerpt"].strip(), "segment_index": index,
+             "ingestion_id": reply["ingestion_id"], "recording_id": reply["recording_id"],
+             "seek_seconds": reply["recording_start_seconds"],
+             "question_context": quote,
+             "evidence_match_method": "source_question_reply"}]
+
+
 def validate_criterion_evidence(
     item: dict,
     segments: list[dict],
@@ -632,6 +697,31 @@ def validate_criterion_evidence(
             "invalid_evidence_format",
         )
 
+    # A model may copy a complete question and reply into one excerpt. Keep
+    # each voice's source attribution rather than rejecting the mixed quote
+    # or labelling the customer's words as the agent's.
+    expanded: list[dict] = []
+    usable = normalize_segments(segments, duration)
+    for entry in excerpts:
+        candidates = []
+        if not any(entry.get(k) is not None for k in (
+                "turn_index", "question_turn_index", "question_excerpt",
+                "amount_turn_index", "segment_index")):
+            for question, reply in zip(usable, usable[1:]):
+                if reply["_source_index"] != question["_source_index"] + 1:
+                    continue
+                if _spoken(entry["excerpt"]) != _spoken(question["text"] + " " + reply["text"]):
+                    continue
+                q = {"excerpt": question["text"], "segment_index": question["_source_index"]}
+                a = {"excerpt": reply["text"], "segment_index": reply["_source_index"]}
+                candidates.append((q, a))
+        if len(candidates) == 1 and locate_source_reply(
+                candidates[0][1], candidates[0][0], segments, duration):
+            expanded.extend(candidates[0])
+        else:
+            expanded.append(entry)
+    excerpts = expanded
+
     evidence: list[dict] = []
     for index, entry in enumerate(excerpts):
         anchored = any(entry.get(k) is not None for k in ("turn_index", "question_turn_index", "question_excerpt"))
@@ -651,6 +741,8 @@ def validate_criterion_evidence(
             located = locate_excerpt(entry["excerpt"], segments, duration)
         if not located and not anchored and not amount_anchored and not segment_anchored and index > 0:
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
+        if not located and not anchored and not amount_anchored and index > 0:
+            located = locate_source_reply(entry, excerpts[index - 1], segments, duration)
         if not located and not anchored and not amount_anchored and not segment_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
         if (not located and not anchored and not amount_anchored and not segment_anchored
@@ -659,12 +751,17 @@ def validate_criterion_evidence(
                 entry, excerpts[index + 1], excerpts[index + 2], segments, duration,
             )
         if not located:
-            return _review_result(
+            rejected, code = _review_result(
                 item,
                 "Evidence excerpt could not be uniquely validated against "
                 "stored timestamped transcript segments.",
                 "excerpt_mismatch",
             )
+            rejected["evidence_validation_details"] = {
+                "failed_excerpt_index": index, "failed_excerpt": entry,
+                "validated_excerpts": evidence,
+            }
+            return rejected, code
         evidence.extend(located)
 
     if status in {"pass", "partial"} and not evidence:
@@ -700,6 +797,7 @@ def validate_criterion_evidence(
     # Clear stale validation errors if this item was successfully revalidated.
     result.pop("evidence_validation_reason", None)
     result.pop("evidence_validation_code", None)
+    result.pop("evidence_validation_details", None)
     return result, None
 
 
