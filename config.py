@@ -70,6 +70,9 @@ OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 QA_MODEL = os.getenv(
     "QA_MODEL", "gpt-5.4-mini" if QA_PROVIDER == "openai" else "llama3.2"
 )
+# Bound provider waits so a stalled request cannot occupy grading slots indefinitely.
+QA_REQUEST_TIMEOUT_SECONDS = max(1.0, float(os.getenv("QA_REQUEST_TIMEOUT_SECONDS", "180")))
+QA_REQUEST_MAX_RETRIES = max(0, min(3, int(os.getenv("QA_REQUEST_MAX_RETRIES", "1"))))
 _DEFAULT_QA_MAX_TRANSCRIPT_CHARS = "160000" if QA_PROVIDER == "openai" else "60000"
 QA_MAX_TRANSCRIPT_CHARS = max(
     10000,
@@ -213,6 +216,7 @@ RED_DB_PASSWORD = os.getenv("RED_DB_PASSWORD", "")
 
 #-- for grade attempts counter
 GRADING_MAX_ATTEMPTS = 3
+GRADING_RETRY_SECONDS = max(1, int(os.getenv("GRADING_RETRY_SECONDS", "60")))
 
 # --- VICIdial database recording ingestion ---
 ENABLE_VICIDIAL_FTP_RECORDINGS = os.getenv(
@@ -396,6 +400,10 @@ INGESTION_WORKER_STALE_MINUTES = int(os.getenv("INGESTION_WORKER_STALE_MINUTES",
 INGESTION_WORKER_POLL_SECONDS = int(os.getenv("INGESTION_WORKER_POLL_SECONDS", "5"))
 INGESTION_WORKER_CONCURRENCY = max(
     1, int(os.getenv("INGESTION_WORKER_CONCURRENCY", "3"))
+)
+# Independent stages prevent slow transcription from starving ready grading work.
+INGESTION_GRADING_CONCURRENCY = max(
+    1, int(os.getenv("INGESTION_GRADING_CONCURRENCY", str(INGESTION_WORKER_CONCURRENCY)))
 )
 CALL_GROUP_GAP_MINUTES = max(0, int(os.getenv("CALL_GROUP_GAP_MINUTES", "5")))
 CALL_GROUP_QUIET_MINUTES = max(0, int(os.getenv("CALL_GROUP_QUIET_MINUTES", "5")))

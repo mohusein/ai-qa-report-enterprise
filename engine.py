@@ -5,6 +5,7 @@ import wave
 import math
 import logging
 import os
+from threading import Lock
 from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
@@ -17,6 +18,7 @@ from final_result import determine_final_result, pass_rate_credit
 from config import (
     DEEPGRAM_KEY_FILE, LOCAL_AI_BASE_URL, OPENAI_API_KEY, OPENAI_BASE_URL,
     QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER, load_key,
+    QA_REQUEST_TIMEOUT_SECONDS, QA_REQUEST_MAX_RETRIES,
 )
 from rubric import PROMPT_VERSION, evidence_is_verifiable, rubric_prompt, score_criteria, _normalize
 
@@ -41,6 +43,7 @@ from ingestion.Audio_Chunker import Audio_Chunker
 # API key files. Tests can also monkeypatch these globals.
 dg_client = None
 ai_client = None
+_ai_client_lock = Lock()
 
 DEBT_TIMEFRAMES = {
     "current_active", "current_delinquent", "current_collections",
@@ -391,18 +394,21 @@ def get_deepgram_client():
 
 def get_openai_client():
     global ai_client
-    if ai_client is None:
-        from openai import OpenAI
-        if QA_PROVIDER == "openai":
-            if not OPENAI_API_KEY:
-                raise RuntimeError(
-                    "QA_PROVIDER=openai requires OPENAI_API_KEY to be configured."
-                )
-            ai_client = OpenAI(base_url=OPENAI_BASE_URL, api_key=OPENAI_API_KEY)
-        elif QA_PROVIDER == "ollama":
-            ai_client = OpenAI(base_url=LOCAL_AI_BASE_URL, api_key="ollama")
-        else:
-            raise RuntimeError("QA_PROVIDER must be 'openai' or 'ollama'.")
+    with _ai_client_lock:
+        if ai_client is None:
+            from openai import OpenAI
+            if QA_PROVIDER == "openai":
+                if not OPENAI_API_KEY:
+                    raise RuntimeError(
+                        "QA_PROVIDER=openai requires OPENAI_API_KEY to be configured."
+                    )
+                ai_client = OpenAI(base_url=OPENAI_BASE_URL, api_key=OPENAI_API_KEY,
+                                   timeout=QA_REQUEST_TIMEOUT_SECONDS, max_retries=QA_REQUEST_MAX_RETRIES)
+            elif QA_PROVIDER == "ollama":
+                ai_client = OpenAI(base_url=LOCAL_AI_BASE_URL, api_key="ollama",
+                                   timeout=QA_REQUEST_TIMEOUT_SECONDS, max_retries=QA_REQUEST_MAX_RETRIES)
+            else:
+                raise RuntimeError("QA_PROVIDER must be 'openai' or 'ollama'.")
     return ai_client
 
 

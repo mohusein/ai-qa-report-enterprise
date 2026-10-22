@@ -1,5 +1,6 @@
 """Read recording URLs from VICIdial and download them into the QA queue."""
 from __future__ import annotations
+from collections.abc import Iterator
 
 import hashlib
 import json
@@ -238,10 +239,14 @@ class VicidialRecordingConnector:
             autocommit=True,
         )
 
-    def discover(self, source_conn) -> list[VicidialRecording]:
+    def discover(self, source_conn) -> Iterator[VicidialRecording]:
         """Fetch recent rows using the configured, validated source schema."""
         if config.VICIDIAL_TRANSFER_ONLY:
-            return self._discover_transferred_recordings(source_conn)
+            return self._iter_transferred_recordings(source_conn)
+        return self._iter_archive_recordings(source_conn)
+
+    def _iter_archive_recordings(self, source_conn) -> Iterator[VicidialRecording]:
+        """Page the archive without repeatedly truncating to its oldest page."""
         mappings = (
             (config.VICIDIAL_COL_RECORDING_ID, "recording_id", True),
             (config.VICIDIAL_COL_FILENAME, "filename", False),
@@ -277,57 +282,60 @@ class VicidialRecordingConnector:
         sql = f"""SELECT {columns} FROM {table}
                   WHERE {start_column} >= DATE_SUB(NOW(), INTERVAL %s DAY)
                     AND {location_column} IS NOT NULL AND {location_column} <> ''
-                  ORDER BY {start_column} ASC LIMIT %s"""
-        with source_conn.cursor() as cursor:
-            cursor.execute(
-                sql,
-                (
-                    max(1, VICIDIAL_LOOKBACK_DAYS),
-                    self.max_downloads * 5,
-                ),
-            )
-            rows = cursor.fetchall()
-        return [
-            VicidialRecording(
-                recording_id=str(row["recording_id"]),
-                filename=(
-                    str(row.get("filename") or "").strip()
-                    or Path(urlparse(row["location"]).path).name
-                ),
-                location=str(row["location"]),
-                start_time=row.get("start_time"),
-                length_in_sec=int(row.get("length_in_sec") or 0),
-                lead_id=str(row["lead_id"]) if row.get("lead_id") is not None else None,
-                agent_username=row.get("agent_username"),
-                vicidial_id=(
-                    str(row["source_call_id"])
-                    if row.get("source_call_id") is not None
-                    else None
-                ),
-                end_time=row.get("end_time"),
-                caller_phone=str(row["caller_phone"]) if row.get("caller_phone") else None,
-                linkedid=str(row["linkedid"]) if row.get("linkedid") else None,
-                interaction_id=str(row["interaction_id"]) if row.get("interaction_id") else None,
-                session_id=str(row["session_id"]) if row.get("session_id") else None,
-                conversation_id=(
-                    str(row["conversation_id"]) if row.get("conversation_id") else None
-                ),
-                source_program=(
-                    str(row["source_program"]) if row.get("source_program") else None
-                ),
-                hangup_disposition=row.get("hangup_disposition"),
-                hangup_cause=row.get("hangup_cause"),
-                termination_reason=row.get("termination_reason"),
-                call_status=row.get("call_status"),
-                disconnected_by=row.get("disconnected_by"),
-                uniqueid=str(row["uniqueid"]) if row.get("uniqueid") else None,
-                answered_status=row.get("answered_status"),
-                voicemail_detected=row.get("voicemail_detected"),
-            )
-            for row in rows
-        ]
+                  ORDER BY {start_column} ASC, {_sql_identifier(config.VICIDIAL_COL_RECORDING_ID, required=True)} ASC"""
+        page_size = max(1, min(500, self.max_downloads * 5))
+        offset = 0
+        while True:
+            with source_conn.cursor() as cursor:
+                cursor.execute(sql + " LIMIT %s OFFSET %s",
+                               (max(1, VICIDIAL_LOOKBACK_DAYS), page_size, offset))
+                rows = cursor.fetchall()
+            for row in rows:
+                yield VicidialRecording(
+                    recording_id=str(row["recording_id"]),
+                    filename=(
+                        str(row.get("filename") or "").strip()
+                        or Path(urlparse(row["location"]).path).name
+                    ),
+                    location=str(row["location"]),
+                    start_time=row.get("start_time"),
+                    length_in_sec=int(row.get("length_in_sec") or 0),
+                    lead_id=str(row["lead_id"]) if row.get("lead_id") is not None else None,
+                    agent_username=row.get("agent_username"),
+                    vicidial_id=(
+                        str(row["source_call_id"])
+                        if row.get("source_call_id") is not None
+                        else None
+                    ),
+                    end_time=row.get("end_time"),
+                    caller_phone=str(row["caller_phone"]) if row.get("caller_phone") else None,
+                    linkedid=str(row["linkedid"]) if row.get("linkedid") else None,
+                    interaction_id=str(row["interaction_id"]) if row.get("interaction_id") else None,
+                    session_id=str(row["session_id"]) if row.get("session_id") else None,
+                    conversation_id=(
+                        str(row["conversation_id"]) if row.get("conversation_id") else None
+                    ),
+                    source_program=(
+                        str(row["source_program"]) if row.get("source_program") else None
+                    ),
+                    hangup_disposition=row.get("hangup_disposition"),
+                    hangup_cause=row.get("hangup_cause"),
+                    termination_reason=row.get("termination_reason"),
+                    call_status=row.get("call_status"),
+                    disconnected_by=row.get("disconnected_by"),
+                    uniqueid=str(row["uniqueid"]) if row.get("uniqueid") else None,
+                    answered_status=row.get("answered_status"),
+                    voicemail_detected=row.get("voicemail_detected"),
+                )
+            offset += len(rows)
+            if len(rows) < page_size:
+                return
 
     def _discover_transferred_recordings(self, source_conn) -> list[VicidialRecording]:
+        """Compatibility API for callers that explicitly need a materialized list."""
+        return list(self._iter_transferred_recordings(source_conn))
+
+    def _iter_transferred_recordings(self, source_conn) -> Iterator[VicidialRecording]:
         """Find eligible transfers first, then attach their exact recording.
 
         Boberdoo is deliberately not part of this selection rule. Identity is
@@ -376,8 +384,11 @@ class VicidialRecordingConnector:
                 if all(key) and key not in transfers:
                     transfers[key] = {**row, "source_table": table}
 
-        recordings: list[VicidialRecording] = []
-        for (lead_id, uniqueid), call in transfers.items():
+        # Enrich and emit one recording at a time, oldest call first. Do not
+        # hold the first download behind thousands of remote enrichment queries.
+        for (lead_id, uniqueid), call in sorted(
+            transfers.items(), key=lambda pair: str(pair[1].get("call_date") or "")
+        ):
             recording = self._find_recording(source_conn, uniqueid)
             if recording is None and call.get("closecallid"):
                 recording = self._find_recording(source_conn, str(call["closecallid"]))
@@ -410,7 +421,7 @@ class VicidialRecordingConnector:
                 bbd_id=enrichment.get("bbd_id"), matched_pid=enrichment.get("matched_pid"),
             )
             location = str(recording.get("location") or recording.get("filename") or "")
-            recordings.append(VicidialRecording(
+            yield VicidialRecording(
                 recording_id=str(recording["recording_id"]),
                 filename=str(recording.get("filename") or Path(urlparse(location).path).name),
                 location=location,
@@ -447,13 +458,7 @@ class VicidialRecordingConnector:
                 disposition_source_table=resolution.get("source_table"),
                 disposition_source_call_id=recording_call_id,
                 qa_disposition_eligible=eligible,
-            ))
-        recordings.sort(key=lambda item: item.start_time or datetime.min)
-        # Return the complete chronological window. ``sync_once`` enforces the
-        # per-run download limit after checking the local stable recording ID.
-        # Truncating here permanently hid records beyond the first page because
-        # every later run queried the same oldest page again.
-        return recordings
+            )
 
     @staticmethod
     def _find_recording(source_conn, vicidial_id: str):
@@ -682,10 +687,11 @@ class VicidialRecordingConnector:
         init_db()
         INGEST_DIR.mkdir(parents=True, exist_ok=True)
         qa_conn = get_connection()
-        source_conn = self.connect_source()
+        source_conn = None
         stats = {"observed": 0, "attempted": 0, "downloaded": 0, "skipped": 0,
                  "disposition_excluded": 0, "failed": 0}
         try:
+            source_conn = self.connect_source()
             for remote in self.discover(source_conn):
                 stats["observed"] += 1
                 started = remote.start_time
@@ -920,7 +926,12 @@ class VicidialRecordingConnector:
                         error=str(exc)[:1000],
                     )
                     stats["failed"] += 1
+                if stats["attempted"] >= self.max_downloads:
+                    break
         finally:
-            source_conn.close()
-            qa_conn.close()
+            try:
+                if source_conn is not None:
+                    source_conn.close()
+            finally:
+                qa_conn.close()
         return stats

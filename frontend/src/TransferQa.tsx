@@ -201,6 +201,12 @@ export default function TransferQa({ canReview = false, onOpenEvaluation, showRe
       </button></RegradeHint>)}
     </section>
     <p className="transfer-counter-note">Totals cover all transferred calls and do not change with search filters.</p>
+    {counters && <p className="transfer-counter-note" role="status">
+      {counters.total_candidates.toLocaleString()} transfer candidates · {(counters.finalized ?? counters.pass_count + counters.fail_count).toLocaleString()} finalized decisions.
+      {" "}The Pass count is successful decisions, not the number of calls processed.
+      {counters.blocked != null && <> {counters.blocked.toLocaleString()} decisions are blocked by evidence or policy.</>}
+      {counters.awaiting_adjudication != null && <> {counters.awaiting_adjudication.toLocaleString()} await adjudication; increasing worker concurrency alone will not resolve these decisions.</>}
+    </p>}
     {counterError && <p role="alert">{counterError}</p>}
     <form className="transfer-search" noValidate onSubmit={event => { event.preventDefault(); setSubmitted(true); if (Object.keys(fieldErrors).length || busy) return; setOffset(0); setSearch({ ...query }); setSelected(null); setRefresh(value => value + 1); }}>
       <div className="transfer-search-fields">
