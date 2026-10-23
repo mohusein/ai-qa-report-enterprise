@@ -26,6 +26,10 @@ def response_for(profile, *, fail=None, partial=None):
             "evidence": "complete connected customer conversation" if status != "fail" else "The agent gave an incorrect answer",
             "timestamp": "00:00:01", "rationale": "test",
         })
+    if profile.program == "DEBT" and fail != "DEBT_STATE_VERIFIED":
+        state = next(x for x in criteria if x['criterion_id'] == 'DEBT_STATE_VERIFIED')
+        state['evidence'] = [{'excerpt': "You're still living in New York, correct?", 'segment_index': 2},
+                             {'excerpt': 'Yes.', 'segment_index': 3}]
     content = json.dumps({"criteria": criteria, "summary": "test result", "branch_answers": {
         "current_enrollment": {"value": "no", "evidence": [{"excerpt": "I am not currently enrolled in a debt relief program", "segment_index": 1}]},
         "payment_status": {"value": "behind", "evidence": [{"excerpt": "I am behind on my payments", "segment_index": 1}]},
@@ -57,7 +61,10 @@ def metadata(program):
             "start": 20, "end": 24, "speaker": "Customer", "speaker_role": "customer",
             "speaker_id": "customer", "recording_id": "fixture", "ingestion_id": 1,
             "text": "I am not currently enrolled in a debt relief program. I am behind on my payments.",
-        }],
+        }, *([{'start':25, 'end':27, 'text': "You're still living in New York, correct?",
+            'speaker_role':'agent','speaker_id':'agent','recording_id':'fixture','ingestion_id':1},
+           {'start':28, 'end':29, 'text':'Yes.', 'speaker_role':'customer',
+            'speaker_id':'customer','recording_id':'fixture','ingestion_id':1}] if program == 'DEBT' else [])],
     }
 
 
@@ -74,6 +81,12 @@ def test_critical_label_cannot_override_numeric_score(monkeypatch, program, crit
     install_response(monkeypatch, response_for(profile, fail=criterion_id))
     result = calibration.grade_program_call(COMPLETE_TRANSCRIPT, metadata(program))
     criterion = next(x for x in profile.criteria if x.criterion_id == criterion_id)
+    if program == 'DEBT' and criterion_id == 'DEBT_STATE_VERIFIED':
+        state = next(x for x in result['criteria'] if x['criterion_id'] == criterion_id)
+        assert state['status'] == 'review_required' and state['points_earned'] is None
+        assert state['rule_validation']['code'] == 'state_confirmation_unresolved'
+        assert result['score'] is None
+        return  # A generic adverse quote cannot establish a state-verification failure.
     excluded_by_verified_branch = next(x for x in result['criteria'] if x['criterion_id'] == criterion_id)['status'] == 'not_applicable'
     expected = "FAIL" if program == "MAGNOLIA" and criterion.approved_auto_fail else (
         "PASS" if result["score"] > 50 else "FAIL"
