@@ -130,7 +130,7 @@ def test_source_metadata_cannot_override_owner_minimum():
 
 def test_policy_is_versioned_and_weights_are_preserved():
     assert MINIMUM_QUALIFYING_DEBT == Decimal("10000")
-    assert PROFILE.version == "DEBT-CONSUMER-RELIEF-2026-10-22-v6"
+    assert PROFILE.version == "DEBT-CONSUMER-RELIEF-2026-10-23-v7-question-credit"
     assert sum(c.points for c in PROFILE.criteria) == 100
     rule = next(c for c in PROFILE.criteria if c.criterion_id == "DEBT_DISQUALIFICATION_ACCURACY")
     assert rule.points == 10 and not rule.approved_auto_fail
