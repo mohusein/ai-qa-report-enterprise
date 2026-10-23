@@ -89,7 +89,9 @@ def find_agent_question(criterion_id, segments, duration=None):
         matched = _matches(criterion_id, turn.get("text", ""))
         if extra:
             words = _spoken(turn.get("text", ""))
-            matched = bool(re.search(r"\b(?:do you|are you|what|which|can you|could you|would you|you(?:'re| are) living)\b", words)
+            enquiry = (re.search(r"\b(?:do you|are you|what|which|can you|could you|would you)\b", words)
+                       or re.search(r"\byou(?:'re| are) living\b.+\b(?:correct|right)\b", words))
+            matched = bool(enquiry
                            and re.search(r"\b(?:email|e mail)\b" if criterion_id.endswith("EMAIL")
                                          else r"\b(?:live|living|reside|state|are you still in)\b", words)
                            and not re.search(r"\b(?:should ask|i asked|would ask|never ask)\b", words))

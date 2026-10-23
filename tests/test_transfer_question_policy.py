@@ -67,3 +67,9 @@ def test_policy_only_applies_to_debt_transfers():
 def test_stored_transfer_question_variants(cid, text):
     item = resolve(dict(criterion_id=cid, status="review_required"), [turn(text)])
     assert item["status"] == "pass"
+
+
+def test_state_statement_does_not_count_as_a_question():
+    from debt_question_credit import find_agent_question
+    assert find_agent_question("DEBT_STATE_VERIFIED", [turn("You're living in Texas.")]) is None
+    assert find_agent_question("DEBT_STATE_VERIFIED", [turn("You're living in Texas, correct?")])
