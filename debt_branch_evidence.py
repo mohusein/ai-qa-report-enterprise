@@ -57,8 +57,37 @@ def reviewed_branch_answer(field, supplied, segments, duration):
             'validation_code': 'reviewed_branch_exchange', 'validation_status': 'verified'}
 
 
+def _payment_statement_value(excerpt):
+    """Only explicit first-person declarations can stand without question context."""
+    if '?' in str(excerpt):
+        return None
+    text = _spoken(excerpt)
+    if re.fullmatch(r"(?:i am|i'm) (?:current|up to date) on my payments", text):
+        return 'current'
+    if re.fullmatch(r"(?:i am|i'm) (?:making|paying) (?:more than (?:the )?)?minimum(?: payments)?", text):
+        return 'current'
+    if re.fullmatch(r"(?:i am|i'm) behind on my payments", text):
+        return 'behind'
+    return None
+
+
 def source_reply_supports_branch(field, value, evidence):
     """A located short reply still has to mean the declared branch answer."""
+    if field == 'payment_status':
+        proofs = []
+        for quote in evidence:
+            if quote.get('speaker_role') not in {'customer', 'homeowner'}:
+                continue
+            if quote.get('evidence_match_method') in {'source_question_reply', 'reviewed_question_reply'}:
+                proof = _answer_value(field, (quote.get('question_context') or {}).get('excerpt'),
+                                      quote.get('excerpt'))
+                if proof is None:
+                    return False
+            else:
+                proof = _payment_statement_value(quote.get('excerpt'))
+            if proof is not None:
+                proofs.append(proof)
+        return bool(proofs) and all(proof == value for proof in proofs)
     replies = [quote for quote in evidence
                if quote.get('evidence_match_method') == 'source_question_reply']
     # Location alone is not evidence that the customer supplied a branch answer.
