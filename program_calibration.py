@@ -6,7 +6,7 @@ from typing import Any
 import json
 import re
 from grading_contract import response_format
-from evidence_repair_feedback import evidence_repair_context
+from evidence_repair_feedback import evidence_repair_context, proof_repair_context
 
 from calibration_profiles import PROFILES
 from config import QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER
@@ -1049,9 +1049,18 @@ def grade_program_call(
             repair_ids = {error.split(':', 1)[0] for error in validation_errors}
             repair_ids.update(x['criterion_id'] for x in candidate['criteria']
                               if str(x.get('status') or '').lower() == 'review_required')
+            state_proof = None
             if program == 'DEBT':
                 verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
                     metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
+                from debt_state_verification import validate_state_decision
+                state_item = next(x for x in evidence_results if x['criterion_id'] == 'DEBT_STATE_VERIFIED')
+                state_proof = validate_state_decision(state_item, metadata, timeline_duration)
+                if state_proof['status'] == 'review_required':
+                    repair_ids.add('DEBT_STATE_VERIFIED')
+                    validation_errors.append('DEBT_STATE_VERIFIED:' +
+                        state_proof.get('rule_validation', {}).get('code', 'state_confirmation_unresolved') +
+                        '; ' + str(state_proof.get('rationale') or 'Customer confirmation remains unresolved.'))
                 enrollment = verified_branches['current_enrollment']['value']
                 missing_branch = (enrollment == 'unknown'
                     or (enrollment == 'yes' and verified_branches['comparison_interest']['value'] == 'unknown')
@@ -1073,6 +1082,13 @@ def grade_program_call(
                 repair_context = evidence_repair_context(
                     evidence_results, metadata.get("timestamp_segments") or [], repair_ids,
                 )
+                if program == 'DEBT':
+                    needed = {'current_enrollment', 'payment_status'}
+                    if enrollment == 'yes':
+                        needed = {'current_enrollment', 'comparison_interest'}
+                    repair_context.extend(proof_repair_context(state_proof,
+                        {k: v for k, v in verified_branches.items() if k in needed},
+                        candidate.get('branch_answers'), metadata.get('timestamp_segments') or []))
                 options["messages"].append({
                     "role": "user",
                     "content": (
