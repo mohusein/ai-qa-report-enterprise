@@ -163,7 +163,10 @@ def test_completed_transfer_outranks_callback_contingency(monkeypatch):
     )
     result = calibration.grade_program_call(transcript, metadata("DEBT"))
     assert result["call_type"] == "COMPLETE_CALL"
-    assert result["overall_status"] == "PASS"
+    # This classification fixture has no located agent qualification questions.
+    # Transfer classification permits grading but cannot invent enquiry credit.
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["is_gradable"] is True
 
 
 def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch):

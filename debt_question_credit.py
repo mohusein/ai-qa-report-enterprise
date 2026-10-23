@@ -77,13 +77,22 @@ def _agent_turn(turn):
 
 
 def find_agent_question(criterion_id, segments, duration=None):
-    if criterion_id not in QUESTION_IDS:
+    original_id = criterion_id
+    criterion_id = criterion_id.replace("IDRDEBT_", "DEBT_", 1)
+    extra = criterion_id in {"DEBT_STATE_VERIFIED", "DEBT_EMAIL"}
+    if criterion_id not in QUESTION_IDS and not extra:
         return None
     for index, turn in enumerate(segments):
         if not _agent_turn(turn):
             continue
         entries = [{"segment_index": index, "excerpt": turn.get("text", "")}]
         matched = _matches(criterion_id, turn.get("text", ""))
+        if extra:
+            words = _spoken(turn.get("text", ""))
+            matched = bool(re.search(r"\b(?:do you|are you|what|which|can you|could you)\b", words)
+                           and re.search(r"\b(?:email|e mail)\b" if criterion_id.endswith("EMAIL")
+                                         else r"\b(?:live|living|reside|state)\b", words)
+                           and not re.search(r"\b(?:should ask|i asked|would ask|never ask)\b", words))
         # "How much do you owe on those?" requires an actual, nearby agent
         # credit-card question on the same source and voice, not a customer amount.
         if (not matched and criterion_id == "DEBT_CREDIT_CARD_AMOUNT"
@@ -108,7 +117,7 @@ def find_agent_question(criterion_id, segments, duration=None):
         if not matched:
             continue
         validated, errors = validate_criteria([
-            {"criterion_id": criterion_id, "status": "pass", "evidence": entries,
+            {"criterion_id": original_id, "status": "pass", "evidence": entries,
              "rationale": "The agent asked the required question; a customer reply is not required for enquiry credit."},
         ], segments, duration)
         if not errors and validated and validated[0].get("evidence_verified"):
