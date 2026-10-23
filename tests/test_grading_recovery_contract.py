@@ -15,9 +15,9 @@ def test_strict_schema_restricts_profile_ids_and_statuses():
         assert fmt['json_schema']['strict'] is True
         schema = fmt['json_schema']['schema']
         item = schema['properties']['criteria']['items']
-        assert set(item['properties']['criterion_id']['enum']) == {c.criterion_id for c in profile.criteria}
+        assert {shape['properties']['criterion_id']['enum'][0] for shape in item['anyOf']} == {c.criterion_id for c in profile.criteria}
         assert set(schema['required']) == set(schema['properties'])
-        assert item['additionalProperties'] is False
+        assert all(shape['additionalProperties'] is False for shape in item['anyOf'])
 
 
 @pytest.mark.parametrize('flag', [True, False, 'true', 1, None])

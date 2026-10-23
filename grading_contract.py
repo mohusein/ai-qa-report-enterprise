@@ -23,16 +23,20 @@ def response_format(profile):
     branches = {'current_enrollment': answer(['yes', 'no']),
                 'comparison_interest': answer(['yes', 'no']),
                 'payment_status': answer(['current', 'behind'])} if profile.program == 'DEBT' else {}
+    criterion_shapes = []
+    for criterion in profile.criteria:
+        criterion_shapes.append({'type': 'object', 'additionalProperties': False,
+            'properties': {
+                'criterion_id': {'type': 'string', 'enum': [criterion.criterion_id]},
+                'status': {'type': 'string', 'enum': ['pass', 'fail', 'not_applicable', 'review_required']},
+                'points_earned': {'type': ['number', 'null'], 'minimum': 0, 'maximum': criterion.points},
+                'evidence': {'type': 'array', 'items': evidence},
+                'rationale': {'type': 'string'}},
+            'required': ['criterion_id', 'status', 'points_earned', 'evidence', 'rationale']})
     schema = {'type': 'object', 'additionalProperties': False, 'properties': {
         'summary': {'type': 'string'},
         'branch_answers': {'type': 'object', 'additionalProperties': False,
                            'properties': branches, 'required': list(branches)},
-        'criteria': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
-            'properties': {'criterion_id': {'type': 'string', 'enum': [c.criterion_id for c in profile.criteria]},
-                           'status': {'type': 'string', 'enum': ['pass', 'fail', 'not_applicable', 'review_required']},
-                           'points_earned': {'type': ['number', 'null']},
-                           'evidence': {'type': 'array', 'items': evidence},
-                           'rationale': {'type': 'string'}},
-            'required': ['criterion_id', 'status', 'points_earned', 'evidence', 'rationale']}}},
+        'criteria': {'type': 'array', 'items': {'anyOf': criterion_shapes}}},
         'required': ['summary', 'branch_answers', 'criteria']}
     return {'type': 'json_schema', 'json_schema': {'name': 'calibration_grade', 'strict': True, 'schema': schema}}
