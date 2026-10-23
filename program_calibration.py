@@ -21,7 +21,7 @@ from evidence_timestamps import validate_criteria
 from criterion_credit import finalize_question_credit, question_credit
 from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
-from debt_question_credit import find_agent_question, apply_agent_question_credit
+from debt_question_credit import find_agent_question, apply_agent_question_credit, question_exclusions
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
 PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
@@ -1171,19 +1171,7 @@ def score_program_decisions(
         comparison: str = branch_answers["comparison_interest"]["value"]
         payment: str = branch_answers["payment_status"]["value"]
 
-        debt_exclusions = {
-            "DEBT_ENROLLED_PROVIDER": enrollment == "no",
-            "DEBT_COMPARE_INTEREST": enrollment == "no",
-            "DEBT_ENROLLED_UNSETTLED_AMOUNT": (
-                enrollment == "no"
-                or (enrollment == "yes" and comparison == "no")
-            ),
-            "DEBT_CREDIT_CARD_AMOUNT": enrollment == "yes",
-            "DEBT_UNSECURED_LOAN_AMOUNT": enrollment == "yes",
-            "DEBT_PAYMENT_STATUS": enrollment == "yes",
-            "DEBT_INCOME": enrollment == "yes",
-            "DEBT_MONTHS_BEHIND": payment == "current",
-        }
+        debt_exclusions = question_exclusions(branch_answers)
 
         if enrollment == "unknown":
             debt_unknown_branches.update({

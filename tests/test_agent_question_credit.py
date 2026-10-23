@@ -180,3 +180,39 @@ def test_screenshot_qualified_unknown_reply_does_not_block_question_credit():
     answer = calibration.validate_debt_branch_answers(raw, [question, reply], None)["current_enrollment"]
     assert answer["value"] == "unknown"
     assert find_agent_question("DEBT_CURRENT_ENROLLMENT", [question, reply])["status"] == "pass"
+
+
+@pytest.mark.parametrize("criterion_id,text", [
+    ("DEBT_INCOME", "Do you have any questions? Our program helps people who have income."),
+    ("DEBT_CREDIT_CARD_AMOUNT", "How much time do you have? This program helps with credit card debt."),
+    ("DEBT_CURRENT_ENROLLMENT", "Are you using a phone while I explain our debt relief program?"),
+    ("DEBT_PAYMENT_STATUS", "Do you have questions about payments? Our clients are behind."),
+    ("DEBT_COMPARE_INTEREST", "Would you like a callback? We compare providers and savings."),
+    ("DEBT_INCOME", "It's safe to say that you have an income."),
+    ("DEBT_INCOME", "You have an income right now."),
+    ("DEBT_INCOME", "Do you have income tax debt?"),
+    ("DEBT_INCOME", "What is your income tax debt?"),
+    ("DEBT_INCOME", "Do you have income protection insurance?"),
+    ("DEBT_INCOME", "Are you currently receiving income tax refunds?"),
+    ("DEBT_INCOME", "How much income do you receive statements for?"),
+    ("DEBT_CREDIT_CARD_AMOUNT", "How much credit card debt can this program erase?"),
+    ("DEBT_ENROLLED_PROVIDER", "Which company are you working with?"),
+    ("DEBT_PAYMENT_STATUS", "You are behind."),
+    ("DEBT_PAYMENT_STATUS", "You're making minimum payments."),
+    ("DEBT_PAYMENT_STATUS", "Are you behind schedule?"),
+    ("DEBT_UNSECURED_LOAN_AMOUNT", "Our program can help with any personal loans."),
+    ("DEBT_UNSECURED_LOAN_AMOUNT", "I can help you settle any unsecured loans."),
+])
+def test_unrelated_question_does_not_credit_a_topic_statement(criterion_id, text):
+    assert find_agent_question(criterion_id, [turn(text)]) is None
+
+
+@pytest.mark.parametrize("reply", [
+    "No, I only have personal loans.", "I have credit cards and personal loans.",
+    "No credit cards; only medical bills.",
+])
+def test_card_amount_pronoun_does_not_cross_a_changed_subject(reply):
+    sources = [turn("Do you have any credit card debt?"),
+               {**turn(reply), "speaker_role": "customer", "speaker_id": "customer"},
+               turn("How much do you owe on those?")]
+    assert find_agent_question("DEBT_CREDIT_CARD_AMOUNT", sources) is None
