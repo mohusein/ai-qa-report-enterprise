@@ -87,7 +87,9 @@ def test_transfer_retry_respects_question_policy_and_keeps_disclosure_guards(mon
     assert len(requests)==(2 if bad_disclosure else 1) and metadata==original
     assert all(b['value']=='unknown' for b in result['branch_answers'].values())
     assert result['overall_status']==('REVIEW_REQUIRED' if bad_disclosure else 'PASS')
-    if bad_disclosure:assert result['score'] is None
+    if bad_disclosure:
+        assert result['score'] is None
+        assert 'Transfer enquiry credit does not require customer facts' in requests[1]['messages'][-1]['content']
     else:
         assert result['score']==100
         assert all(c['status']=='not_applicable' for c in result['criteria'] if c['criterion_id'] in {'DEBT_BRANCH_ACCURACY','DEBT_DATA_ACCURACY','DEBT_DISQUALIFICATION_ACCURACY'})

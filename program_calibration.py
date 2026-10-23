@@ -1112,9 +1112,12 @@ def grade_program_call(
                         + ". Return the same JSON object with criteria for those IDs only. "
                         "Already validated criteria remain unchanged. A second opinion is not proof: "
                         "retain review_required whenever source evidence or applicability is unresolved.\n"
-                        "Include supported DEBT branch_answers with both question context and customer answers; "
-                        "never infer a branch from a question alone.\n"
-                        "Validation errors:\n"
+                        + ("Transfer enquiry credit does not require customer facts. Keep branch answers unknown "
+                           "unless independently established; never invent a customer answer for question credit.\n"
+                           if transfer_enquiries else
+                           "Include supported DEBT branch_answers with both question context and customer answers; "
+                           "never infer a branch from a question alone.\n")
+                        + "Validation errors:\n"
                         + "\n".join(validation_errors[:10])
                         + "\nUse only exact excerpts from <timestamped_segments>. "
                         "Return each requested criterion exactly once.\n"
