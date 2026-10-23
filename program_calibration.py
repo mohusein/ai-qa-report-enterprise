@@ -1364,7 +1364,8 @@ def score_program_decisions(
 
         if transfer_question_policy.enabled(program, metadata):
             validated_item = transfer_question_policy.resolve(
-                validated_item, metadata.get("timestamp_segments") or [], timeline_duration)
+                validated_item, metadata.get("timestamp_segments") or [], timeline_duration,
+                branch_answers=branch_answers)
         status = validated_item["status"]
 
         if (
