@@ -18,7 +18,9 @@ def _answer_value(field, question, reply):
     yes = re.fullmatch(r"(?:yes|yeah|yep|yup|yes i am)", reply)
     no = re.fullmatch(r"(?:no|nope|no i am not|no i'm not|no i am not enrolled)", reply)
     if field == 'current_enrollment':
-        if not re.search(r'\b(?:are you|do you)\b.*\b(?:enrolled|taking advantage)\b.*\bdebt\b', question):
+        original_form = re.search(r'\b(?:are you|do you)\b.*\b(?:enrolled|taking advantage)\b.*\bdebt\b', question)
+        program_form = re.search(r'\b(?:are you|do you)\b.*\b(?:using|working with)\b.*\bdebt (?:relief|settlement|management|program)\b', question)
+        if not (original_form or program_form):
             return None
         return 'yes' if yes else 'no' if no else None
     if field == 'comparison_interest':
@@ -30,6 +32,18 @@ def _answer_value(field, question, reply):
             return 'current'
         if re.fullmatch(r"(?:i am|i'm) behind(?: on (?:my )?payments)?", reply):
             return 'behind'
+        # A yes/no answer to one payment state has a definite meaning. An
+        # either/or current-versus-behind question still cannot use this shortcut.
+        if (yes or no) and not re.search(r'\bor\b', question):
+            subject = r"\b(?:are you|you're|you are) (?:currently |still )?"
+            current = bool(re.search(subject + r'(?:making|paying) (?:your |the )?minimum payments?\b|'
+                                     + subject + r'(?:current|up to date) (?:on|with) (?:your |the )?payments?\b', question))
+            behind = bool(re.search(subject + r'(?:a little )?behind\b', question))
+            if current and not behind:
+                # "No" to minimum payments could mean paying more, rather than behind.
+                return 'current' if yes else None
+            if behind and not current:
+                return 'behind' if yes else 'current' if no else None
     return None
 
 
