@@ -151,6 +151,7 @@ def _prompt(
     metadata: dict,
     call_type: str,
 ) -> str:
+    profile = transfer_question_policy.profile_for(profile, metadata)
     segments_json: str = json.dumps(
         [dict(segment, segment_index=index, turn_index=index) for index, segment in
          enumerate(metadata.get("timestamp_segments") or [])],
@@ -237,12 +238,12 @@ def _prompt(
         "was made, not actual eligibility or correct disqualification handling. Cite the applicable "
         "approved rule and relevant customer answer; if these cannot be established, return "
         "review_required for disqualification accuracy. Do not invent eligibility thresholds."
-        if profile.program == "DEBT" else ""
+        if profile.program == "DEBT" and not transfer_question_policy.enabled(profile.program, metadata) else ""
     )
 
     transfer_policy = ("OWNER TRANSFER POLICY: Score asking each qualification question, not the customer response. "
                        "A source-verified agent question earns full points even without a reply. "
-                       "Unasked conditional questions are not applicable unless the agent takes that script path. "
+                       "Every question is required on the fixed checklist, including formerly conditional follow-ups. Unasked questions earn zero; customer answers never remove checklist points. "
                        "Customer qualification outcomes, data accuracy and customer-driven branch accuracy are "
                        "not scored under this transfer enquiry policy. Do not invent questions or speaker roles."
                        if transfer_question_policy.enabled(profile.program, metadata) else "")
@@ -897,7 +898,7 @@ def grade_program_call(
             confidence,
         )
 
-    profile: Any = PROFILES[program]
+    profile: Any = transfer_question_policy.profile_for(PROFILES[program], metadata)
 
     options: dict[str, Any] = {
         "model": QA_MODEL,
@@ -1049,7 +1050,7 @@ def grade_program_call(
             repair_ids = {error.split(':', 1)[0] for error in validation_errors}
             repair_ids.update(x['criterion_id'] for x in candidate['criteria']
                               if str(x.get('status') or '').lower() == 'review_required')
-            if program == 'DEBT':
+            if program == 'DEBT' and not transfer_question_policy.enabled(program, metadata):
                 verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
                     metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
                 enrollment = verified_branches['current_enrollment']['value']
@@ -1131,7 +1132,7 @@ def score_program_decisions(
         raise ValueError("Only complete, gradable source calls can be rescored.")
     if not isinstance(raw, dict) or not isinstance(raw.get("criteria"), list):
         raise ValueError("Supplied decisions require a criteria array.")
-    profile = PROFILES[program]
+    profile = transfer_question_policy.profile_for(PROFILES[program], metadata)
     timeline_duration = metadata.get("combined_timeline_seconds")
     if timeline_duration is None:
         timeline_duration = metadata.get("audio_duration_seconds")
@@ -1364,7 +1365,7 @@ def score_program_decisions(
 
         if transfer_question_policy.enabled(program, metadata):
             validated_item = transfer_question_policy.resolve(
-                validated_item, metadata.get("timestamp_segments") or [], timeline_duration)
+                validated_item, metadata.get("timestamp_segments") or [], timeline_duration, metadata=metadata)
         status = validated_item["status"]
 
         if (
@@ -1460,7 +1461,8 @@ def score_program_decisions(
     score: float | None = (
         None
         if reviews
-        else round(earned / available * 100, 2)
+        else (earned / available * 100 if transfer_question_policy.enabled(program, metadata)
+              else round(earned / available * 100, 2))
         if available
         else None
     )
@@ -1485,6 +1487,8 @@ def score_program_decisions(
         )
 
     summary: str = f"{program} calibration result: {overall}."
+    if transfer_question_policy.enabled(program, metadata):
+        summary = f"Agent checklist result: {overall}. Customer qualification: UNVERIFIED; customer replies are optional for agent grading."
 
     if overall == REVIEW_REQUIRED:
         summary += (
@@ -1519,7 +1523,18 @@ def score_program_decisions(
         "score": score,
         "category": program,
         "review_required": overall == "REVIEW_REQUIRED",
+        **({
+            "agent_performance": {"policy": transfer_question_policy.POLICY,
+                                  "status": overall, "score": score,
+                                  "earned_points": earned, "possible_points": available,
+                                  "pass_threshold": ">50%"},
+            "customer_qualification": {"status": "UNVERIFIED", "assessed": False,
+                                       "reason": "An agent checklist pass does not establish customer eligibility.",
+                                       "observed_branch_answers": branch_answers},
+        } if transfer_question_policy.enabled(program, metadata) else {}),
         "score_basis": (
+            "Fixed agent checklist: earned / fixed possible points; >50% passes; customer replies are optional. "
+            if transfer_question_policy.enabled(program, metadata) else
             "Weighted applicable criteria: "
             "saved earned points / applicable possible points; positive credit is Pass"
         ),
