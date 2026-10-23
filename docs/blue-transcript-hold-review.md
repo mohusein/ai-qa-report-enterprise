@@ -1,0 +1,22 @@
+# Local review of the 177 Blue Dialer calls
+
+Branch: `codex/review-remaining-238-transcript-holds`. Base: `639fab9`. No Blue grading changes were deployed to .185. The separately approved Red retirement is documented on `codex/retire-red-dialer-local-data`.
+
+All 177 calls in the fixed Blue cohort were evaluated locally. Final replay cleared 235 pending criterion decisions across 79 calls. Seven calls reached final grades: PASS for 7482 (55.42), 7505 (67.47), 7536 (69.88), 7538 (79.52), and 7559 (73.49); FAIL for 3172 (46.15) and 7551 (32.53). These labels use the existing application result threshold. The other 170 calls remain REVIEW_REQUIRED.
+
+The main remaining blockers are unknown source speaker attribution and conditional branches without verified customer answers. Other holds concern unresolved transcript interpretation, invalid citations, insufficient actor evidence and missing approved IDRDEBT eligibility policy. These categories overlap across calls. Remaining holds were retained, not declared conclusively valid merely because an automated reviewer could not resolve them. Additional audio attribution, clearer source evidence, or approved program policy may resolve some of them.
+
+## Changes and safeguards
+
+- Source-backed yes/no replies now establish a single payment state, including an affirmative answer to making minimum payments. Either/or current-versus-behind questions, hypothetical questions, negative minimum-payment answers and unrelated context remain unresolved. Unknown or non-customer voices cannot authorize a branch.
+- Explicit agent confirmation tags such as “you're still in Florida correct” can bind the adjacent known customer's answer without a question mark. Exact source text, source identity, distinct voices, adjacency and all other validation safeguards remain required. This only locates evidence; it does not itself approve a criterion.
+- The local reviewer independently checks the full stored transcript and obtains a separate semantic assessment for proposed changes. It retains protected findings and historical criterion weights, with no migration from old one-point rubrics to the current weighted rubric. Optional timeline wording does not cause a hold or deduction.
+- A narrowly scoped citation repair can add an exact intervening staff clarification for a short reply. It cannot relocate a reply, infer a speaker, cross recordings, bridge another customer's answer, or substitute a different question domain.
+- Missing/conflicting individual provider decisions remain pending without discarding valid unrelated findings. A bounded repair pass was followed by an offline replay of the cached outputs through the final safeguards. Malformed outputs and original review attempts remain in private artifacts.
+- Call 7446's state confirmation was independently adjudicated from exact turns 3, 7 and 8, with source fingerprint and original-grade hash guards. The agent confirms unchanged Florida residence and the customer answers “I am”; no change requiring a dialer update was reported. Its payment, email and factual data holds were also resolved locally. Its recorded-line hold remains pending.
+
+`scripts/review_pending_transcript_holds.py` uses a saved snapshot and refuses an external `DATABASE_URL`. `scripts/finalize_local_hold_review.py` performs an offline replay and writes a local SQLite audit database containing every original row, original grade, resulting grade, changes and remaining blockers. Existing human review records are never edited. This fixed 177-call cohort contains no human review rows; the production retirement archive separately preserves all 15 original review records.
+
+Final private outputs: `artifacts/remaining-238-local-review/blue-final-review-v2/`, including `local-regraded-calls.private.sqlite` and `summary.json`. The input snapshot hash is `a6ec6d93945a8cf2929b1192ada2ff8184f3ad18cb7e5f87257c2ce1f2102d44`. The source snapshot remains byte-for-byte unchanged. Transcripts, model replies, database files, source adjudications and credentials are excluded from Git.
+
+Validation: 196 relevant tests passed across program calibrations, branch evidence, payment confirmations, source evidence, indexed spans, unpunctuated confirmations and local review safeguards. Final replay ran with networking disabled; SQLite integrity and exact original-row/review preservation checks passed. UI/build checks are not applicable to these Python grading and local audit changes.

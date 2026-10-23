@@ -658,6 +658,17 @@ def locate_reply_after_quote(entry: dict, previous: dict, segments: list[dict],
         "question_turn_index": index, "question_excerpt": turn["text"]}, segments, duration)
 
 
+def _source_question_text(text: object) -> bool:
+    """Transcription punctuation is optional for an explicit confirmation tag."""
+    if not isinstance(text, str):
+        return False
+    if text.rstrip().endswith("?"):
+        return True
+    spoken = _spoken(text)
+    return bool(re.search(r"\byou(?:'re| are| have| do| live| still live)\b.+\b(?:correct|right)$", spoken)
+                and len(spoken.split()) >= 5)
+
+
 def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
                         duration: object) -> list[dict]:
     """Locate a whole reply using a supplied question and stored source roles.
@@ -667,7 +678,7 @@ def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
     The reviewed-index path remains separate and retains its stricter checks.
     """
     question_quote = previous.get("excerpt")
-    if not isinstance(question_quote, str) or not question_quote.rstrip().endswith("?"):
+    if not _source_question_text(question_quote):
         return []
     located = (locate_segment_excerpt(previous, segments, duration)
                if previous.get("segment_index") is not None
@@ -702,7 +713,7 @@ def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
             or reply["speaker_role"] not in {"customer", "homeowner"}
             or not question["speaker_id"] or not reply["speaker_id"]
             or question["speaker_id"] == reply["speaker_id"]
-            or not question["text"].rstrip().endswith("?")
+            or not _source_question_text(question["text"])
             or not 0 <= reply["start"] - question["end"] <= 15
             or not _spoken(entry.get("excerpt"))
             or _spoken(entry["excerpt"]) != _spoken(reply["text"])):
