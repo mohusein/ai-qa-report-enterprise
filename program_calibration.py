@@ -17,7 +17,7 @@ from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
-from criterion_credit import finalize_question_credit
+from criterion_credit import finalize_question_credit, question_credit
 from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
 
@@ -173,6 +173,7 @@ def _prompt(
     criteria: str = "\n".join(
         (
             f"- {c.criterion_id} [{c.severity}]\n"
+            f"  Points weight: {c.points}\n"
             f"  Description: {c.description}\n"
             f"  Rule: {c.rule}"
             + (
@@ -999,6 +1000,17 @@ def grade_program_call(
                     if not error.startswith(optional_error_prefix)
                 ]
 
+            weights = {criterion.criterion_id: criterion.points for criterion in profile.criteria}
+            for item in candidate["criteria"]:
+                if str(item.get("status") or "").lower() in {"pass", "partial", "fail"}:
+                    weight = weights[item["criterion_id"]]
+                    if question_credit({**item, "points": weight})[0] == "review_required":
+                        validation_errors.append(
+                            f"{item['criterion_id']}:invalid_earned_points; "
+                            f"Points weight is {weight}; submit a consistent finite earned value "
+                            f"from 0 to {weight}, or null with review_required."
+                        )
+
             raw = candidate
             repair_ids = {error.split(':', 1)[0] for error in validation_errors}
             repair_ids.update(x['criterion_id'] for x in candidate['criteria']
@@ -1041,6 +1053,39 @@ def grade_program_call(
             "Grading response did not contain usable criteria"
         )
 
+    return score_program_decisions(
+        transcript, metadata, raw, program=program,
+        call_type=call_type, confidence=confidence,
+    )
+
+
+def score_program_decisions(
+    transcript: str, metadata: dict, raw: dict, *, program: str,
+    call_type: str = "COMPLETE_CALL", confidence: float = 1.0,
+) -> dict:
+    """Validate and score supplied decisions; never call a model or persist data.
+
+    Decision provenance belongs to the caller. Local transcript adjudications
+    must retain their original grade and identify the reviewer and sources.
+    """
+    from copy import deepcopy
+    metadata = dict(metadata or {})
+    raw = deepcopy(raw)
+    if program not in PROFILES:
+        raise ValueError("A known calibration profile is required.")
+    if (call_type != "COMPLETE_CALL" or metadata.get("audio_usable") is False
+            or metadata.get("recording_incomplete") is True
+            or metadata.get("transcript_complete") is False
+            or metadata.get("transcript_segment_text_missing")
+            or str(metadata.get("transcript_status") or "").lower() in
+               {"incomplete", "missing", "failed", "error"}):
+        raise ValueError("Only complete, gradable source calls can be rescored.")
+    if not isinstance(raw, dict) or not isinstance(raw.get("criteria"), list):
+        raise ValueError("Supplied decisions require a criteria array.")
+    profile = PROFILES[program]
+    timeline_duration = metadata.get("combined_timeline_seconds")
+    if timeline_duration is None:
+        timeline_duration = metadata.get("audio_duration_seconds")
     validate_criterion_ids(raw["criteria"], profile)
 
     branch_answers: dict[str, dict] = {}

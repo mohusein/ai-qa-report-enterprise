@@ -63,6 +63,12 @@ def finalize_question_credit(item):
             }
             earned = weight
     if status == "review_required" and item.get("status") != status:
+        item["credit_validation"] = {
+            "original_status": item.get("status"),
+            "submitted_points_earned": item.get("points_earned"),
+            "points_available": item.get("points", item.get("points_available")),
+            "code": "invalid_earned_points",
+        }
         item["rationale"] = "Earned points conflict with the validated decision or calibration weight; review is required."
     item.update(status=status, result=status.upper(), points_earned=earned)
     return item
