@@ -80,6 +80,36 @@ def _contextual_enrollment(question, reply):
     return None
 
 
+def _enrollment_context_before(segments, reply_index, duration):
+    """Find the bounded complete agent question immediately before a reply."""
+    from evidence_timestamps import normalize_segments
+    reply = segments[reply_index]
+    source = (reply.get('ingestion_id'), reply.get('recording_id'))
+    if not any(v not in (None, '') for v in source):
+        return None
+    text = []
+    following = normalize_segments([reply], duration)
+    voice = None
+    for index in range(reply_index - 1, max(-1, reply_index - 9), -1):
+        turn = segments[index]
+        if (turn.get('speaker_role') != 'agent' or not turn.get('speaker_id')
+                or turn.get('speaker_id') == reply.get('speaker_id')
+                or voice is not None and turn.get('speaker_id') != voice
+                or (turn.get('ingestion_id'), turn.get('recording_id')) != source):
+            break
+        voice = turn.get('speaker_id')
+        timed = normalize_segments([turn], duration)
+        if timed and following and not 0 <= following[0]['start'] - timed[0]['end'] <= 15:
+            break
+        following = timed
+        text.insert(0, str(turn.get('text') or '').strip())
+        question = ' '.join(text)
+        value = _contextual_enrollment(question, reply.get('text'))
+        if value is not None:
+            return index, question, value
+    return None
+
+
 def contextual_enrollment_answer(segments, duration):
     """Find clear source-authorized customer facts, never staff progression."""
     from evidence_timestamps import validate_criterion_evidence
@@ -93,27 +123,20 @@ def contextual_enrollment_answer(segments, duration):
         value = _enrollment_statement(turn.get('text'))
         entries = [{'segment_index': index, 'excerpt': turn.get('text')}]
         if value is None and index:
-            question = segments[index - 1]
-            if question.get('speaker_role') != 'agent' or question.get('speaker_id') == turn.get('speaker_id'):
+            context = _enrollment_context_before(segments, index, duration)
+            if context is None:
                 continue
-            source = (turn.get('ingestion_id'), turn.get('recording_id'))
-            if not any(v not in (None, '') for v in source) or source != (question.get('ingestion_id'), question.get('recording_id')):
-                continue
-            from evidence_timestamps import normalize_segments
-            timed = normalize_segments([question, turn], duration)
-            if len(timed) == 2 and not 0 <= timed[1]['start'] - timed[0]['end'] <= 15:
-                continue
-            value = _contextual_enrollment(question.get('text'), turn.get('text'))
+            question_index, question_text, value = context
             # Include short replies in conflict reconciliation only through
             # the existing independently reviewed, timed exchange gate.
             if len(_spoken(turn.get('text')).split()) < 3:
-                reviewed = {'turn_index': index, 'question_turn_index': index - 1,
-                            'question_excerpt': question.get('text'), 'excerpt': turn.get('text')}
+                reviewed = {'turn_index': index, 'question_turn_index': question_index,
+                            'question_excerpt': question_text, 'excerpt': turn.get('text')}
                 if not locate_reviewed_reply(reviewed, segments, duration):
                     continue
                 entries = [reviewed]
             else:
-                entries.insert(0, {'segment_index': index - 1, 'excerpt': question.get('text')})
+                entries.insert(0, {'segment_index': question_index, 'excerpt': question_text})
         if value is None:
             continue
         proof, error = validate_criterion_evidence({'status': 'pass', 'evidence': entries}, segments, duration)

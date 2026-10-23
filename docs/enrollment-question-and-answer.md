@@ -6,6 +6,9 @@ question credit even when the customer answer is missing or unresolved. The
 independent `enrollment_question_asked` rule retains the prior model decision
 and records any credit adjustment. Invalid original point conflicts remain
 under review. It never assigns customer roles or changes source transcripts.
+If an independently verified question repairs an omission decision, the resolved
+omission warning is removed from the passing result and retained with the prior
+decision's evidence-validation diagnostics.
 Questions split across up to eight adjacent same-source agent turns use the
 existing indexed-span validator. Every contributing turn must be authorized;
 known clock gaps greater than fifteen seconds cannot be joined into a question.
@@ -22,6 +25,11 @@ Those reviewed short answers also participate in contradiction checks alongside
 longer statements, regardless of which answer the model selected or whether it
 supplied an answer at all. Unreviewed or source-invalid short replies cannot
 manufacture a conflicting customer fact.
+The reviewed reply gate also accepts a complete question spanning up to eight
+same-source agent turns immediately before the reply. Every question part must
+be reviewed and source-authorized, with bounded clock gaps. The full question
+and its original source indexes remain attached to the reply and survive
+revalidation; split questions cannot hide contradictory customer answers.
 
 The contextual fallback resolves unknown or missing enrollment answers using
 stored customer facts. It cannot replace an explicitly declared answer whose

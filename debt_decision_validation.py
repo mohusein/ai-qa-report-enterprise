@@ -121,7 +121,7 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
                 'The agent asked about current debt-relief enrollment. The customer enrollment answer and conditional path are evaluated separately.')
             result['model_decision']['evidence_validation'] = {key: item[key] for key in (
                 'original_evidence', 'unverified_evidence', 'evidence_validation_code',
-                'evidence_validation_reason', 'evidence_validation_details') if key in item}
+                'evidence_validation_reason', 'evidence_validation_details', 'hold_reasons') if key in item}
             for key in ('evidence_contract_version', 'evidence_location_status', 'role_authority_status',
                         'decision_support_status', 'evidence_source', 'timestamp_verified', 'timestamp_warning'):
                 if key in proof:
@@ -132,7 +132,7 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
                         'unverified_evidence', 'original_evidence'):
                 result.pop(key, None)
             result['hold_reasons'] = [h for h in item.get('hold_reasons', [])
-                if h.get('code') not in {'role_uncertainty', 'model_uncertainty', 'quote_location_mismatch'}]
+                if h.get('code') not in {'role_uncertainty', 'model_uncertainty', 'quote_location_mismatch', 'omission_coverage'}]
             return result
         return item
     if any(s.get('grading_authorized') is False

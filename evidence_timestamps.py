@@ -537,7 +537,7 @@ def locate_reviewed_reply(entry: dict, segments: list[dict], duration: object) -
     reply_index = entry.get("turn_index")
     question_index = entry.get("question_turn_index")
     if (type(reply_index) is not int or type(question_index) is not int
-            or question_index < 0 or reply_index != question_index + 1):
+            or question_index < 0 or not 1 <= reply_index - question_index <= 8):
         return []
     usable = {s["_source_index"]: s for s in normalize_segments(segments, duration)}
     reply, question = usable.get(reply_index), usable.get(question_index)
@@ -546,6 +546,24 @@ def locate_reviewed_reply(entry: dict, segments: list[dict], duration: object) -
     if (segments[reply_index].get("speaker_role_reviewed") is not True
             or segments[question_index].get("speaker_role_reviewed") is not True):
         return []
+    # A reviewed question may span bounded adjacent ASR turns. Every part
+    # belongs to the same trusted agent voice and immutable source.
+    question_turns = [usable.get(i) for i in range(question_index, reply_index)]
+    if any(turn is None for turn in question_turns):
+        return []
+    if any(turn['speaker_role'] != 'agent'
+           or turn['speaker_id'] != question['speaker_id']
+           or (turn['ingestion_id'], turn['recording_id']) != (question['ingestion_id'], question['recording_id'])
+           or segments[turn['_source_index']].get('speaker_role_reviewed') is not True
+           or segments[turn['_source_index']].get('grading_authorized') is False
+           or (segments[turn['_source_index']].get('contextual_role') or {}).get('grading_authorized') is False
+           for turn in question_turns):
+        return []
+    if any(not 0 <= right['start'] - left['end'] <= 15
+           for left, right in zip(question_turns, question_turns[1:])):
+        return []
+    question = {**question, 'text': ' '.join(turn['text'].strip() for turn in question_turns),
+                'end': question_turns[-1]['end']}
     source = (reply.get("ingestion_id"), reply.get("recording_id"))
     if (not any(v not in (None, "") for v in source)
             or source != (question.get("ingestion_id"), question.get("recording_id"))):
@@ -579,9 +597,12 @@ def locate_reviewed_reply(entry: dict, segments: list[dict], duration: object) -
             "turn_index": turn["_source_index"],
             "evidence_match_method": "reviewed_question_reply",
         }
+    question_context = evidence(question, question_quote)
+    if reply_index > question_index + 1:
+        question_context['end_segment_index'] = reply_index - 1
     return [{**evidence(reply, quote), "question_turn_index": question_index,
              "question_excerpt": question_quote.strip(),
-             "question_context": evidence(question, question_quote)}]
+             "question_context": question_context}]
 
 
 
