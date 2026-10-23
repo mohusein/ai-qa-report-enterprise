@@ -16,8 +16,9 @@ def test_provider_contract_requests_binary_status_and_explicit_credit():
     from grading_contract import response_format
     from calibration_profiles.debt import PROFILE
     schema=response_format(PROFILE)['json_schema']['schema']['properties']['criteria']['items']
-    assert 'partial' not in schema['properties']['status']['enum']
-    assert 'points_earned' in schema['required']
+    for shape in schema['anyOf']:
+        assert 'partial' not in shape['properties']['status']['enum']
+        assert 'points_earned' in shape['required']
 
 
 def test_program_score_uses_one_point_without_inflation(monkeypatch):
