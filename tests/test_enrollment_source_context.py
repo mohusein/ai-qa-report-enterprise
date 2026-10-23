@@ -46,10 +46,12 @@ def test_selected_declaration_cannot_drop_source_qualification(timed,indexed,tex
     assert result['value']=='unknown'
 
 
-def test_unqualified_complete_sentence_in_longer_source_remains_supported():
+@pytest.mark.parametrize('declared',[None,'yes'])
+def test_unqualified_complete_sentence_in_longer_source_remains_supported(declared):
     segments=source('Here is my situation. I am enrolled in a debt relief program. I am behind on my payments.')
-    result=validate_debt_branch_answers({'current_enrollment':dict(value='yes',evidence=[
-        dict(segment_index=0,excerpt='I am enrolled in a debt relief program')])},segments,30)['current_enrollment']
+    raw={} if declared is None else {'current_enrollment':dict(value=declared,evidence=[
+        dict(segment_index=0,excerpt='I am enrolled in a debt relief program')])}
+    result=validate_debt_branch_answers(raw,segments,30)['current_enrollment']
     assert result['value']=='yes'
 
 

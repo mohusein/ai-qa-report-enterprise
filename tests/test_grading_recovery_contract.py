@@ -69,7 +69,11 @@ def test_verified_branch_excludes_unresolved_inapplicable_criteria_without_inven
 def test_unknown_branch_does_not_gain_exclusions(monkeypatch):
     value=payload();value['branch_answers']={}
     install(monkeypatch,[value,value])
-    result=calibration.grade_program_call('a complete connected conversation',meta(),forced_program='DEBT')
+    context=meta()
+    context['timestamp_segments'][0]['text']=context['timestamp_segments'][0]['text'].replace(
+        'I am not currently enrolled in a debt relief program.',
+        'I have not decided whether to discuss my debt relief arrangements.')
+    result=calibration.grade_program_call('a complete connected conversation',context,forced_program='DEBT')
     assert result['score'] is None and result['overall_status']=='REVIEW_REQUIRED'
     assert next(c for c in result['criteria'] if c['criterion_id']=='DEBT_ENROLLED_PROVIDER')['status']=='review_required'
 
