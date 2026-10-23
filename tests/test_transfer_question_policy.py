@@ -40,15 +40,15 @@ def test_asked_questions_full_credit_independent_of_customer(program, reply):
     assert raw == original
 
 
-def test_inactive_conditional_path_is_not_applicable():
+def test_inactive_conditional_path_still_counts_in_fixed_checklist():
     item = dict(criterion_id="DEBT_ENROLLED_PROVIDER", status="review_required")
-    assert resolve(item, [turn(QUESTIONS["DEBT_INCOME"])])["status"] == "not_applicable"
+    assert resolve(item, [turn(QUESTIONS["DEBT_INCOME"])], metadata={"transcript_complete": True})["status"] == "fail"
     assert item["status"] == "review_required"
 
 
 def test_missing_question_on_active_agent_path_does_not_get_credit():
     item = dict(criterion_id="DEBT_ENROLLED_PROVIDER", status="review_required")
-    assert resolve(item, [turn(QUESTIONS["DEBT_COMPARE_INTEREST"])])["status"] == "fail"
+    assert resolve(item, [turn(QUESTIONS["DEBT_COMPARE_INTEREST"])], metadata={"transcript_complete": True})["status"] == "fail"
 
 
 def test_policy_only_applies_to_debt_transfers():
