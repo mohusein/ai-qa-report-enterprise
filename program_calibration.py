@@ -6,7 +6,7 @@ from typing import Any
 import json
 import re
 from grading_contract import response_format
-from evidence_repair_feedback import evidence_repair_context
+from evidence_repair_feedback import evidence_repair_context, proof_repair_context
 
 from calibration_profiles import PROFILES
 from config import QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER
@@ -1049,15 +1049,37 @@ def grade_program_call(
             repair_ids = {error.split(':', 1)[0] for error in validation_errors}
             repair_ids.update(x['criterion_id'] for x in candidate['criteria']
                               if str(x.get('status') or '').lower() == 'review_required')
+            state_proof = None
+            transfer_enquiries = transfer_question_policy.enabled(program, metadata)
             if program == 'DEBT':
                 verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
                     metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
+                from debt_state_verification import validate_state_decision
+                state_item = next(x for x in evidence_results if x['criterion_id'] == 'DEBT_STATE_VERIFIED')
+                state_proof = (transfer_question_policy.resolve(state_item, metadata.get('timestamp_segments') or [], timeline_duration)
+                               if transfer_enquiries else validate_state_decision(state_item, metadata, timeline_duration))
+                if state_proof['status'] == 'review_required':
+                    repair_ids.add('DEBT_STATE_VERIFIED')
+                    validation_errors.append('DEBT_STATE_VERIFIED:' +
+                        state_proof.get('rule_validation', {}).get('code',
+                            'agent_question_attribution_unresolved' if transfer_enquiries else 'state_confirmation_unresolved') +
+                        '; ' + str(state_proof.get('rationale') or 'Customer confirmation remains unresolved.'))
                 enrollment = verified_branches['current_enrollment']['value']
                 missing_branch = (enrollment == 'unknown'
                     or (enrollment == 'yes' and verified_branches['comparison_interest']['value'] == 'unknown')
                     or (enrollment == 'no' and verified_branches['payment_status']['value'] == 'unknown'))
-                if missing_branch:
+                if missing_branch and not transfer_enquiries:
                     repair_ids.update(c.criterion_id for c in profile.criteria if c.conditional)
+
+            if transfer_enquiries:
+                # The scoring policy already resolves source-backed questions and
+                # excludes customer outcomes. Do not request contradictory customer
+                # facts or let rejected outcome quotes consume a repair attempt.
+                for item in evidence_results:
+                    decision = transfer_question_policy.resolve(item, metadata.get('timestamp_segments') or [], timeline_duration)
+                    if decision.get('question_credit_policy') and decision['status'] != 'review_required':
+                        repair_ids.discard(item['criterion_id'])
+                validation_errors = [e for e in validation_errors if e.split(':', 1)[0] in repair_ids]
 
             grading_complete = (
                 not repair_ids or attempt == 2
@@ -1073,6 +1095,14 @@ def grade_program_call(
                 repair_context = evidence_repair_context(
                     evidence_results, metadata.get("timestamp_segments") or [], repair_ids,
                 )
+                if program == 'DEBT':
+                    needed = set() if transfer_enquiries else {'current_enrollment', 'payment_status'}
+                    if enrollment == 'yes' and not transfer_enquiries:
+                        needed = {'current_enrollment', 'comparison_interest'}
+                    repair_context.extend(proof_repair_context(state_proof,
+                        {k: v for k, v in verified_branches.items() if k in needed},
+                        candidate.get('branch_answers'), metadata.get('timestamp_segments') or [],
+                        require_customer_facts=not transfer_enquiries))
                 options["messages"].append({
                     "role": "user",
                     "content": (
@@ -1082,9 +1112,12 @@ def grade_program_call(
                         + ". Return the same JSON object with criteria for those IDs only. "
                         "Already validated criteria remain unchanged. A second opinion is not proof: "
                         "retain review_required whenever source evidence or applicability is unresolved.\n"
-                        "Include supported DEBT branch_answers with both question context and customer answers; "
-                        "never infer a branch from a question alone.\n"
-                        "Validation errors:\n"
+                        + ("Transfer enquiry credit does not require customer facts. Keep branch answers unknown "
+                           "unless independently established; never invent a customer answer for question credit.\n"
+                           if transfer_enquiries else
+                           "Include supported DEBT branch_answers with both question context and customer answers; "
+                           "never infer a branch from a question alone.\n")
+                        + "Validation errors:\n"
                         + "\n".join(validation_errors[:10])
                         + "\nUse only exact excerpts from <timestamped_segments>. "
                         "Return each requested criterion exactly once.\n"
