@@ -29,7 +29,7 @@ def _matches(criterion_id, text):
     enquiry = bool(re.search(
         r"\b(?:are you|do you|have you|did you|would you|can you|could you|"
         r"how (?:much|many)|which|what(?:'s| is| company| provider)|"
-        r"you have .+ (?:right|correct)|safe to say that you have)\b", words,
+        r"you (?:do )?have .+ (?:right|correct)|safe to (?:say|assume)(?: that)? you have)\b", words,
     ))
     enquiry = enquiry or bool(re.match(
         r"^(?:(?:okay|ok|and|so|then) )*any (?:unsecured|personal|payday|signature) loans?\b", words,
@@ -89,9 +89,9 @@ def find_agent_question(criterion_id, segments, duration=None):
         matched = _matches(criterion_id, turn.get("text", ""))
         if extra:
             words = _spoken(turn.get("text", ""))
-            matched = bool(re.search(r"\b(?:do you|are you|what|which|can you|could you)\b", words)
+            matched = bool(re.search(r"\b(?:do you|are you|what|which|can you|could you|would you|you(?:'re| are) living)\b", words)
                            and re.search(r"\b(?:email|e mail)\b" if criterion_id.endswith("EMAIL")
-                                         else r"\b(?:live|living|reside|state)\b", words)
+                                         else r"\b(?:live|living|reside|state|are you still in)\b", words)
                            and not re.search(r"\b(?:should ask|i asked|would ask|never ask)\b", words))
         # "How much do you owe on those?" requires an actual, nearby agent
         # credit-card question on the same source and voice, not a customer amount.

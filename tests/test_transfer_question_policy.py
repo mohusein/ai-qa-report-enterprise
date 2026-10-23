@@ -55,3 +55,15 @@ def test_policy_only_applies_to_debt_transfers():
     assert enabled("IDRDEBT", {"transfer_status": "XFER"})
     assert not enabled("DEBT", {})
     assert not enabled("MAGNOLIA", {"is_transfer": True})
+
+
+@pytest.mark.parametrize("cid,text", [
+    ("DEBT_INCOME", "Okay, and you do have an income, correct?"),
+    ("DEBT_INCOME", "So it's safe to assume you have some sort of income then?"),
+    ("DEBT_EMAIL", "Would you also like to provide an email?"),
+    ("DEBT_EMAIL", "It shows you don't have an email on our file. Would you like to put one there?"),
+    ("DEBT_STATE_VERIFIED", "Are you still in Texas, sir?"),
+])
+def test_stored_transfer_question_variants(cid, text):
+    item = resolve(dict(criterion_id=cid, status="review_required"), [turn(text)])
+    assert item["status"] == "pass"
