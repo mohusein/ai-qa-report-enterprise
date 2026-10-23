@@ -76,6 +76,11 @@ def _payment_statement_value(excerpt):
     if '?' in str(excerpt):
         return None
     text = _spoken(excerpt)
+    if re.fullmatch(r"(?:all )?my payments are (?:current|up to date)", text):
+        return 'current'
+    if re.fullmatch(r"(?:(?:i am|i'm) ){1,3}(?:making|taking|paying) my payments "
+                    r"(?:and )?all my payments are (?:current|up to date)", text):
+        return 'current'
     if re.fullmatch(r"(?:i am|i'm) (?:current|up to date) on my payments", text):
         return 'current'
     if re.fullmatch(r"(?:i am|i'm) (?:making|paying) (?:more than (?:the )?)?minimum(?: payments)?", text):

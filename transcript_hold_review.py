@@ -4,7 +4,7 @@ from dataclasses import replace
 import math
 import re
 
-VERSION = 'local-blue-transcript-hold-review-v1'
+VERSION = 'local-blue-remaining-170-v1'
 AGENT_ONLY = {'INTRO_IDENTITY', 'RECORDED_LINE', 'STATE_PROGRAM_CONTEXT', 'CURRENT_ENROLLMENT', 'EMAIL',
               'ENROLLED_PROVIDER', 'COMPARE_INTEREST', 'ENROLLED_UNSETTLED_AMOUNT',
               'CREDIT_CARD_AMOUNT', 'MONTHS_BEHIND'}
@@ -172,9 +172,6 @@ def apply_candidates(grade, proposals, branches, segments, transcript, approvals
             prereqs = [x for x in after['criteria'] if suffix(x['criterion_id']) in
                        {'STATE_VERIFIED', 'CREDIT_CARD_AMOUNT', 'UNSECURED_LOAN_AMOUNT',
                         'INCOME', 'PAYMENT_STATUS', 'BRANCH_ACCURACY', 'DATA_ACCURACY'}]
-            if grade['program'] == 'IDRDEBT':
-                blocked[cid] = 'missing_approved_idrdebt_eligibility_policy'
-                continue
             enrollment = branches.get('current_enrollment', {})
             comparison = branches.get('comparison_interest', {})
             if (enrollment.get('validation_status') != 'verified'
@@ -185,6 +182,14 @@ def apply_candidates(grade, proposals, branches, segments, transcript, approvals
                 continue
             if any(x['status'] == 'review_required' for x in prereqs):
                 blocked[cid] = 'qualification_prerequisites_unresolved'
+                continue
+        if name == 'BRANCH_ACCURACY':
+            enrollment = branches.get('current_enrollment', {})
+            field = 'comparison_interest' if enrollment.get('value') == 'yes' else 'payment_status'
+            if (enrollment.get('validation_status') != 'verified'
+                    or enrollment.get('value') not in {'yes', 'no'}
+                    or branches.get(field, {}).get('validation_status') != 'verified'):
+                blocked[cid] = 'script_path_customer_answers_unresolved'
                 continue
         if not optional and approvals.get(cid, {}).get('supported') is not True:
             blocked[cid] = 'independent_semantic_review_not_supported'
@@ -205,6 +210,21 @@ def apply_candidates(grade, proposals, branches, segments, transcript, approvals
             candidate.pop(key, None)
         candidate.update(deepcopy(proposed))
         candidate.update(points=weight, result=status.upper(), reason=proposed.get('rationale', ''))
+        if grade['program'] == 'IDRDEBT' and name == 'DISQUALIFICATION_ACCURACY':
+            from calibration_profiles.idrdebt import PROFILE
+            policy = next(c for c in PROFILE.criteria if c.criterion_id == cid)
+            candidate.update(rule=policy.rule, program_rule=policy.rule, local_policy_version=PROFILE.version)
+        if name == 'BRANCH_ACCURACY' and status == 'pass' and candidate.get('evidence'):
+            # These answers already passed the source/customer-proof branch gate.
+            # Include them explicitly rather than rejecting a staff-only path citation
+            # merely because its separately validated customer context was omitted.
+            context = []
+            for field in ('current_enrollment', 'comparison_interest', 'payment_status'):
+                answer = branches.get(field, {})
+                if answer.get('validation_status') == 'verified':
+                    context.extend(deepcopy(answer.get('evidence', [])))
+            candidate['evidence'] = list(candidate.get('evidence') or []) + context
+            candidate['local_branch_context_included'] = True
         validated, error = validate_criterion_evidence(candidate, segments, None, transcript=transcript)
         if error == 'excerpt_mismatch':
             repaired = clarification_context(candidate, segments)
@@ -259,6 +279,8 @@ def aggregate(original, after, changes):
     available = sum(x['points'] for x in applicable)
     score = round(earned / available * 100, 2) if not reviews and available else None
     overall = 'REVIEW_REQUIRED' if reviews or not available else determine_final_result(score)
+    if changes and 'approved_deployment' in after:
+        after['prior_approved_deployment'] = after.pop('approved_deployment')
     after.update(score=score, overall_status=overall, pass_rate_credit=pass_rate_credit(overall),
                  review_required=overall == 'REVIEW_REQUIRED', review_flags=reviews,
                  passed_requirements=[x for x in criteria if x['status'] == 'pass'],

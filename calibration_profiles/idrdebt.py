@@ -1,12 +1,13 @@
 """Official IDRDEBT calibration for Sterling Financial Group."""
 
 from .base import Profile, critical
+from debt_eligibility_policy import MINIMUM_QUALIFYING_DEBT
 
 
 PROFILE = Profile(
     "IDRDEBT",
     "Sterling Financial Group IDRDEBT Script",
-    "IDRDEBT-STERLING-2026-09-30-v2",
+    "IDRDEBT-STERLING-2026-10-23-v3",
     (
         critical(
             "IDRDEBT_INTRO_IDENTITY",
@@ -146,6 +147,9 @@ PROFILE = Profile(
         critical(
             "IDRDEBT_DISQUALIFICATION_ACCURACY",
             "Correct disqualification outcome",
+            f"Eligible unsecured debt of ${MINIMUM_QUALIFYING_DEBT:,.0f} or more meets the owner-approved inclusive minimum. "
+            "Retain the existing unsecured-debt exclusions and enrollment/comparison branches. "
+            "An agent eligibility claim alone is not proof of the customer's amount or branch. "
             "Use the fail outcome when the prospect does not qualify and "
             "fail1 when an enrolled prospect declines comparison; do not "
             "proceed as qualified after a disqualifying answer."

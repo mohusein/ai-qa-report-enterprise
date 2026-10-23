@@ -37,6 +37,14 @@ class LocalHoldReviewTests(unittest.TestCase):
         self.assertEqual(after['criteria'], self.grade['criteria'])
         self.assertEqual(blocked[self.cid], 'independent_semantic_review_not_supported')
 
+    def test_new_local_grade_does_not_inherit_the_old_deployment_approval(self):
+        self.grade['approved_deployment']={'revision':'previous_release'}
+        after,changes,_=apply_candidates(self.grade,[self.proposal],{},self.turns,'',self.approvals)
+        scored=aggregate(self.grade,after,changes)
+        self.assertNotIn('approved_deployment',scored)
+        self.assertEqual(scored['prior_approved_deployment'],self.grade['approved_deployment'])
+        self.assertIs(scored['local_hold_review']['local_only'],True)
+
     def test_unknown_actor_cannot_be_approved(self):
         self.turns[0]['speaker_role'] = 'unknown'
         _, changes, _ = apply_candidates(self.grade, [self.proposal], {}, self.turns, '', self.approvals)
