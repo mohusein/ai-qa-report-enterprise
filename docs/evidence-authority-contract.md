@@ -17,6 +17,11 @@ model uncertainty independently. A review decision never becomes a pass from
 revalidation. Source roles/identities and bounds are rebuilt from stored turns;
 caller-supplied authority flags are discarded.
 
+Revalidating a partial result replays the complete original citation set, not
+just its displayable subset. Rejected citations and the location hold survive
+until an explicit corrected evidence decision is supplied. Text-only partial
+results obey the same rule, including ambiguity across untimed source turns.
+
 Authority includes the nested question and amount contexts used to validate a
 reply. An explicit denial on any such source context keeps credit unresolved.
 Indexed monetary quotes retain the existing monetary exception; plain numeric
@@ -45,17 +50,27 @@ Consumer audit (prerequisite for indexed short-turn location):
   are not reconstructed. Original model credit is captured before finalization.
   A retained scoring conflict also blocks credit after a semantic rule changes
   the decision; that rule does not erase the original conflict or its values.
-- `rubric.score_model_criteria`: uses the validator's held status, retains located
+  A valid fail/zero can receive a separately supported deterministic rule award;
+  `rule_credit_adjustment` records the old status/points, new award, rule code and
+  unchanged calibration version. This never clears an original invalid-credit
+  conflict or inflates otherwise valid partial credit.
+- `rubric.score_criteria`: uses the validator's held status, retains located
   quotes and contract metadata, and awards null points for unresolved criteria.
   Legacy transcript-only checks remain a separate compatibility path.
-- `engine`: legacy transfer/name `evidence_verified` fields are separate semantic
-  explanations, not results from `validate_criterion_evidence`; no short-turn
-  relaxation enters those speaker-attribution paths. Transcription/source-role
-  assignment never consumes successful criterion-location results.
+- `engine`: the current standard-transfer scorer also consumes the validator and
+  must check credit authority independently of lexical evidence verification.
+  Held transfer evidence remains visible with null points. Legacy name/identity
+  explanations are separate; transcription/source-role assignment never consumes
+  successful criterion-location results.
 - `db.save_evaluation`, `timestamp_regrade`, `ingestion.worker`: grading JSON is
   persisted intact and regrade history retains previous grading JSON. No new
   automatic saved-grade repair is introduced. Full provider regrades remain
   explicitly distinct from deterministic location replay.
+  Source-bound explicit local adjudication archives prior credit diagnostics
+  and submits a new decision only for its validated review targets. Actual role,
+  source, branch and scoring checks run again; other criteria keep their holds.
+  A provider's targeted reassessment likewise retains previous submissions in
+  `model_reassessment_history` while separately recording the new submission.
 - API evaluation detail: passes grading JSON through while filtering a retired
   empathy criterion; no contract fields are projected away. Scorecard aggregation
   calls the guarded credit helper.

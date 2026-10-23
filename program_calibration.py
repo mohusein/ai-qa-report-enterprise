@@ -17,7 +17,7 @@ from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
-from criterion_credit import finalize_question_credit, retain_model_credit
+from criterion_credit import finalize_question_credit, retain_model_credit, question_credit
 from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
 
@@ -156,9 +156,9 @@ def _prompt(
 
     segments = metadata.get("timestamp_segments") or []
 
-    if not segments:
+    if not segments and not transcript.strip():
         raise ValueError(
-            "Timestamped segments are required for evidence-based grading."
+            "Stored transcript text is required for evidence-based grading."
         )
 
     if (
@@ -173,7 +173,7 @@ def _prompt(
     criteria: str = "\n".join(
         (
             f"- {c.criterion_id} [{c.severity}]\n"
-            f"  Points: {c.points}\n"
+            f"  Points weight: {c.points}\n"
             f"  Description: {c.description}\n"
             f"  Rule: {c.rule}"
             + (
@@ -327,7 +327,7 @@ If material uncertainty remains unresolved, use review_required rather
 than inventing a definite answer.
 
 EVIDENCE
-Evidence must come only from <timestamped_segments>.
+Evidence must come from the stored transcript turns in <timestamped_segments>; when no turns are supplied, quote the stored transcript verbatim. Timestamps are optional and must never determine credit.
 
 For spoken evidence:
 - copy the excerpt exactly
@@ -344,7 +344,7 @@ Example:
 ]
 
 The server resolves exact excerpts against authoritative stored Whisper
-segment timestamps.
+transcript text and source identity. Audio timestamps are optional navigation metadata.
 
 For ordinary excerpts, include segment_index with the supplied zero-based turn
 index when the same words occur more than once. The excerpt must still match
@@ -698,6 +698,7 @@ def validate_debt_branch_answers(
     raw_answers: object,
     segments: list[dict],
     duration: object,
+    *, transcript: str = "",
 ) -> dict[str, dict]:
     allowed_values: dict[str, set[str]] = {
         "current_enrollment": {"yes", "no"},
@@ -738,6 +739,7 @@ def validate_debt_branch_answers(
                         }],
                         segments,
                         duration,
+                        transcript=transcript,
                     )
 
                     if errors or not validated:
@@ -933,10 +935,19 @@ def grade_program_call(
                        for x in candidate['criteria']):
                     raise ValueError('Unknown criterion in targeted reassessment')
                 replacements = {x['criterion_id']: x for x in subset}
+                for previous_item in raw['criteria']:
+                    key = previous_item['criterion_id']
+                    if key in replacements:
+                        replacements[key]['model_reassessment_history'] = [
+                            *previous_item.get('model_reassessment_history', []),
+                            {**previous_item.get('model_credit', {field: previous_item.get(field)
+                                for field in ('status', 'rationale', 'points_earned')}),
+                             'evidence': previous_item.get('evidence')},
+                        ]
                 next_branches = candidate.get('branch_answers', raw.get('branch_answers', {}))
                 if program == 'DEBT':
-                    previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration)
-                    next_answers = validate_debt_branch_answers(next_branches, metadata.get('timestamp_segments') or [], timeline_duration)
+                    previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
+                    next_answers = validate_debt_branch_answers(next_branches, metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
                     next_branches = dict(next_branches) if isinstance(next_branches, dict) else {}
                     for field, previous in previous_answers.items():
                         if previous['value'] == 'unknown':
@@ -986,6 +997,7 @@ def grade_program_call(
                 candidate["criteria"],
                 metadata.get("timestamp_segments") or [],
                 timeline_duration,
+                transcript=transcript,
             )
 
             if program in {"DEBT", "IDRDEBT"}:
@@ -999,13 +1011,24 @@ def grade_program_call(
                     if not error.startswith(optional_error_prefix)
                 ]
 
+            weights = {criterion.criterion_id: criterion.points for criterion in profile.criteria}
+            for item in candidate["criteria"]:
+                if str(item.get("status") or "").lower() in {"pass", "partial", "fail"}:
+                    weight = weights[item["criterion_id"]]
+                    if question_credit({**item, "points": weight})[0] == "review_required":
+                        validation_errors.append(
+                            f"{item['criterion_id']}:invalid_earned_points; "
+                            f"Points weight is {weight}; submit a consistent finite earned value "
+                            f"from 0 to {weight}, or null with review_required."
+                        )
+
             raw = candidate
             repair_ids = {error.split(':', 1)[0] for error in validation_errors}
             repair_ids.update(x['criterion_id'] for x in candidate['criteria']
                               if str(x.get('status') or '').lower() == 'review_required')
             if program == 'DEBT':
                 verified_branches = validate_debt_branch_answers(candidate.get('branch_answers'),
-                    metadata.get('timestamp_segments') or [], timeline_duration)
+                    metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
                 enrollment = verified_branches['current_enrollment']['value']
                 missing_branch = (enrollment == 'unknown'
                     or (enrollment == 'yes' and verified_branches['comparison_interest']['value'] == 'unknown')
@@ -1041,6 +1064,39 @@ def grade_program_call(
             "Grading response did not contain usable criteria"
         )
 
+    return score_program_decisions(
+        transcript, metadata, raw, program=program,
+        call_type=call_type, confidence=confidence,
+    )
+
+
+def score_program_decisions(
+    transcript: str, metadata: dict, raw: dict, *, program: str,
+    call_type: str = "COMPLETE_CALL", confidence: float = 1.0,
+) -> dict:
+    """Validate and score supplied decisions; never call a model or persist data.
+
+    Decision provenance belongs to the caller. Local transcript adjudications
+    must retain their original grade and identify the reviewer and sources.
+    """
+    from copy import deepcopy
+    metadata = dict(metadata or {})
+    raw = deepcopy(raw)
+    if program not in PROFILES:
+        raise ValueError("A known calibration profile is required.")
+    if (call_type != "COMPLETE_CALL" or metadata.get("audio_usable") is False
+            or metadata.get("recording_incomplete") is True
+            or metadata.get("transcript_complete") is False
+            or metadata.get("transcript_segment_text_missing")
+            or str(metadata.get("transcript_status") or "").lower() in
+               {"incomplete", "missing", "failed", "error"}):
+        raise ValueError("Only complete, gradable source calls can be rescored.")
+    if not isinstance(raw, dict) or not isinstance(raw.get("criteria"), list):
+        raise ValueError("Supplied decisions require a criteria array.")
+    profile = PROFILES[program]
+    timeline_duration = metadata.get("combined_timeline_seconds")
+    if timeline_duration is None:
+        timeline_duration = metadata.get("audio_duration_seconds")
     validate_criterion_ids(raw["criteria"], profile)
 
     branch_answers: dict[str, dict] = {}
@@ -1050,12 +1106,16 @@ def grade_program_call(
             raw.get("branch_answers"),
             metadata.get("timestamp_segments") or [],
             timeline_duration,
+            transcript=transcript,
         )
 
     supplied: dict[str, dict] = {
         item["criterion_id"]: item
         for item in raw["criteria"]
     }
+    for supplied_item in supplied.values():
+        supplied_item.setdefault('model_credit', {key: supplied_item.get(key)
+            for key in ('status', 'rationale', 'points_earned')})
 
     if program in {"DEBT", "IDRDEBT"}:
         _apply_debt_overrides(
@@ -1227,6 +1287,7 @@ def grade_program_call(
             }],
             metadata.get("timestamp_segments") or [],
             timeline_duration,
+            transcript=transcript,
         )
 
         validated_item: dict = validated[0]
@@ -1240,6 +1301,18 @@ def grade_program_call(
         if validated_item is not before_rule and validated_item.get('status') == 'pass':
             validated_item['decision_support_status'] = 'rule_verified'
             validated_item['hold_reasons'] = [r for r in validated_item.get('hold_reasons', []) if r.get('code') != 'model_uncertainty']
+            if (before_rule.get('status') in {'fail', 'review_required'}
+                    and before_rule.get('points_earned') in (None, 0)
+                    and not validated_item.get('scoring_conflict')):
+                validated_item['rule_credit_adjustment'] = {
+                    'original_status': before_rule.get('status'),
+                    'original_points_earned': before_rule.get('points_earned'),
+                    'points_earned': criterion.points,
+                    'rule_code': validated_item['rule_validation']['code'],
+                    'calibration_version': profile.version,
+                    'reason': 'The independently supported deterministic rule establishes completion; this is a new rule decision, not a location-only award.',
+                }
+                validated_item['points_earned'] = criterion.points
 
         optional_timeline: bool = (
             program in {"DEBT", "IDRDEBT"}
@@ -1432,7 +1505,7 @@ def grade_program_call(
         "model_name": QA_MODEL,
         "grading_track": "program_calibration",
         "loan_type": program.title(),
-        "grading_version": "timestamp-evidence-v1",
+        "grading_version": "transcript-evidence-optional-timestamps-v1",
         "timestamp_source": (
             metadata.get("timestamp_source")
             or "stored_whisper_segments"

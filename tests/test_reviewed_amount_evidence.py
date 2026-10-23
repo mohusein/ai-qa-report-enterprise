@@ -73,7 +73,11 @@ def test_value_qualifier_units_and_arithmetic_changes_are_not_formatting(quote):
 def test_amount_requires_reviewed_source_question_and_complete_unqualified_reply(index, change):
     source = turns()
     source[index].update(change)
-    assert validate(segments=source)[1] == "excerpt_mismatch"
+    result, error = validate(segments=source)
+    if set(change) <= {"start", "end"}:
+        assert error is None and result["timestamp_verified"] is False
+    else:
+        assert error == "excerpt_mismatch"
 
 
 def test_unreviewed_or_different_agent_cannot_echo_amount():
@@ -143,8 +147,12 @@ def test_indexed_amount_does_not_discard_invalid_model_anchors(change):
 ])
 def test_indexed_amount_preserves_source_role_timing_and_qualifier_checks(index, change):
     source = turns(); source[index].update(change)
-    assert validate(segments=source, turn_index=1, question_turn_index=0,
-                    question_excerpt=source[0]['text'])[1]
+    result, error = validate(segments=source, turn_index=1, question_turn_index=0,
+                             question_excerpt=source[0]['text'])
+    if set(change) <= {'start', 'end'}:
+        assert error is None and result['timestamp_verified'] is False
+    else:
+        assert error == 'excerpt_mismatch'
 
 def leadin_exchange():
     source = turns()
@@ -175,7 +183,11 @@ def test_fragmented_agent_leadin_requires_following_indexed_reviewed_exchange():
 ])
 def test_fragmented_leadin_preserves_whole_turn_role_source_and_timing(change):
     source, item = leadin_exchange(); source[0].update(change)
-    assert validate_criterion_evidence(item, source, 200)[1]
+    result, error = validate_criterion_evidence(item, source, 200)
+    if set(change) <= {'start', 'end'}:
+        assert error is None and result['timestamp_verified'] is False
+    else:
+        assert error == 'excerpt_mismatch'
 
 
 def test_fragmented_leadin_cannot_bind_without_indexed_numeric_reply():

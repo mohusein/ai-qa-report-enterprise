@@ -256,8 +256,8 @@ def process_regrade_batch(limit: int = 1, *, job_id: int | None = None) -> dict:
                     raise RegradeNoLongerEligible('group_busy')
                 source_before = _source_fingerprint(conn, row['call_group_id'])
                 transcript, _, metadata = combined_group_transcript(conn, row["call_group_id"])
-                if not metadata.get("timestamp_segments"):
-                    raise RuntimeError("No stored Whisper segment timestamps are available; retranscription is required")
+                if not transcript or not transcript.strip():
+                    raise RuntimeError("No stored transcript text is available for evidence-based regrading")
                 original = _dict(current)
                 conn.commit()
                 from grading_budget import Budget, bounded_grading

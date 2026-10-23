@@ -171,7 +171,7 @@ def test_weight_prompt_and_provenance_survive_persistence(monkeypatch, tmp_path)
     prompt = _prompt(PROFILE, 'Synthetic source', {'timestamp_segments': source(['Synthetic source'])}, 'COMPLETE_CALL')
     assert f'Version: {PROFILE.version}' in prompt
     for criterion in PROFILE.criteria:
-        assert f'- {criterion.criterion_id} [{criterion.severity}]\n  Points: {criterion.points}\n' in prompt
+        assert f'- {criterion.criterion_id} [{criterion.severity}]\n  Points weight: {criterion.points}\n' in prompt
     result = pipeline(monkeypatch, missing_answer=True)
     monkeypatch.setattr(db, 'DB_PATH', tmp_path / 'contract.db')
     db.init_db()
