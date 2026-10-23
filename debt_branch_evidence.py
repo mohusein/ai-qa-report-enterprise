@@ -38,6 +38,12 @@ def _answer_value(field, question, reply):
             subject = r"\b(?:are you|you're|you are) (?:currently |still )?"
             current = bool(re.search(subject + r'(?:making|paying) (?:your |the )?minimum payments?\b|'
                                      + subject + r'(?:current|up to date) (?:on|with) (?:your |the )?payments?\b', question))
+            # A bounded colloquial single question can omit "are". Require
+            # the entire form so why/alternative/qualified questions cannot use it.
+            current = current or bool(re.fullmatch(
+                r"(?:okay )?you (?:currently |still )?(?:making|paying) "
+                r"(?:your |the )?(?:current )?minimum payments?"
+                r"(?: on (?:the )?[0-9]+(?:[,.][0-9]+)* (?:in (?:the )?)?credit cards?)?", question))
             behind = bool(re.search(subject + r'(?:a little )?behind\b', question))
             if current and not behind:
                 # "No" to minimum payments could mean paying more, rather than behind.
