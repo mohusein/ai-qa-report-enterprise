@@ -78,7 +78,7 @@ def test_payment_branch_conflict_is_not_overridden():
 
 
 def test_policy_prompt_keeps_missing_disclosures_and_evidence_uncertainty():
-    assert PROFILE.version.endswith('-v6')
+    assert PROFILE.version.endswith('-v7-question-credit')
     assert sum(c.points for c in PROFILE.criteria)==100
     _,metadata,_=example('payments')
     prompt=_prompt(PROFILE,'synthetic',metadata,'COMPLETE_CALL')

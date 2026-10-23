@@ -54,8 +54,7 @@ def metadata(program):
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
             "text": (
                 "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
-                "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
-                "My next step is to bring the specialist on to go over your options."
+                "The agent gave an incorrect answer."
             ),
         }, {
             "start": 20, "end": 24, "speaker": "Customer", "speaker_role": "customer",
@@ -176,7 +175,10 @@ def test_completed_transfer_outranks_callback_contingency(monkeypatch):
     )
     result = calibration.grade_program_call(transcript, metadata("DEBT"))
     assert result["call_type"] == "COMPLETE_CALL"
-    assert result["overall_status"] == "PASS"
+    # This classification fixture has no located agent qualification questions.
+    # Transfer classification permits grading but cannot invent enquiry credit.
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["is_gradable"] is True
 
 
 def test_callback_without_completed_transfer_remains_not_applicable(monkeypatch):
@@ -240,7 +242,7 @@ def test_debt_profile_is_consumer_relief_type_29_replacement():
     profile = PROFILES["DEBT"]
     ids = {criterion.criterion_id for criterion in profile.criteria}
     assert profile.source_name == "Consumer Relief Group DEBT Script (type 29)"
-    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-10-22-v6"
+    assert profile.version == "DEBT-CONSUMER-RELIEF-2026-10-23-v7-question-credit"
     assert {
         "DEBT_INTRO_IDENTITY", "DEBT_STATE_VERIFIED", "DEBT_CURRENT_ENROLLMENT",
         "DEBT_COMPARE_INTEREST", "DEBT_CREDIT_CARD_AMOUNT",
