@@ -149,9 +149,11 @@ def _prompt(
     call_type: str,
 ) -> str:
     segments_json: str = json.dumps(
-        [dict(segment, segment_index=index, turn_index=index) for index, segment in
+        [dict({key: value for key, value in segment.items() if key != 'words'},
+              segment_index=index, turn_index=index) for index, segment in
          enumerate(metadata.get("timestamp_segments") or [])],
         default=str,
+        separators=(',', ':'),
     )
 
     segments = metadata.get("timestamp_segments") or []
@@ -748,7 +750,7 @@ def validate_debt_branch_answers(
                                       rationale=failure.get("evidence_validation_reason") or "The branch evidence could not be validated.")
                     if not errors and validated:
                         from debt_branch_evidence import source_reply_supports_branch
-                        if not source_reply_supports_branch(field, value, validated[0]["evidence"]):
+                        if not source_reply_supports_branch(field, value, validated[0]["evidence"], segments):
                             errors = ["branch_reply_interpretation_unresolved"]
                             answer.update(validation_code=errors[0],
                                           rationale="The located customer reply does not establish the declared branch answer.")
@@ -903,9 +905,17 @@ def grade_program_call(
     while attempt < 2 and not grading_complete:
         attempt += 1
 
+        from grading_budget import can_request
+        if raw is not None and not can_request(options):
+            # Optional repair must retain the first usable response. Normal
+            # scoring still withholds decisions for its unresolved criteria.
+            break
+
         response: Any = get_openai_client().chat.completions.create(
             **options
         )
+        from engine import record_provider_usage
+        record_provider_usage(response, metadata)
 
         content: str = response.choices[0].message.content or ""
 
@@ -1057,6 +1067,18 @@ def grade_program_call(
         transcript, metadata, raw, program=program,
         call_type=call_type, confidence=confidence,
     )
+
+
+def _branch_hold_audit(item: dict) -> dict:
+    """Retain a supplied decision before a branch hold removes scoring evidence."""
+    held = {**item, "evidence": [],
+            "unverified_evidence": item.get("unverified_evidence", item.get("evidence"))}
+    original_status = item.get("status") or item.get("result")
+    normalized = str(original_status or "").strip().lower().replace(" ", "_")
+    if normalized in {"pass", "partial", "fail", "not_applicable", "review_required"}:
+        held.setdefault("pre_validation_status", original_status)
+        held.setdefault("original_evidence", item.get("evidence"))
+    return held
 
 
 def score_program_decisions(
@@ -1220,9 +1242,7 @@ def score_program_decisions(
                               ["payment_status"])
             blockers = {field: branch_answers[field] for field in blocked_fields}
             item = {
-                **item,
-                "unverified_evidence": item.get("evidence"),
-                "evidence": [],
+                **_branch_hold_audit(item),
                 "branch_blockers": blockers,
                 "rationale": "The required branch answer could not be verified. Conditional applicability is pending: " + "; ".join(
                     field.replace("_", " ") + ": " + proof["rationale"]

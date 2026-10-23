@@ -632,12 +632,56 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         segment_number: int = (
                 row["segment_order"] or row["segment_number"] or index
         )
-        rendered, segment_duration = _timestamped_transcript(row, recording_offset)
+        try:
+            source_metadata: Any = json.loads(
+                row["metadata_json"] or "{}"
+            )
+
+            if not isinstance(source_metadata, dict):
+                raise ValueError("Recording metadata must be an object")
+
+            raw_duration: Any = source_metadata.get(
+                "audio_duration_seconds"
+            )
+
+            if isinstance(raw_duration, bool):
+                raise ValueError("Recording duration cannot be boolean")
+
+            audio_duration: float = float(raw_duration)
+
+        except (TypeError, ValueError, OverflowError):
+            audio_duration = None
+
+        if audio_duration is None or not math.isfinite(audio_duration) or audio_duration <= 0:
+            # Recover from the recording itself, never a speech endpoint or dialer
+            # call duration. Do not mutate ingestion metadata during a grade read.
+            from audio_validation import AudioValidationError, probe_audio_format
+            try:
+                audio_duration = probe_audio_format(row['local_path']).duration_seconds
+            except (AudioValidationError, TypeError, ValueError, OSError) as exc:
+                raise ValueError(
+                    f"Full audio duration is unavailable for recording {recording_id}; "
+                    "recover the recording before grading."
+                ) from exc
+
         try:
             stored_segments = json.loads(row['transcription_segments_json'] or '[]')
         except (TypeError, json.JSONDecodeError):
             stored_segments = []
         canonical_stored = canonicalize_segments(stored_segments)
+        # Whisper boundaries use 20 ms frames. Permit only the existing half-
+        # second tolerance plus one frame, clipping the endpoint to actual audio.
+        # Larger overruns or speech starting beyond EOF remain a hard failure.
+        for stored in canonical_stored:
+            end = stored['end_seconds']
+            if end > audio_duration:
+                if end > audio_duration + 0.52 or stored['start_seconds'] >= audio_duration:
+                    raise ValueError(f"Transcript timestamps exceed the audio duration for recording {recording_id}")
+                stored['end_seconds'] = audio_duration
+                stored['audio_boundary_clipped_seconds'] = end - audio_duration
+        rendered_row = dict(row)
+        rendered_row['transcription_segments_json'] = json.dumps(canonical_stored)
+        rendered, segment_duration = _timestamped_transcript(rendered_row, recording_offset)
         for stored in canonical_stored:
             local_start: float | None = None
             local_end: float | None = None
@@ -671,6 +715,8 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
                     combined_segments.append({
                         **({"speaker_role_reviewed": stored["speaker_role_reviewed"]}
                            if "speaker_role_reviewed" in stored else {}),
+                        **({"audio_boundary_clipped_seconds": stored["audio_boundary_clipped_seconds"]}
+                           if "audio_boundary_clipped_seconds" in stored else {}),
                         "ingestion_id": row["ingestion_id"],
                         "recording_id": recording_id,
                         "start": recording_offset + local_start,
@@ -702,34 +748,6 @@ def combined_group_transcript(conn, call_group_id: str) -> tuple[str, list, dict
         )
 
 
-
-        try:
-            source_metadata: Any = json.loads(
-                row["metadata_json"] or "{}"
-            )
-
-            if not isinstance(source_metadata, dict):
-                raise ValueError("Recording metadata must be an object")
-
-            raw_duration: Any = source_metadata.get(
-                "audio_duration_seconds"
-            )
-
-            if isinstance(raw_duration, bool):
-                raise ValueError("Recording duration cannot be boolean")
-
-            audio_duration: float = float(raw_duration)
-
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError(
-                f"Full audio duration is unavailable for "
-                f"recording {recording_id}; timestamps cannot be combined."
-            ) from exc
-
-        if not math.isfinite(audio_duration) or audio_duration <= 0:
-            raise ValueError(
-                f"Invalid audio duration for recording {recording_id}"
-            )
 
         if segment_duration > audio_duration + 0.5:
             raise ValueError(

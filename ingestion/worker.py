@@ -178,14 +178,8 @@ def evaluate_routed_call(engine: QAEngine, transcript: str, metadata: dict[str, 
 
 
 def retryable_grading_error(exc: Exception) -> bool:
-    import httpx
-    from openai import APIConnectionError, APIStatusError
-    if isinstance(exc, (TimeoutError, ConnectionError, httpx.TimeoutException,
-                        httpx.NetworkError, APIConnectionError)):
-        return True
-    return isinstance(exc, APIStatusError) and (
-        exc.status_code in {408, 429} or exc.status_code >= 500
-    )
+    from provider_reliability import retryable_provider_error
+    return retryable_provider_error(exc)
 
 
 def recording_failure_result(

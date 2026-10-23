@@ -99,3 +99,88 @@ def test_located_long_customer_branch_statement_remains_usable():
                    recording_id='recording', ingestion_id=1)]
     supplied = dict(value='no', evidence=[dict(excerpt=source[0]['text'], segment_index=0)])
     assert validate_debt_branch_answers({'current_enrollment': supplied}, source, 10)['current_enrollment']['value'] == 'no'
+
+
+@pytest.mark.parametrize('field,question,reply,declared,expected', [
+    ('current_enrollment', 'Are you currently enrolled in a debt relief program?', 'No.', 'no', 'no'),
+    ('current_enrollment', 'Are you currently enrolled in a debt relief program?', 'No.', 'yes', 'unknown'),
+    ('current_enrollment', 'Are you currently enrolled in a debt relief program?', 'Yes.', 'no', 'unknown'),
+    ('current_enrollment', 'Are you not enrolled in a debt relief program?', 'No.', 'no', 'unknown'),
+    ('current_enrollment', 'Are you currently enrolled in a debt relief program?', 'No, but I applied.', 'no', 'unknown'),
+    ('comparison_interest', 'Would you be interested in comparing providers?', 'Yes.', 'no', 'unknown'),
+    ('payment_status', 'Are you making minimum payments or are you behind?', 'More than minimum.', 'behind', 'unknown'),
+])
+@pytest.mark.parametrize('timed', [True, False])
+def test_reviewed_reply_location_never_proves_a_contradictory_branch(field, question, reply, declared, expected, timed):
+    source = turns(question, reply)
+    if not timed:
+        for turn in source:
+            turn.pop('start')
+            turn.pop('end')
+    supplied = dict(value=declared, evidence=[dict(excerpt=reply, turn_index=1,
+        question_turn_index=0, question_excerpt=question)])
+    before = copy.deepcopy((source, supplied))
+    result = validate_debt_branch_answers({field: supplied}, source, 30)[field]
+    assert result['value'] == expected
+    assert (source, supplied) == before
+    if expected == 'unknown':
+        assert result['evidence'] == []
+        assert result['validation_code'] == 'branch_reply_interpretation_unresolved'
+        assert result['unverified_evidence'] == supplied['evidence']
+
+
+@pytest.mark.parametrize('field,statement,declared,expected', [
+    ('current_enrollment', 'I am not currently enrolled in a debt relief program.', 'no', 'no'),
+    ('current_enrollment', 'I am not currently enrolled in a debt relief program.', 'yes', 'unknown'),
+    ('current_enrollment', 'I am currently enrolled in a debt relief program.', 'yes', 'yes'),
+    ('current_enrollment', 'I am currently enrolled in a debt relief program.', 'no', 'unknown'),
+    ('current_enrollment', 'I\u2019m currently not enrolled in any debt settlement program.', 'no', 'no'),
+    ('current_enrollment', 'I am not enrolled in a debt relief program but I applied yesterday.', 'no', 'unknown'),
+    ('current_enrollment', 'I think I am enrolled in a debt relief program.', 'yes', 'unknown'),
+    ('current_enrollment', 'I have twelve thousand dollars in credit card debt.', 'no', 'unknown'),
+    ('comparison_interest', 'I am interested in comparing providers.', 'yes', 'yes'),
+    ('comparison_interest', 'I am interested in comparing providers.', 'no', 'unknown'),
+    ('comparison_interest', "I'm not interested in comparing providers.", 'no', 'no'),
+    ('comparison_interest', "I'm not interested in comparing providers.", 'yes', 'unknown'),
+    ('payment_status', 'I am current on my payments.', 'current', 'current'),
+    ('payment_status', 'I am current on my payments.', 'behind', 'unknown'),
+    ('payment_status', 'I am behind on my payments.', 'behind', 'behind'),
+    ('payment_status', 'I am behind on my payments.', 'current', 'unknown'),
+    ('payment_status', 'I am paying more than the minimum payments.', 'current', 'current'),
+    ('payment_status', 'I am current on my mortgage payments.', 'current', 'unknown'),
+])
+def test_long_customer_branch_evidence_requires_an_explicit_supported_statement(field, statement, declared, expected):
+    source = [dict(text=statement, start=1, end=5, speaker_role='customer', speaker_id='c',
+                   recording_id='r', ingestion_id=7)]
+    supplied = dict(value=declared, evidence=[dict(excerpt=statement, segment_index=0)])
+    result = validate_debt_branch_answers({field: supplied}, source, 30)[field]
+    assert result['value'] == expected
+    if expected == 'unknown':
+        assert result['evidence'] == [] and result['unverified_evidence'] == supplied['evidence']
+
+
+@pytest.mark.parametrize('second', ['I have a steady income.', 'I am currently enrolled in a debt relief program.'])
+def test_unrelated_customer_text_cannot_authorize_agent_branch_or_resolve_contradictions(second):
+    source = [dict(text='I am not currently enrolled in a debt relief program.', start=1, end=4,
+                   speaker_role='agent' if second == 'I have a steady income.' else 'customer',
+                   speaker_id='a', recording_id='r', ingestion_id=7),
+              dict(text=second, start=5, end=8, speaker_role='customer', speaker_id='c',
+                   recording_id='r', ingestion_id=7)]
+    supplied = dict(value='no', evidence=[dict(excerpt=turn['text'], segment_index=i)
+                                        for i, turn in enumerate(source)])
+    result = validate_debt_branch_answers({'current_enrollment': supplied}, source, 30)['current_enrollment']
+    assert result['value'] == 'unknown' and result['evidence'] == []
+
+
+@pytest.mark.parametrize('indexed', [True, False])
+@pytest.mark.parametrize('suffix', [', but I applied yesterday.', ' except I enrolled last week.', ' and I am not sure.'])
+def test_explicit_statement_fragment_cannot_remove_customer_qualification(indexed, suffix):
+    excerpt = 'I am not currently enrolled in a debt relief program'
+    source = [dict(text=excerpt + suffix, start=1, end=5, speaker_role='customer', speaker_id='c',
+                   recording_id='r', ingestion_id=7)]
+    quote = dict(excerpt=excerpt)
+    if indexed:
+        quote['segment_index'] = 0
+    supplied = dict(value='no', evidence=[quote])
+    result = validate_debt_branch_answers({'current_enrollment': supplied}, source, 30)['current_enrollment']
+    assert result['value'] == 'unknown' and result['evidence'] == []

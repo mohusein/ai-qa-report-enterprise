@@ -57,13 +57,69 @@ def reviewed_branch_answer(field, supplied, segments, duration):
             'validation_code': 'reviewed_branch_exchange', 'validation_status': 'verified'}
 
 
-def source_reply_supports_branch(field, value, evidence):
-    """A located short reply still has to mean the declared branch answer."""
-    replies = [quote for quote in evidence
-               if quote.get('evidence_match_method') == 'source_question_reply']
-    # Location alone is not evidence that the customer supplied a branch answer.
-    # Unknown, agent and specialist voices cannot authorize conditional exclusions.
-    if not any(quote.get('speaker_role') in {'customer', 'homeowner'} for quote in evidence):
-        return False
-    return all(_answer_value(field, (quote.get('question_context') or {}).get('excerpt'),
-                             quote.get('excerpt')) == value for quote in replies)
+def _statement_value(field, statement):
+    """Recognize explicit self-reports only; no answer is inferred by absence."""
+    statement = _spoken(statement)
+    identity = r"i(?: am|'m) "
+    if field == 'current_enrollment':
+        program = r"enrolled in (?:a |any |the )?debt (?:relief |settlement )?program"
+        if re.fullmatch(identity + r"(?:currently )?" + program, statement):
+            return 'yes'
+        if re.fullmatch(identity + r"(?:not (?:currently )?|currently not )" + program, statement):
+            return 'no'
+    elif field == 'comparison_interest':
+        comparison = r"interested in comparing (?:debt relief )?providers?"
+        if re.fullmatch(identity + comparison, statement):
+            return 'yes'
+        if re.fullmatch(identity + 'not ' + comparison, statement):
+            return 'no'
+    elif field == 'payment_status':
+        if re.fullmatch(identity + r"current on (?:my )?payments", statement):
+            return 'current'
+        if re.fullmatch(identity + r"behind on (?:my )?payments", statement):
+            return 'behind'
+        if re.fullmatch(identity + r"(?:making|paying) (?:more than (?:the )?)?minimum payments", statement):
+            return 'current'
+    return None
+
+
+def _whole_statement(quote, segments):
+    """Do not let an excerpt remove a qualifier from its source sentence."""
+    index = quote.get('segment_index')
+    candidates = ([segments[index]] if type(index) is int and 0 <= index < len(segments)
+                  else segments if index is None else [])
+    words = _spoken(quote.get('excerpt'))
+    matching = []
+    for turn in candidates:
+        if (not isinstance(turn, dict)
+                or turn.get('speaker_role') != quote.get('speaker_role')
+                or turn.get('speaker_id') != quote.get('speaker_id')
+                or (turn.get('ingestion_id'), turn.get('recording_id')) !=
+                   (quote.get('ingestion_id'), quote.get('recording_id'))):
+            continue
+        text = str(turn.get('text') or '')
+        if f' {words} ' in f' {_spoken(text)} ':
+            matching.append(words in [_spoken(sentence) for sentence in re.split(r'[.!?]+', text)])
+    return bool(matching) and all(matching)
+
+
+def source_reply_supports_branch(field, value, evidence, segments):
+    """Require customer words establishing this branch, not just a location."""
+    interpreted = []
+    for quote in evidence:
+        if quote.get('speaker_role') not in {'customer', 'homeowner'}:
+            continue
+        if quote.get('evidence_match_method') in {'source_question_reply', 'reviewed_question_reply'}:
+            answer = _answer_value(field, (quote.get('question_context') or {}).get('excerpt'),
+                                   quote.get('excerpt'))
+            if answer is None:
+                return False
+        else:
+            answer = _statement_value(field, quote.get('excerpt'))
+            if answer is not None and not _whole_statement(quote, segments):
+                return False
+        if answer is not None:
+            interpreted.append(answer)
+    # Unrelated customer text, a model rationale, and agent statements cannot
+    # establish applicability. Contradictory supported answers remain unresolved.
+    return bool(interpreted) and all(answer == value for answer in interpreted)

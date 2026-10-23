@@ -124,10 +124,10 @@ def probe_audio_format(source_path: str | Path) -> AudioProbe:
     ]
     try:
         completed = subprocess.run(
-            command, check=True, capture_output=True, text=True
+            command, check=True, capture_output=True, text=True, timeout=30
         )
         payload = json.loads(completed.stdout)
-    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         raise AudioValidationError("Audio could not be inspected by FFprobe") from exc
     if not isinstance(payload, dict):
         raise AudioValidationError("FFprobe returned an invalid response")
