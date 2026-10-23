@@ -93,7 +93,7 @@ class RegradeControlsTests(unittest.TestCase):
         conn.execute("UPDATE RegradeItems SET status='processing',updated_at='2000-01-01' WHERE job_id=?", (old["job_id"],))
         conn.commit(); conn.close()
         new = self.start_job()
-        with patch.object(regrade, "combined_group_transcript", return_value=("text", [], {})):
+        with patch.object(regrade, "combined_group_transcript", return_value=("", [], {})):
             stats = regrade.process_regrade_batch(limit=1, job_id=new["job_id"])
         self.assertEqual(stats["failed"], 1)
         self.assertEqual(regrade.job_status(old["job_id"])["counts"], {"processing": 2})
