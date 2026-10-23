@@ -157,4 +157,9 @@ def test_grading_pipeline_does_not_withhold_score_for_locatable_live_answers(mon
             if criterion["criterion_id"] in {"DEBT_UNSECURED_LOAN_AMOUNT", "DEBT_INCOME", "DEBT_DISQUALIFICATION_ACCURACY"}:
                 assert criterion["status"] == "pass" and criterion["evidence_verified"] is True
     else:
-        assert result["overall_status"] == "REVIEW_REQUIRED" and result["score"] is None
+        # Explicit whole-answer indexes retain the exact adjacent source question.
+        assert result["overall_status"] == "PASS" and result["score"] == 100
+        for cid, expected in [("DEBT_UNSECURED_LOAN_AMOUNT", source[0]["text"]), ("DEBT_INCOME", source[2]["text"])]:
+            quotes = next(c for c in result["criteria"] if c["criterion_id"] == cid)["evidence"]
+            assert any((q.get("question_context") or q).get("excerpt") == expected
+                       and (q.get("question_context") or q).get("speaker_role") == "agent" for q in quotes)
