@@ -9,6 +9,9 @@ under review. It never assigns customer roles or changes source transcripts.
 If an independently verified question repairs an omission decision, the resolved
 omission warning is removed from the passing result and retained with the prior
 decision's evidence-validation diagnostics.
+Repeated scoring preserves that original repair audit rather than replacing it
+with the later passing decision. A new explicit adjudication remains a separate
+decision with its own provenance.
 Questions split across up to eight adjacent same-source agent turns use the
 existing indexed-span validator. Every contributing turn must be authorized;
 known clock gaps greater than fifteen seconds cannot be joined into a question.
@@ -35,8 +38,12 @@ The contextual fallback resolves unknown or missing enrollment answers using
 stored customer facts. It cannot replace an explicitly declared answer whose
 citations fail validation, erase malformed citations, or resolve conflicting
 customer statements. Accepted model answers are also checked against conflicting
-customer context. Future intent, historical enrollment, staff assumptions,
-script progression, and transfers do not establish current enrollment. Unknown
+customer context. Customer clarification questions and qualifications in the complete source
+sentence cannot be turned into enrollment facts by selecting a shorter quote.
+Complete unqualified sentences remain usable within longer or split source
+turns, and contradictory source statements remain unresolved. Future intent,
+historical enrollment, staff assumptions, script progression, and transfers do
+not establish current enrollment. Unknown
 or explicitly unauthorized roles remain unresolved.
 
 Conditional questions and path accuracy use the established customer answer,

@@ -119,9 +119,14 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
         if proof:
             result = _semantic_pass(item, proof['evidence'], 'enrollment_question_asked',
                 'The agent asked about current debt-relief enrollment. The customer enrollment answer and conditional path are evaluated separately.')
-            result['model_decision']['evidence_validation'] = {key: item[key] for key in (
-                'original_evidence', 'unverified_evidence', 'evidence_validation_code',
-                'evidence_validation_reason', 'evidence_validation_details', 'hold_reasons') if key in item}
+            if (item.get('rule_validation', {}).get('code') == 'enrollment_question_asked'
+                    and isinstance(item.get('model_decision'), dict)):
+                from copy import deepcopy
+                result['model_decision'] = deepcopy(item['model_decision'])
+            else:
+                result['model_decision']['evidence_validation'] = {key: item[key] for key in (
+                    'original_evidence', 'unverified_evidence', 'evidence_validation_code',
+                    'evidence_validation_reason', 'evidence_validation_details', 'hold_reasons') if key in item}
             for key in ('evidence_contract_version', 'evidence_location_status', 'role_authority_status',
                         'decision_support_status', 'evidence_source', 'timestamp_verified', 'timestamp_warning'):
                 if key in proof:

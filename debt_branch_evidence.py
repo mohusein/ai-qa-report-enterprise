@@ -24,12 +24,58 @@ def enrollment_question(text):
 
 
 def _enrollment_statement(text):
+    if '?' in str(text or ''):
+        return None
     text = _spoken(text)
     if re.fullmatch(r"i(?: am|'m) not (?:currently |already )?(?:enrolled in|in|using) (?:a|any) debt relief program", text):
         return 'no'
     if re.fullmatch(r"i(?: am|'m) (?:currently |already |still )?(?:enrolled in|in|using) (?:a|an existing|another) debt relief program", text):
         return 'yes'
     return None
+
+
+def _enrollment_source_values(text):
+    """Read complete source sentences, retaining questions and qualifications."""
+    sentences = re.findall(r'[^.!?]+[.!?]?', str(text or ''))
+    values = set()
+    for index, sentence in enumerate(sentences):
+        value = _enrollment_statement(sentence)
+        if value is None:
+            continue
+        # A following qualification/correction cannot be cropped away either.
+        following = _spoken(sentences[index + 1]) if index + 1 < len(sentences) else ''
+        if re.match(r"(?:if|unless|but|however|actually|except|only|maybe)\b", following):
+            continue
+        values.add(value)
+    return values
+
+
+def _enrollment_citation_supported(quote, segments):
+    """A selected declaration must remain true in its complete stored turn."""
+    value = _enrollment_statement(quote.get('excerpt'))
+    if value is None:
+        return False
+    index = quote.get('segment_index', quote.get('turn_index'))
+    if type(index) is int:
+        end = quote.get('end_segment_index', index)
+        if type(end) is not int or not 0 <= index <= end < len(segments):
+            return False
+        source = ' '.join(str(t.get('text') or '') for t in segments[index:end + 1])
+    else:
+        from evidence_timestamps import locate_segment_excerpt, _text_order_segments
+        ordered = _text_order_segments(segments, '')
+        matches = []
+        for start, turn in enumerate(segments):
+            if not all(turn.get(k) == quote.get(k) for k in ('ingestion_id', 'recording_id', 'speaker_id')):
+                continue
+            located = locate_segment_excerpt({'segment_index': start, 'excerpt': quote.get('excerpt')}, ordered, None)
+            if located:
+                end = located[0].get('end_segment_index', start)
+                matches.append(' '.join(str(t.get('text') or '') for t in segments[start:end + 1]))
+        if len(matches) != 1:
+            return False
+        source = matches[0]
+    return _enrollment_source_values(source) == {value}
 
 
 def enrollment_question_proof(segments, duration):
@@ -62,9 +108,11 @@ def enrollment_question_proof(segments, duration):
 
 def _contextual_enrollment(question, reply):
     """A customer's current program/account context can answer enrollment."""
+    if '?' in str(reply or ''):
+        return None
     asked = enrollment_question(question)
-    question, reply = _spoken(question), _spoken(reply)
     explicit = _enrollment_statement(reply)
+    question, reply = _spoken(question), _spoken(reply)
     if explicit:
         return explicit
     if asked:
@@ -120,13 +168,14 @@ def contextual_enrollment_answer(segments, duration):
             continue
         if not any(turn.get(k) not in (None, '') for k in ('ingestion_id', 'recording_id')):
             continue
-        value = _enrollment_statement(turn.get('text'))
+        values = _enrollment_source_values(turn.get('text'))
         entries = [{'segment_index': index, 'excerpt': turn.get('text')}]
-        if value is None and index:
+        if not values and index:
             context = _enrollment_context_before(segments, index, duration)
             if context is None:
                 continue
             question_index, question_text, value = context
+            values = {value}
             # Include short replies in conflict reconciliation only through
             # the existing independently reviewed, timed exchange gate.
             if len(_spoken(turn.get('text')).split()) < 3:
@@ -137,12 +186,12 @@ def contextual_enrollment_answer(segments, duration):
                 entries = [reviewed]
             else:
                 entries.insert(0, {'segment_index': question_index, 'excerpt': question_text})
-        if value is None:
+        if not values:
             continue
         proof, error = validate_criterion_evidence({'status': 'pass', 'evidence': entries}, segments, duration)
         if error or not credit_authorized(proof):
             continue
-        candidates.append((value, proof['evidence']))
+        candidates.extend((value, proof['evidence']) for value in values)
     if not candidates:
         return None
     if len({value for value, _ in candidates}) != 1:
@@ -157,6 +206,8 @@ def contextual_enrollment_answer(segments, duration):
 
 def _answer_value(field, question, reply):
     if field == 'current_enrollment':
+        if '?' in str(reply or ''):
+            return None
         contextual = _contextual_enrollment(question, reply)
         if contextual:
             return contextual
@@ -245,13 +296,17 @@ def _payment_statement_value(excerpt):
     return None
 
 
-def source_reply_supports_branch(field, value, evidence):
+def source_reply_supports_branch(field, value, evidence, segments=None):
     """Check every evidence shape; script progression never supplies an answer."""
     supported = []
     for quote in evidence:
         if quote.get('speaker_role') not in {'customer', 'homeowner'} or not quote.get('speaker_id'):
             continue
         if quote.get('role_authorized') is False:
+            return False
+        if (field == 'current_enrollment' and segments is not None
+                and _enrollment_statement(quote.get('excerpt')) is not None
+                and not _enrollment_citation_supported(quote, segments)):
             return False
         context = quote.get('question_context')
         if not context:
@@ -274,7 +329,7 @@ def source_reply_supports_branch(field, value, evidence):
             text = _spoken(quote.get('excerpt'))
             interpreted = None
             if field == 'current_enrollment':
-                interpreted = _enrollment_statement(text)
+                interpreted = _enrollment_statement(quote.get('excerpt'))
             elif field == 'payment_status':
                 interpreted = _payment_statement_value(quote.get('excerpt'))
             if not any(quote.get(k) not in (None, '') for k in ('ingestion_id', 'recording_id')):

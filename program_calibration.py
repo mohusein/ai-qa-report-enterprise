@@ -760,7 +760,7 @@ def validate_debt_branch_answers(
                                       rationale=failure.get("evidence_validation_reason") or "The branch evidence could not be validated.")
                     if not errors and validated:
                         from debt_branch_evidence import source_reply_supports_branch
-                        if not source_reply_supports_branch(field, value, validated[0]["evidence"]):
+                        if not source_reply_supports_branch(field, value, validated[0]["evidence"], segments):
                             errors = ["branch_reply_interpretation_unresolved"]
                             answer.update(validation_code=errors[0],
                                           rationale="The located customer reply does not establish the declared branch answer.")
