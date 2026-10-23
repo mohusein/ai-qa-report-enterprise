@@ -32,6 +32,34 @@ def _enrollment_statement(text):
     return None
 
 
+def enrollment_question_proof(segments, duration):
+    """Use the existing bounded indexed-span locator for split ASR questions."""
+    from evidence_timestamps import validate_criterion_evidence, normalize_segments
+    from evidence_contract import credit_authorized
+    for index, first in enumerate(segments):
+        if first.get('speaker_role') != 'agent':
+            continue
+        texts = []
+        previous = None
+        for turn in segments[index:index + 8]:
+            if any(turn.get(k) != first.get(k) for k in
+                   ('speaker_role', 'speaker_id', 'ingestion_id', 'recording_id')):
+                break
+            timed = normalize_segments([turn], duration)
+            if previous and timed and not 0 <= timed[0]['start'] - previous[0]['end'] <= 15:
+                break
+            previous = timed
+            texts.append(str(turn.get('text') or '').strip())
+            excerpt = ' '.join(texts)
+            if not enrollment_question(excerpt):
+                continue
+            proof, error = validate_criterion_evidence({'status': 'pass', 'evidence': [
+                {'segment_index': index, 'excerpt': excerpt}]}, segments, duration)
+            if not error and credit_authorized(proof):
+                return proof
+    return None
+
+
 def _contextual_enrollment(question, reply):
     """A customer's current program/account context can answer enrollment."""
     asked = enrollment_question(question)
@@ -76,11 +104,16 @@ def contextual_enrollment_answer(segments, duration):
             if len(timed) == 2 and not 0 <= timed[1]['start'] - timed[0]['end'] <= 15:
                 continue
             value = _contextual_enrollment(question.get('text'), turn.get('text'))
-            # Bare replies retain the separate independently reviewed exchange
-            # gate; optional-clock fallback must not bypass that gate.
+            # Include short replies in conflict reconciliation only through
+            # the existing independently reviewed, timed exchange gate.
             if len(_spoken(turn.get('text')).split()) < 3:
-                continue
-            entries.insert(0, {'segment_index': index - 1, 'excerpt': question.get('text')})
+                reviewed = {'turn_index': index, 'question_turn_index': index - 1,
+                            'question_excerpt': question.get('text'), 'excerpt': turn.get('text')}
+                if not locate_reviewed_reply(reviewed, segments, duration):
+                    continue
+                entries = [reviewed]
+            else:
+                entries.insert(0, {'segment_index': index - 1, 'excerpt': question.get('text')})
         if value is None:
             continue
         proof, error = validate_criterion_evidence({'status': 'pass', 'evidence': entries}, segments, duration)

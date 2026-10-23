@@ -6,6 +6,9 @@ question credit even when the customer answer is missing or unresolved. The
 independent `enrollment_question_asked` rule retains the prior model decision
 and records any credit adjustment. Invalid original point conflicts remain
 under review. It never assigns customer roles or changes source transcripts.
+Questions split across up to eight adjacent same-source agent turns use the
+existing indexed-span validator. Every contributing turn must be authorized;
+known clock gaps greater than fifteen seconds cannot be joined into a question.
 
 `branch_answers.current_enrollment` separately controls applicability. Exact
 customer statements about present enrollment can establish yes or no. A
@@ -15,6 +18,10 @@ unsettled balance in their program. Both turns must have distinct agent/customer
 voices and matching source identities. Real clock gaps must remain bounded;
 missing clocks alone do not invalidate an adjacent source exchange. Bare short
 answers continue through the independently reviewed exchange gate.
+Those reviewed short answers also participate in contradiction checks alongside
+longer statements, regardless of which answer the model selected or whether it
+supplied an answer at all. Unreviewed or source-invalid short replies cannot
+manufacture a conflicting customer fact.
 
 The contextual fallback resolves unknown or missing enrollment answers using
 stored customer facts. It cannot replace an explicitly declared answer whose

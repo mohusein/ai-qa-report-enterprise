@@ -113,16 +113,10 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
     """Do not change weights, source roles, evidence gates or eligibility policy."""
     segments = metadata.get("timestamp_segments") or []
     if item.get('criterion_id') == 'DEBT_CURRENT_ENROLLMENT':
-        from debt_branch_evidence import enrollment_question
-        from evidence_timestamps import validate_criterion_evidence
+        from debt_branch_evidence import enrollment_question_proof
         # Question credit does not require a customer answer or authorize a branch.
-        for index, turn in enumerate(segments):
-            if turn.get('speaker_role') != 'agent' or not enrollment_question(turn.get('text')):
-                continue
-            proof, error = validate_criterion_evidence({'status': 'pass', 'evidence': [
-                {'segment_index': index, 'excerpt': turn['text']}]}, segments, duration)
-            if error or not credit_authorized(proof):
-                continue
+        proof = enrollment_question_proof(segments, duration)
+        if proof:
             result = _semantic_pass(item, proof['evidence'], 'enrollment_question_asked',
                 'The agent asked about current debt-relief enrollment. The customer enrollment answer and conditional path are evaluated separately.')
             result['model_decision']['evidence_validation'] = {key: item[key] for key in (
