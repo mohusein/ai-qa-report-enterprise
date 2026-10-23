@@ -110,6 +110,9 @@ def _semantic_pass(item: dict, evidence: list[dict], code: str, reason: str) -> 
 def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dict,
                            metadata: dict, duration: object) -> dict:
     """Do not change weights, source roles, evidence gates or eligibility policy."""
+    if item.get("criterion_id") == "DEBT_STATE_VERIFIED":
+        from debt_state_verification import validate_state_decision
+        return validate_state_decision(item, metadata, duration)
     segments = metadata.get("timestamp_segments") or []
     usable = normalize_segments(segments, duration)
     if (metadata.get("transcript_complete") is not True

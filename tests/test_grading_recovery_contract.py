@@ -40,14 +40,18 @@ def install(monkeypatch, payloads):
 
 def payload(program='DEBT'):
     return {'criteria':[dict(criterion_id=c.criterion_id,status='pass',
-            evidence='A complete connected customer conversation',rationale='Supported classification') for c in PROFILES[program].criteria],
+            evidence=([{'excerpt': "You're still living in New York, correct?", 'segment_index':1},
+                       {'excerpt':'Yes.', 'segment_index':2}] if c.criterion_id=='DEBT_STATE_VERIFIED' else
+                      'A complete connected customer conversation'),rationale='Supported classification') for c in PROFILES[program].criteria],
             'branch_answers': {'current_enrollment':{'value':'no','evidence':'I am not currently enrolled in a debt relief program'},
                                'payment_status':{'value':'current','evidence':'I am current on my payments'}},'summary':'test'}
 
 
 def meta():
     return {'audio_duration_seconds':30,'duration':30,'transcript_complete':True,'transcript_status':'completed',
-            'timestamp_segments':[dict(text='A complete connected customer conversation. I am not currently enrolled in a debt relief program. I am current on my payments.', start=1,end=20,speaker_role='customer')]}
+            'timestamp_segments':[dict(text='A complete connected customer conversation. I am not currently enrolled in a debt relief program. I am current on my payments.', start=1,end=20,speaker_role='customer'),
+                dict(text="You're still living in New York, correct?",start=21,end=24,speaker_role='agent',speaker_id='a',recording_id='fixture',ingestion_id=1),
+                dict(text='Yes.',start=25,end=26,speaker_role='customer',speaker_id='c',recording_id='fixture',ingestion_id=1)]}
 
 
 def test_verified_branch_excludes_unresolved_inapplicable_criteria_without_inventing_evidence(monkeypatch):

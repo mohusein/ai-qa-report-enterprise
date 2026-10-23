@@ -448,6 +448,11 @@ OUTPUT REQUIREMENTS
 
 Return only valid JSON.
 
+For DEBT_STATE_VERIFIED, cite the state-verification question and an unambiguous customer answer.
+A question alone, third-person handoff assertion, or general disinterest does not confirm or deny residence.
+If the customer denies the state, verify the actual state and any required record update; do not infer failure from disinterest.
+Keep review_required if this proof is unresolved.
+
 For DEBT only, return branch_answers with these fields:
 - current_enrollment: "yes", "no", or "unknown"
 - comparison_interest: "yes", "no", or "unknown"

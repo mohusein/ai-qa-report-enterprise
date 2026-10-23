@@ -11,7 +11,9 @@ def metadata(transcript):
     return {
         "database_program": "DEBT", "duration": 300, "audio_usable": True,
         "timestamp_source": "stored_whisper_segments",
-        "timestamp_segments": [{"start": 1, "end": 30, "speaker": "Customer", "speaker_role": "customer", "text": transcript}],
+        "timestamp_segments": [{"start": 1, "end": 30, "speaker": "Customer", "speaker_role": "customer", "text": transcript},
+            dict(text="You're still living in New York, correct?",start=31,end=34,speaker_role='agent',speaker_id='a',recording_id='fixture',ingestion_id=1),
+            dict(text='Yes.',start=35,end=36,speaker_role='customer',speaker_id='c',recording_id='fixture',ingestion_id=1)],
     }
 
 
@@ -27,6 +29,9 @@ def response(*, data_status="pass", data_reason="Debt amount varied", data_evide
             "evidence": data_evidence if criterion.criterion_id == "DEBT_DATA_ACCURACY" and data_evidence is not None else ("complete connected customer conversation" if status == "pass" else ""),
             "rationale": data_reason if criterion.criterion_id == "DEBT_DATA_ACCURACY" else "test",
         })
+    state = next(x for x in criteria if x['criterion_id']=='DEBT_STATE_VERIFIED')
+    state['evidence'] = [{'excerpt':"You're still living in New York, correct?",'segment_index':1},
+                         {'excerpt':'Yes.','segment_index':2}]
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
         content=json.dumps({"criteria": criteria, "summary": "Debt audit", "branch_answers": {
             "current_enrollment": {"value": "no", "evidence": "I am not enrolled in a debt relief program"},
