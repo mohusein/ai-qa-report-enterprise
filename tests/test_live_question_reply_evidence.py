@@ -139,10 +139,10 @@ def test_grading_pipeline_does_not_withhold_score_for_locatable_live_answers(mon
     source = turns()
     for criterion in body["criteria"]:
         if criterion["criterion_id"] in {"DEBT_UNSECURED_LOAN_AMOUNT", "DEBT_DISQUALIFICATION_ACCURACY"}:
-            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 1)
+            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 2)
                                      for i in ([0, 1] if include_question else [1])]
         elif criterion["criterion_id"] == "DEBT_INCOME":
-            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 1)
+            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 2)
                                      for i in ([2, 3] if include_question else [3])]
     response.choices[0].message.content = json.dumps(body)
     install_response(monkeypatch, response)
