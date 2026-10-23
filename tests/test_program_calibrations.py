@@ -177,7 +177,8 @@ def test_completed_transfer_outranks_callback_contingency(monkeypatch):
     assert result["call_type"] == "COMPLETE_CALL"
     # This classification fixture has no located agent qualification questions.
     # Transfer classification permits grading but cannot invent enquiry credit.
-    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert result["overall_status"] == "FAIL"
+    assert not result["review_flags"]
     assert result["is_gradable"] is True
 
 

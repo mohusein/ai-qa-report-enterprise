@@ -243,8 +243,11 @@ def _prompt(
     transfer_policy = ("OWNER TRANSFER POLICY: Score asking each qualification question, not the customer response. "
                        "A source-verified agent question earns full points even without a reply. "
                        "Unasked conditional questions are not applicable unless the agent takes that script path. "
-                       "Customer qualification outcomes, data accuracy and customer-driven branch accuracy are "
-                       "not scored under this transfer enquiry policy. Do not invent questions or speaker roles."
+                       "Include script-path, data-accuracy and disqualification-outcome criteria in scoring: "
+                       "award full enquiry points when the agent asked all applicable qualification questions, "
+                       "without requiring customer replies or a qualification outcome. "
+                       "Missing or unverified required agent questions fail rather than remain pending review. "
+                       "Do not invent questions or speaker roles."
                        if transfer_question_policy.enabled(profile.program, metadata) else "")
     return f"""
 {transfer_policy}

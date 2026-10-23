@@ -3,14 +3,17 @@ import pytest
 
 from calibration_profiles import PROFILES
 from program_calibration import score_program_decisions
-from transfer_question_policy import resolve, enabled
+from transfer_question_policy import resolve, enabled, OUTCOMES, CONDITIONAL
 from test_agent_question_credit import QUESTIONS, turn
 
 
 @pytest.mark.parametrize("program", ["DEBT", "IDRDEBT"])
 @pytest.mark.parametrize("reply", [None, "Yes", "No", "I don't want to answer"])
-def test_asked_questions_full_credit_independent_of_customer(program, reply):
-    segments = [turn(text) for text in QUESTIONS.values()]
+@pytest.mark.parametrize("path", ["all", "enrolled", "unenrolled"])
+def test_asked_questions_full_credit_independent_of_customer(program, reply, path):
+    asked = {cid: text for cid, text in QUESTIONS.items()
+             if path == "all" or cid not in CONDITIONAL or CONDITIONAL[cid] == path}
+    segments = [turn(text) for text in asked.values()]
     segments += [turn("Do you still live in Texas?"), turn("What is your email address?")]
     if reply:
         segments.append({**turn(reply), "speaker_role": "customer", "speaker_id": "customer"})
@@ -30,13 +33,20 @@ def test_asked_questions_full_credit_independent_of_customer(program, reply):
         "transfer_status": "XFER", "transcript_complete": True,
         "timestamp_segments": segments}, raw, program=program)
     items = {c["criterion_id"]: c for c in result["criteria"]}
-    for cid in QUESTIONS:
+    for cid in asked:
         item = items[cid.replace("DEBT_", program + "_", 1)]
         assert item["status"] == "pass"
         assert item["points_earned"] == item["points"]
         assert item["question_credit_previous_decision"]
     assert not result["review_flags"]
     assert result["overall_status"] == "PASS"
+    assert result["score"] == 100
+    for cid in OUTCOMES:
+        item = items[cid.replace("DEBT_", program + "_", 1)]
+        assert item["status"] == "pass"
+        assert item["points_earned"] == item["points"]
+        assert item["evidence_verified"]
+        assert "branch_blockers" not in item
     assert raw == original
 
 
@@ -73,3 +83,55 @@ def test_state_statement_does_not_count_as_a_question():
     from debt_question_credit import find_agent_question
     assert find_agent_question("DEBT_STATE_VERIFIED", [turn("You're living in Texas.")]) is None
     assert find_agent_question("DEBT_STATE_VERIFIED", [turn("You're living in Texas, correct?")])
+
+
+@pytest.mark.parametrize("program", ["DEBT", "IDRDEBT"])
+@pytest.mark.parametrize("outcome", sorted(OUTCOMES))
+@pytest.mark.parametrize("path", ["enrolled", "unenrolled"])
+def test_outcome_credit_uses_applicable_agent_questions(program, outcome, path):
+    segments = [turn(text) for cid, text in QUESTIONS.items()
+                if cid not in CONDITIONAL or CONDITIONAL[cid] == path]
+    segments += [turn("Do you still live in Texas?"), turn("What is your email address?")]
+    previous = dict(criterion_id=outcome.replace("DEBT_", program + "_", 1),
+                    status="not_applicable", points_earned=None,
+                    branch_blockers={"current_enrollment": "unknown"},
+                    evidence_validation_reason="Customer answer missing")
+    original = copy.deepcopy(previous)
+    result = resolve(previous, segments)
+    assert result["status"] == "pass"
+    assert result["result"] == "PASS"
+    assert result["evidence_verified"]
+    assert all(e["speaker_role"] == "agent" for e in result["evidence"])
+    assert "branch_blockers" not in result
+    assert "evidence_validation_reason" not in result
+    assert result["question_credit_previous_decision"] == original
+    assert previous == original
+
+
+@pytest.mark.parametrize("outcome", sorted(OUTCOMES))
+@pytest.mark.parametrize("omitted", ["DEBT_INCOME", "DEBT_CURRENT_ENROLLMENT"])
+def test_outcome_missing_question_fails_instead_of_exclusion_or_pending(outcome, omitted):
+    # The provider enquiry also establishes whether the agent is working with
+    # a debt-relief company, so omit that entire path for this negative case.
+    segments = [turn(text) for cid, text in QUESTIONS.items() if cid != omitted
+                and not (omitted == "DEBT_CURRENT_ENROLLMENT"
+                         and CONDITIONAL.get(cid) == "enrolled")]
+    segments += [turn("Do you still live in Texas?"), turn("What is your email address?")]
+    result = resolve(dict(criterion_id=outcome, status="pass", points_earned=15), segments)
+    assert result["status"] == "fail"
+    assert result["result"] == "FAIL"
+    assert not result["evidence_verified"]
+    assert omitted in result["rationale"]
+
+
+@pytest.mark.parametrize("role", ["customer", "specialist", "unknown"])
+def test_unverified_or_nonagent_questions_do_not_receive_outcome_credit(role):
+    segments = [{**turn(text), "speaker_role": role} for text in QUESTIONS.values()]
+    for cid in OUTCOMES | {"DEBT_CURRENT_ENROLLMENT", "DEBT_STATE_VERIFIED", "DEBT_EMAIL"}:
+        result = resolve(dict(criterion_id=cid, status="review_required"), segments)
+        assert result["status"] == "fail"
+
+
+@pytest.mark.parametrize("outcome", sorted(OUTCOMES))
+def test_transfer_alone_does_not_award_outcome_credit(outcome):
+    assert resolve(dict(criterion_id=outcome, status="not_applicable"), [])["status"] == "fail"
