@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+from pathlib import Path
 from urllib.parse import urlparse
 from types import SimpleNamespace
 
@@ -11,15 +12,25 @@ import timestamp_regrade as jobs
 from evidence_timestamps import validate_criterion_evidence
 from grading_budget import Budget, BudgetExceeded, bounded_grading, budget_client
 from review_backlog import snapshot, compare, digest, validation_metrics
-from review_recovery import plan, create, rollback
+from review_recovery import plan, create, rollback, completion_report
+
+
+def successful_replacement():
+    from calibration_profiles import PROFILES
+    return dict(program='VA', score=90, overall_status='PASS', rubric_version=PROFILES['VA'].version,
+                criteria=[dict(criterion_id=c.criterion_id, status='pass', evidence_verified=True)
+                          for c in PROFILES['VA'].criteria])
 
 
 def row(n=1, **changes):
-    return dict(evaluation_id=n, call_group_id=f'g{n}', call_uuid=f'g{n}',
+    value = dict(evaluation_id=n, call_group_id=f'g{n}', call_uuid=f'g{n}',
                 grading_json=json.dumps({'criteria': [{'criterion_id': 'VA_RECORDED_LINE',
                     'status': 'review_required', 'rationale': 'Evidence excerpt mismatch'}]}),
                 overall_status='REVIEW_REQUIRED', calibration_program='VA',
-                transcription_text='a complete source conversation', **changes)
+                rubric_version='VA-2025-12-01-v1',
+                transcription_text='a complete source conversation')
+    value.update(changes)
+    return value
 
 
 def test_fixed_cohort_reconciliation_redacts_private_data_and_counts_overlap_once():
@@ -155,7 +166,7 @@ def seeded(tmp_path, monkeypatch):
     db.init_db()
     conn = db.get_connection()
     if postgres:
-        conn.execute('TRUNCATE RegradeItems,RegradeJobs,EvaluationGradeHistory,EvaluationReviews,CallEvaluations,CallGroupRecordings,CallGroups,IngestedRecordings,RegradeClaims RESTART IDENTITY CASCADE')
+        conn.execute('TRUNCATE RegradeAttemptHistory,RegradeRepairHistory,RegradeItems,RegradeJobs,EvaluationGradeHistory,EvaluationReviews,CallEvaluations,CallGroupRecordings,CallGroups,IngestedRecordings,RegradeClaims RESTART IDENTITY CASCADE')
         conn.commit()
     now = db.utc_now()
     for n in range(1, 4):
@@ -167,15 +178,16 @@ def seeded(tmp_path, monkeypatch):
             remote_size,remote_modified_at,status,raw_disposition,discovered_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?)''', ('test',group,group,group,1,1,'completed','XFER',now,now))
         db.save_evaluation(conn, group, {'call_group_id':group}, 'a complete source conversation',
-                           {'program':'VA','review_required':True,'criteria':[dict(criterion_id='A',status='review_required')]})
+                           {'program':'VA','rubric_version':'VA-2025-12-01-v1',
+                            'review_required':True,'criteria':[dict(criterion_id='A',status='review_required')]})
     conn.commit()
     def combined(conn, group):
         return ('a complete source conversation', [], {'call_group_id':group,
+                'source_program':'VA',
                 'timestamp_segments':[dict(start=0,end=10,text='a complete source conversation',speaker_role_reviewed=True)],
                 'audio_duration_seconds':10, 'transcript_status':'completed'})
     monkeypatch.setattr(jobs, 'combined_group_transcript', combined)
-    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: dict(program='VA',score=90,
-        overall_status='PASS', criteria=[dict(criterion_id='A',status='pass',evidence_verified=True)]))
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: successful_replacement())
     yield conn
     conn.close()
 
@@ -229,7 +241,7 @@ def test_manual_edit_during_provider_call_wins_and_no_history_is_written(seeded,
         conn=db.get_connection()
         conn.execute("UPDATE CallEvaluations SET decision_source='manual',reviewed=1,qa_score=71,overall_status='PASS'")
         conn.commit();conn.close()
-        return dict(score=90,program='VA',overall_status='PASS')
+        return successful_replacement()
     monkeypatch.setattr(jobs,'evaluate_routed_call',evaluate)
     jobs.set_job_status(job,'resume')
     assert jobs.process_regrade_batch(job_id=job)['skipped'] == 1
@@ -244,7 +256,7 @@ def test_technical_retry_is_bounded_delayed_and_does_not_change_grade(seeded, mo
     jobs.set_job_status(job,'resume')
     assert jobs.process_regrade_batch(job_id=job)['retryable_error'] == 1
     assert jobs.process_regrade_batch(job_id=job)['selected'] == 0
-    seeded.execute("UPDATE RegradeItems SET updated_at='2000-01-01T00:00:00+00:00' WHERE job_id=?",(job,));seeded.commit()
+    seeded.execute("UPDATE RegradeItems SET updated_at='2000-01-01T00:00:00+00:00',next_attempt_at='2000-01-01T00:00:00+00:00' WHERE job_id=?",(job,));seeded.commit()
     assert jobs.process_regrade_batch(job_id=job)['failed'] == 1
     assert 'private' not in json.dumps(jobs.job_status(job))
     assert [r[0] for r in before] == [r[0] for r in seeded.execute('SELECT grading_json FROM CallEvaluations ORDER BY evaluation_id').fetchall()]
@@ -299,7 +311,7 @@ def test_recording_evidence_edit_during_grading_prevents_stale_publication(seede
         conn.execute('UPDATE IngestedRecordings SET transcription_segments_json=? WHERE ingestion_id=?',
                      (json.dumps([dict(start=0,end=2,text='updated reviewed source')]),rec))
         conn.commit();conn.close()
-        return dict(score=90,program='VA',overall_status='PASS')
+        return successful_replacement()
     monkeypatch.setattr(jobs,'evaluate_routed_call',evaluate)
     jobs.set_job_status(job,'resume')
     assert jobs.process_regrade_batch(job_id=job)['skipped']==1
@@ -313,7 +325,7 @@ def test_two_consumers_cannot_exceed_controlled_job_concurrency(seeded, monkeypa
     def evaluate(*args):
         entered.set()
         assert release.wait(10)
-        return dict(score=90,program='VA',overall_status='PASS')
+        return successful_replacement()
     monkeypatch.setattr(jobs,'evaluate_routed_call',evaluate)
     job=create(seeded,manifest_for(seeded))
     jobs.set_job_status(job,'resume')
@@ -354,3 +366,385 @@ def test_selective_rollback_is_idempotent_and_preserves_manual_updates(seeded):
             assert row['qa_score']==72 and row['decision_source']=='manual'
     assert rollback(seeded,job)['restored']==0
     assert seeded.execute('SELECT COUNT(*) FROM EvaluationGradeHistory').fetchone()[0]==5
+
+
+@pytest.mark.parametrize('field,value', [('request_ceiling', 99999), ('unit_ceiling', 1),
+                                       ('denominator', 99), ('deferred', -1), ('concurrency', True)])
+def test_rehashed_manifest_cannot_change_execution_scope_or_limits(seeded, field, value):
+    manifest = manifest_for(seeded)
+    manifest[field] = value
+    manifest['manifest_sha256'] = digest({k:v for k,v in manifest.items() if k != 'manifest_sha256'})
+    with pytest.raises(ValueError, match='Invalid recovery limits'):
+        create(seeded, manifest)
+    assert seeded.execute('SELECT COUNT(*) FROM RegradeJobs').fetchone()[0] == 0
+
+
+def test_duplicate_frozen_cohort_is_rejected_instead_of_collapsing_population():
+    baseline = snapshot([row()])
+    baseline['cohort'].append(copy.deepcopy(baseline['cohort'][0]))
+    with pytest.raises(ValueError, match='duplicate fixed cohort'):
+        plan(baseline)
+    with pytest.raises(ValueError, match='duplicate fixed cohort'):
+        compare(baseline, baseline)
+
+
+def test_saved_semantic_codes_classify_without_relying_on_private_reason_text():
+    value = row()
+    value['grading_json'] = json.dumps({'criteria': [dict(criterion_id='A', status='review_required',
+        semantic_validation={'reason_code':'incorrect_rule_application'})]})
+    assert snapshot([value])['cohort'][0]['reasons'] == ['rule_interpretation']
+
+
+def test_source_edit_after_plan_is_skipped_before_provider_request(seeded, monkeypatch):
+    job = create(seeded, manifest_for(seeded, 1))
+    seeded.execute("UPDATE IngestedRecordings SET metadata_json=?", (json.dumps({'source_program':'DEBT'}),))
+    seeded.commit()
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: pytest.fail('Changed source must not be graded'))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['skipped'] == 1
+    assert seeded.execute('SELECT error FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0] == 'source_changed_since_plan'
+
+
+def test_saved_routing_edit_after_plan_is_skipped_before_provider_request(seeded, monkeypatch):
+    job = create(seeded, manifest_for(seeded, 1))
+    seeded.execute("UPDATE CallEvaluations SET rubric_version='changed-approved-rules'")
+    seeded.commit()
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: pytest.fail('Changed rule version must not be graded'))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['skipped'] == 1
+
+
+def test_failed_attempts_have_transactional_redacted_immutable_usage_history(seeded, monkeypatch):
+    job = create(seeded, manifest_for(seeded, 1))
+    def fail(*args):
+        from grading_budget import _current
+        _current.get().requests += 1
+        raise TimeoutError('PRIVATE CALL DETAILS')
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', fail)
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['retryable_error'] == 1
+    first = dict(seeded.execute('SELECT * FROM RegradeAttemptHistory').fetchone())
+    assert first['outcome'] == 'retryable_error' and first['error_code'] == 'provider_timeout'
+    assert json.loads(first['budget_usage_json'])['requests'] == 1
+    assert 'PRIVATE' not in json.dumps(first)
+    seeded.execute("UPDATE RegradeItems SET next_attempt_at='2000-01-01'")
+    seeded.commit()
+    assert jobs.process_regrade_batch(job_id=job)['failed'] == 1
+    attempts = seeded.execute('SELECT * FROM RegradeAttemptHistory ORDER BY attempt_id').fetchall()
+    assert len(attempts) == 2 and dict(attempts[0]) == first
+    assert json.loads(attempts[1]['budget_usage_json'])['requests'] == 1
+    with pytest.raises(ValueError, match='bounded'):
+        jobs.set_job_status(job, 'retry_failed')
+
+
+@pytest.mark.parametrize('replacement', [dict(overall_status='PASS', score=None),
+    dict(overall_status='PASS', score=float('nan')), dict(overall_status='INVALID', score=100),
+    dict(overall_status='PASS', score=90, criteria=[dict(status='review_required')])])
+def test_malformed_or_unresolved_final_result_preserves_original_grade(seeded, monkeypatch, replacement):
+    original = [r[0] for r in seeded.execute('SELECT grading_json FROM CallEvaluations ORDER BY evaluation_id').fetchall()]
+    job = create(seeded, manifest_for(seeded, 1))
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: replacement)
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['failed'] == 1
+    assert seeded.execute('SELECT COUNT(*) FROM EvaluationGradeHistory').fetchone()[0] == 0
+    assert original == [r[0] for r in seeded.execute('SELECT grading_json FROM CallEvaluations ORDER BY evaluation_id').fetchall()]
+
+
+def test_completion_report_keeps_exact_exceptions_and_requires_real_accuracy(seeded):
+    baseline = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    job = create(seeded, plan(baseline, max_calls=1))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['completed'] == 1
+    candidate = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    report = completion_report(seeded, baseline, candidate, [job])
+    assert report['comparison']['denominator'] == 3
+    assert report['regraded_unique_calls'] == 1 and report['remaining_exception_count'] == 2
+    assert report['attempts'] == 1 and report['calls_per_active_minute'] > 0
+    assert report['acceptance']['blockers'] == ['independent_holdout_accuracy_unmeasured',
+                                               'pilot_final_decisions_not_independently_reviewed']
+    final_call = next(c for c in candidate['cohort'] if c['state'] == 'PASS')
+    reference = dict(call_token=final_call['call_token'], decision='PASS', split='holdout',
+                     reference_source='independently_adjudicated')
+    assert completion_report(seeded, baseline, candidate, [job], [reference])['acceptance']['passed'] is True
+
+
+def test_unavailable_historical_rules_are_exact_plan_exceptions():
+    result = plan(snapshot([row(1, rubric_version='old-policy'), row(2, rubric_version=None), row(3)]))
+    assert result['eligible'] == 1 and result['exclusions'] == {'rule_version_unavailable': 2}
+
+
+def test_execution_rechecks_approved_profile_version_before_spending(seeded, monkeypatch):
+    from calibration_profiles import PROFILES
+    from dataclasses import replace
+    job = create(seeded, manifest_for(seeded, 1))
+    monkeypatch.setitem(PROFILES, 'VA', replace(PROFILES['VA'], version='new-approved-version'))
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: pytest.fail('Rule drift cannot make paid requests'))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['skipped'] == 1
+    assert seeded.execute('SELECT error FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0] == 'rule_version_unavailable'
+
+
+def test_quota_exhaustion_pauses_other_work_without_erasing_original_results(seeded, monkeypatch):
+    from provider_reliability import ProviderQuotaBlocked
+    job = create(seeded, manifest_for(seeded))
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: (_ for _ in ()).throw(ProviderQuotaBlocked('PRIVATE')))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['failed'] == 1
+    status = jobs.job_status(job)
+    assert status['status'] == 'paused' and status['counts'] == {'failed': 1, 'queued': 2}
+    assert jobs.process_regrade_batch(job_id=job)['selected'] == 0
+    assert seeded.execute('SELECT COUNT(*) FROM EvaluationGradeHistory').fetchone()[0] == 0
+
+
+def test_rollback_preserves_later_scalar_decision_edits(seeded):
+    job = create(seeded, manifest_for(seeded, 1))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['completed'] == 1
+    item = seeded.execute('SELECT evaluation_id FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0]
+    seeded.execute('UPDATE CallEvaluations SET qa_score=45 WHERE evaluation_id=?', (item,))
+    seeded.commit()
+    assert rollback(seeded, job) == {'restored': 0, 'skipped': {'changed_since_recovery': 1}}
+    assert seeded.execute('SELECT qa_score FROM CallEvaluations WHERE evaluation_id=?', (item,)).fetchone()[0] == 45
+
+
+def test_single_holdout_label_cannot_accept_multiple_pilot_final_decisions(seeded):
+    baseline = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    job = create(seeded, plan(baseline, max_calls=3))
+    jobs.set_job_status(job, 'resume')
+    for _ in range(3):
+        assert jobs.process_regrade_batch(job_id=job)['completed'] == 1
+    candidate = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    ref = dict(call_token=candidate['cohort'][0]['call_token'], decision='PASS', split='holdout',
+               reference_source='independently_adjudicated')
+    report = completion_report(seeded, baseline, candidate, [job], [ref])
+    assert report['acceptance']['passed'] is False
+    assert report['acceptance']['blockers'] == ['pilot_final_decisions_not_independently_reviewed']
+    assert report['acceptance']['pilot_final_decisions_requiring_review'] == 3
+
+
+def test_pipeline_capture_separates_transfers_from_other_evaluations(seeded):
+    from review_backlog import capture
+    seeded.execute("UPDATE IngestedRecordings SET raw_disposition='SALE' WHERE call_group_id='g3'")
+    seeded.commit()
+    report = capture(seeded)
+    assert report['summary']['unique_calls'] == 2
+    assert report['pipeline_evaluations']['unique_calls'] == 3
+    assert report['pipeline_reconciliation']['evaluations_outside_transfer_population'] == 1
+    assert report['pipeline_reconciliation']['recording_rows'] == 3
+    assert all(c['source_sha256'] for c in report['cohort'])
+
+
+def test_disagreeing_saved_rule_versions_never_enter_paid_plan():
+    value = row()
+    grade = json.loads(value['grading_json'])
+    grade['rubric_version'] = 'different-approved-version'
+    value['grading_json'] = json.dumps(grade)
+    baseline = snapshot([value])
+    assert baseline['cohort'][0]['rule_version_consistent'] is False
+    assert plan(baseline)['exclusions'] == {'rule_version_unavailable': 1}
+
+
+def test_criterion_coverage_required_even_for_finite_final_result(seeded, monkeypatch):
+    job = create(seeded, manifest_for(seeded, 1))
+    replacement = successful_replacement()
+    replacement['criteria'].pop()
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: replacement)
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['failed'] == 1
+    assert seeded.execute('SELECT error FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0] == 'incomplete_criterion_coverage'
+    assert seeded.execute('SELECT COUNT(*) FROM EvaluationGradeHistory').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('column,value', [('segment_number', 2), ('local_path', '/changed/audio.wav'),
+                                        ('call_ended_at', '2026-10-23T15:00:00Z'),
+                                        ('transcription_model', 'changed-model')])
+def test_every_consumed_recording_input_is_bound_in_source_fingerprint(seeded, column, value):
+    from timestamp_regrade import _source_fingerprint
+    before = _source_fingerprint(seeded, 'g1')
+    seeded.execute(f'UPDATE IngestedRecordings SET {column}=? WHERE call_group_id=?', (value, 'g1'))
+    seeded.commit()
+    assert _source_fingerprint(seeded, 'g1') != before
+
+
+def test_other_operator_final_decisions_cannot_accept_a_skipped_pilot(seeded):
+    baseline = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    job = create(seeded, plan(baseline, max_calls=1))
+    selected_id = seeded.execute('SELECT evaluation_id FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0]
+    other = seeded.execute('SELECT * FROM CallEvaluations WHERE evaluation_id<>? LIMIT 1', (selected_id,)).fetchone()
+    seeded.execute("UPDATE RegradeItems SET status='skipped',error='source_changed' WHERE job_id=?", (job,))
+    db.save_evaluation(seeded, other['call_uuid'], {'call_group_id': other['call_group_id']},
+                       other['transcription_text'], successful_replacement())
+    seeded.commit()
+    candidate = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    other_call = next(c for c in candidate['cohort'] if c['evaluation_id'] == other['evaluation_id'])
+    ref = dict(call_token=other_call['call_token'], decision='PASS', split='holdout',
+               reference_source='independently_adjudicated')
+    report = completion_report(seeded, baseline, candidate, [job], [ref])
+    assert report['comparison']['newly_final'] == 1
+    assert report['attributable_published_unique_calls'] == 0
+    assert report['accuracy']['counts'].get('predictions', 0) == 0
+    assert report['acceptance']['passed'] is False
+    assert 'no_job_attributable_new_final_decisions' in report['acceptance']['blockers']
+
+
+def test_later_edits_cannot_be_used_as_pilot_accuracy_evidence(seeded):
+    baseline = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    job = create(seeded, plan(baseline, max_calls=1))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['completed'] == 1
+    seeded.execute('UPDATE CallEvaluations SET qa_score=45')
+    seeded.commit()
+    candidate = snapshot([dict(r) for r in seeded.execute('SELECT * FROM CallEvaluations').fetchall()])
+    report = completion_report(seeded, baseline, candidate, [job])
+    assert report['attributable_published_unique_calls'] == 0
+    assert 'published_results_changed_or_unverifiable' in report['acceptance']['blockers']
+
+
+@pytest.mark.parametrize('status', ['NON_GRADABLE', 'HANGUP', 'REVIEW_REQUIRED'])
+def test_terminal_results_retain_verified_profile_with_explicit_provenance(seeded, monkeypatch, status):
+    from program_calibration import _terminal_result
+    job = create(seeded, manifest_for(seeded, 1))
+    call_type = {'NON_GRADABLE': 'VOICEMAIL', 'HANGUP': 'CUSTOMER_HANGUP',
+                 'REVIEW_REQUIRED': 'TECHNICAL_FAILURE'}[status]
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args:
+                        _terminal_result('VA', call_type, status, 'Source supported terminal classification'))
+    jobs.set_job_status(job, 'resume')
+    result = jobs.process_regrade_batch(job_id=job)
+    assert result['review_required' if status == 'REVIEW_REQUIRED' else 'completed'] == 1
+    item = seeded.execute('SELECT evaluation_id FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0]
+    grade = json.loads(seeded.execute('SELECT grading_json FROM CallEvaluations WHERE evaluation_id=?', (item,)).fetchone()[0])
+    assert grade['rubric_version'] == 'VA-2025-12-01-v1'
+    assert grade['recovery_rule_version_source'] == 'preflight_verified_profile_for_terminal_result'
+    assert grade['score'] is None and grade['overall_status'] == status
+
+
+def test_pilot_covers_programs_before_filling_reason_strata():
+    from calibration_profiles import PROFILES
+    baseline = snapshot([row(i) for i in range(1, 13)])
+    for i, call in enumerate(baseline['cohort']):
+        call['reasons'] = [f'valid-distinct-reason-{i}']
+    for call, program in zip(baseline['cohort'][-2:], ['DEBT', 'IDRDEBT']):
+        call['program'] = program
+        call['rubric_version'] = PROFILES[program].version
+    manifest = plan(baseline, max_calls=5)
+    assert {c['program'] for c in manifest['calls']} == {'VA', 'DEBT', 'IDRDEBT'}
+    assert len(manifest['calls']) == 5 and manifest['request_ceiling'] == 30
+    assert manifest == plan(baseline, max_calls=5)
+
+
+@pytest.mark.parametrize('block', ['cooldown', 'quota'])
+def test_provider_preflight_does_not_consume_unsent_item_attempts(seeded, monkeypatch, block):
+    import provider_reliability as provider
+    job = create(seeded, manifest_for(seeded))
+    jobs.set_job_status(job, 'resume')
+    error = provider.ProviderCooldown(180) if block == 'cooldown' else provider.ProviderQuotaBlocked('blocked')
+    monkeypatch.setattr(provider, 'provider_preflight', lambda *args: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: pytest.fail('Preflight cannot spend requests'))
+    for _ in range(3):
+        assert jobs.process_regrade_batch(job_id=job)['selected'] == 0
+    items = seeded.execute('SELECT status,attempts FROM RegradeItems WHERE job_id=?', (job,)).fetchall()
+    assert all(i['status'] == 'queued' and i['attempts'] == 0 for i in items)
+    assert seeded.execute('SELECT COUNT(*) FROM RegradeAttemptHistory').fetchone()[0] == 0
+    assert jobs.job_status(job)['status'] == ('running' if block == 'cooldown' else 'paused')
+
+
+@pytest.mark.parametrize('migration_gap', ['result_evaluation_sha256', 'lease_token', 'attempt_history'])
+def test_missing_recovery_storage_blocks_before_claim_or_provider(seeded, monkeypatch, migration_gap):
+    job = create(seeded, manifest_for(seeded))
+    jobs.set_job_status(job, 'resume')
+    if migration_gap == 'attempt_history':
+        seeded.execute('DROP TABLE RegradeAttemptHistory')
+    else:
+        seeded.execute('ALTER TABLE RegradeItems DROP COLUMN '+migration_gap)
+    seeded.commit()
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: pytest.fail('Storage must be available before spending'))
+    stats = jobs.process_regrade_batch(job_id=job)
+    assert stats['selected'] == 0 and stats['blocked'] == 'schema_missing'
+    assert any(migration_gap == 'attempt_history' or migration_gap in c for c in stats['missing_schema'])
+    assert all(r['attempts'] == 0 and r['status'] == 'queued'
+               for r in seeded.execute('SELECT attempts,status FROM RegradeItems WHERE job_id=?', (job,)).fetchall())
+    assert jobs.job_status(job)['status'] == 'paused'
+    assert seeded.execute('SELECT COUNT(*) FROM EvaluationGradeHistory').fetchone()[0] == 0
+
+
+def test_excluded_program_stays_in_parent_denominator_but_never_in_manifest():
+    from calibration_profiles import PROFILES
+    baseline = snapshot([row(1), row(2, calibration_program='DEBT', rubric_version=PROFILES['DEBT'].version)])
+    manifest = plan(baseline, exclude_programs=('va',))
+    assert manifest['denominator'] == 2 and manifest['eligible'] == 1
+    assert manifest['exclude_programs'] == ['VA'] and manifest['exclusions'] == {'excluded_program': 1}
+    assert {c['program'] for c in manifest['calls']} == {'DEBT'}
+
+
+def test_rehashed_manifest_cannot_select_a_program_explicitly_excluded(seeded):
+    manifest = manifest_for(seeded)
+    manifest['exclude_programs'] = ['VA']
+    manifest['manifest_sha256'] = digest({k:v for k,v in manifest.items() if k != 'manifest_sha256'})
+    with pytest.raises(ValueError, match='Ineligible'):
+        create(seeded, manifest)
+    assert seeded.execute('SELECT COUNT(*) FROM RegradeJobs').fetchone()[0] == 0
+
+
+def test_explicit_storage_repair_retains_attempt_usage_and_immutable_failure_audit(seeded, monkeypatch):
+    from review_recovery import repair_storage_failures
+    import sqlite3
+    job = create(seeded, manifest_for(seeded, 1))
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: (_ for _ in ()).throw(sqlite3.OperationalError('missing private schema')))
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['failed'] == 1
+    item = dict(seeded.execute('SELECT * FROM RegradeItems WHERE job_id=?', (job,)).fetchone())
+    audit = dict(seeded.execute('SELECT * FROM RegradeAttemptHistory').fetchone())
+    kwargs = dict(confirmed_missing_columns=['RegradeItems.result_evaluation_sha256'])
+    result = repair_storage_failures(seeded, job, [item['evaluation_id']], **kwargs)
+    assert result == {'job_id': job, 'requeued': 1, 'status': 'paused'}
+    repaired = dict(seeded.execute('SELECT * FROM RegradeItems WHERE job_id=?', (job,)).fetchone())
+    assert repaired['attempts'] == 1 and repaired['budget_usage_json'] == item['budget_usage_json']
+    assert dict(seeded.execute('SELECT * FROM RegradeAttemptHistory').fetchone()) == audit
+    assert repair_storage_failures(seeded, job, [item['evaluation_id']], **kwargs)['requeued'] == 0
+    assert seeded.execute('SELECT COUNT(*) FROM RegradeRepairHistory').fetchone()[0] == 1
+    monkeypatch.setattr(jobs, 'evaluate_routed_call', lambda *args: successful_replacement())
+    jobs.set_job_status(job, 'resume')
+    assert jobs.process_regrade_batch(job_id=job)['completed'] == 1
+    assert seeded.execute('SELECT attempts FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize('obstacle', ['manual', 'changed_source', 'exhausted', 'excluded_program'])
+def test_storage_repair_cannot_bypass_scope_or_decision_guards(seeded, obstacle):
+    from review_recovery import repair_storage_failures
+    job = create(seeded, manifest_for(seeded, 1))
+    seeded.execute("UPDATE RegradeItems SET status='failed',error='OperationalError',attempts=? WHERE job_id=?",
+                   (2 if obstacle == 'exhausted' else 1, job))
+    if obstacle == 'manual':
+        seeded.execute('UPDATE CallEvaluations SET reviewed=1')
+    if obstacle == 'changed_source':
+        seeded.execute("UPDATE IngestedRecordings SET local_path='changed'")
+    seeded.commit()
+    item = seeded.execute('SELECT evaluation_id FROM RegradeItems WHERE job_id=?', (job,)).fetchone()[0]
+    with pytest.raises(ValueError, match='not eligible|source changed'):
+        repair_storage_failures(seeded, job, [item],
+            confirmed_missing_columns=['RegradeItems.result_evaluation_sha256'],
+            exclude_programs=['VA'] if obstacle == 'excluded_program' else [])
+    assert seeded.execute('SELECT COUNT(*) FROM RegradeRepairHistory').fetchone()[0] == 0
+
+
+def test_additive_postgres_migration_preserves_grades_and_is_repeatable(seeded):
+    if seeded.backend != 'postgres':
+        pytest.skip('Run on the explicitly configured disposable PostgreSQL database')
+    before = [tuple(r) for r in seeded.execute(
+        'SELECT evaluation_id,grading_json FROM CallEvaluations ORDER BY evaluation_id').fetchall()]
+    for column in ('budget_usage_json', 'expected_evaluation_sha256', 'expected_source_sha256',
+                   'result_evaluation_sha256', 'next_attempt_at'):
+        seeded.execute('ALTER TABLE RegradeItems DROP COLUMN '+column)
+    seeded.execute('DROP TABLE RegradeAttemptHistory')
+    seeded.execute('DROP TABLE RegradeRepairHistory')
+    seeded.commit()
+    assert jobs.recovery_schema_missing(seeded)
+    migration = (Path(__file__).resolve().parents[1] /
+                 'deployment/migrations/20261023_review_recovery.sql').read_text()
+    for _ in range(2):
+        seeded.executescript(migration)
+        seeded.commit()
+        assert jobs.recovery_schema_missing(seeded) == []
+        after = [tuple(r) for r in seeded.execute(
+            'SELECT evaluation_id,grading_json FROM CallEvaluations ORDER BY evaluation_id').fetchall()]
+        assert after == before

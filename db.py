@@ -267,10 +267,29 @@ CREATE TABLE IF NOT EXISTS RegradeItems (
     evaluation_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
     attempts INTEGER NOT NULL DEFAULT 0, previous_grading_version TEXT,
     expected_grading_sha256 TEXT, result_grading_sha256 TEXT, lease_token TEXT,
+    budget_usage_json TEXT, expected_evaluation_sha256 TEXT, expected_source_sha256 TEXT,
+    result_evaluation_sha256 TEXT,
+    next_attempt_at TEXT,
     new_grading_version TEXT, calibration_used TEXT, calibration_version TEXT,
     transcription_model TEXT, grading_model TEXT, final_score REAL, final_result TEXT,
     error TEXT, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL,
     UNIQUE(job_id, evaluation_id)
+);
+CREATE TABLE IF NOT EXISTS RegradeAttemptHistory (
+    attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL, item_id INTEGER NOT NULL, evaluation_id INTEGER NOT NULL,
+    attempt_number INTEGER NOT NULL, lease_token TEXT NOT NULL UNIQUE,
+    started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
+    outcome TEXT NOT NULL, error_code TEXT, budget_usage_json TEXT NOT NULL,
+    elapsed_seconds REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS RegradeRepairHistory (
+    repair_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL, item_id INTEGER NOT NULL, evaluation_id INTEGER NOT NULL,
+    attempt_number INTEGER NOT NULL, repair_code TEXT NOT NULL,
+    original_error_code TEXT NOT NULL, evaluation_sha256 TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL, repair_evidence_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(job_id,item_id,attempt_number,repair_code)
 );
 CREATE TABLE IF NOT EXISTS EvaluationReviews (
     review_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -498,7 +517,9 @@ def init_db():
                    FOR EACH ROW EXECUTE FUNCTION qa_fill_ingestion_lead_id()"""
             )
         # Existing databases also need the group grading attempt counter.
-        for column in ("expected_grading_sha256", "result_grading_sha256", "lease_token"):
+        for column in ("expected_grading_sha256", "result_grading_sha256", "lease_token",
+                       "budget_usage_json", "expected_evaluation_sha256", "expected_source_sha256",
+                       "result_evaluation_sha256", "next_attempt_at"):
             if conn.backend == "postgres":
                 conn.execute(f"ALTER TABLE RegradeItems ADD COLUMN IF NOT EXISTS {column} TEXT")
             elif column not in {row[1] for row in conn.execute("PRAGMA table_info(RegradeItems)")}:

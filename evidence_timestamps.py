@@ -9,6 +9,10 @@ import math
 
 def _spoken(value: object) -> str:
     text: str = str(value or "")
+    # Transcript/provider typography can differ without changing spoken words.
+    # Preserve apostrophes inside contractions so negation is never discarded.
+    text = text.translate(str.maketrans({"\u2018": "'", "\u2019": "'",
+                                       "\u02bc": "'", "\uff07": "'"}))
 
     text = re.sub(
         r"^\s*(?:speaker\s+[^:]+|agent|customer|homeowner|"

@@ -180,8 +180,8 @@ def completed_transfer_evidence(transcript: str) -> str:
 
 
 """
-There was a bug in the code where the 'recorded line' criterion would 
-have a failing grade even if the speaker said 'i'm on a recorded line/speaking on 
+There was a bug in the code where the 'recorded line' criterion would
+have a failing grade even if the speaker said 'i'm on a recorded line/speaking on
 a recorded line'. This should fix this, and the code will handle that not the LLM.
 """
 
@@ -415,6 +415,33 @@ def get_openai_client():
                 raise RuntimeError("QA_PROVIDER must be 'openai' or 'ollama'.")
     from grading_budget import budget_client
     return budget_client(ai_client)
+
+
+def record_provider_usage(response, metadata):
+    """Record every completed request before parsing, including repair output.
+
+    Approved prices are deployment configuration; absent prices or usage never
+    become an invented dollar estimate. Recovery separately retains raw counts.
+    """
+    if QA_PROVIDER != 'openai':
+        return
+    call_id = str(metadata.get('call_group_id') or metadata.get('call_uuid')
+                  or metadata.get('interaction_id') or '')
+    if not call_id:
+        logging.warning('Skipping grading cost: missing call ID')
+        return
+    names = ('QA_UNCACHED_INPUT_RATE_PER_MILLION', 'QA_CACHED_INPUT_RATE_PER_MILLION',
+             'QA_OUTPUT_RATE_PER_MILLION')
+    if not all(os.environ.get(name) for name in names):
+        logging.warning('Grading dollar cost unavailable: approved rates are not configured')
+        return
+    try:
+        rates = TokenRates(*(Decimal(os.environ[name]) for name in names))
+        record_grading_cost(response=response, call_id=call_id, provider='openai',
+                            rates=rates, model=QA_MODEL)
+    except Exception:
+        # Do not log provider response bodies or private source identifiers.
+        logging.warning('Failed to record grading cost', exc_info=False)
 
 
 class QAEngine:
@@ -667,6 +694,7 @@ Return ONLY a JSON object:
             ],
             temperature=0,
         )
+        record_provider_usage(response, metadata)
 
         try:
             result = self._parse_llm_json(response.choices[0].message.content)
@@ -850,33 +878,7 @@ Return ONLY a JSON object:
         else:
             request_options["response_format"] = {"type": "json_object"}
         response = get_openai_client().chat.completions.create(**request_options)
-
-        # Record the usage for every completed OpenAI grading request.
-        if QA_PROVIDER == "openai":
-            call_id = str(
-                metadata.get("call_group_id")
-                or metadata.get("call_uuid")
-                or metadata.get("interaction_id")
-                or ""
-            )
-            if not call_id:
-                logging.warning("Skipping grading cost: missing call ID")
-            else:
-                try:
-                    rates = TokenRates(
-                        uncached_input=Decimal(os.environ["QA_UNCACHED_INPUT_RATE_PER_MILLION"]),
-                        cached_input=Decimal(os.environ["QA_CACHED_INPUT_RATE_PER_MILLION"]),
-                        output=Decimal(os.environ["QA_OUTPUT_RATE_PER_MILLION"]),
-                    )
-                    record_grading_cost(
-                        response=response,
-                        call_id=call_id,
-                        provider="openai",
-                        rates=rates,
-                        model=QA_MODEL,
-                    )
-                except Exception:
-                    logging.exception("Failed to record grading cost for call %s", call_id)
+        record_provider_usage(response, metadata)
 
         # Parse and validate model output
         try:

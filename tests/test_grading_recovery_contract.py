@@ -93,3 +93,91 @@ def test_second_model_agreement_does_not_approve_unverifiable_evidence(monkeypat
     install(monkeypatch,[first,first])
     result=calibration.grade_program_call('a complete connected conversation',meta(),forced_program='VA')
     assert result['score'] is None and result['overall_status']=='REVIEW_REQUIRED'
+
+
+def test_optional_repair_budget_keeps_first_response_and_audits_usage(monkeypatch):
+    import engine
+    import grading_budget
+    first = payload('VA')
+    held = first['criteria'][0]['criterion_id']
+    first['criteria'][0].update(status='review_required', evidence=[], rationale='No source proof')
+    requests = install(monkeypatch, [first])
+    recorded = []
+    monkeypatch.setattr(grading_budget, 'can_request', lambda options: False)
+    monkeypatch.setattr(engine, 'record_provider_usage', lambda response, metadata: recorded.append(response))
+    result = calibration.grade_program_call('a complete connected conversation', meta(), forced_program='VA')
+    assert len(requests) == len(recorded) == 1
+    assert result['score'] is None and result['overall_status'] == 'REVIEW_REQUIRED'
+    assert next(c for c in result['criteria'] if c['criterion_id'] == held)['status'] == 'review_required'
+    assert next(c for c in result['criteria'] if c['criterion_id'] != held)['rationale'] == 'Supported classification'
+
+
+def test_each_successful_response_is_recorded_before_invalid_json_repair(monkeypatch):
+    import engine
+    recorded = []
+    value = payload('VA')
+    responses = [SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='invalid JSON'))]),
+                 SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(value)))])]
+    expected = list(responses)
+    monkeypatch.setattr(calibration, 'get_openai_client', lambda: SimpleNamespace(chat=SimpleNamespace(
+        completions=SimpleNamespace(create=lambda **options: responses.pop(0)))))
+    monkeypatch.setattr(calibration, 'detect_call_end', lambda *args: {})
+    monkeypatch.setattr(engine, 'record_provider_usage', lambda response, metadata: recorded.append(response))
+    result = calibration.grade_program_call('a complete connected conversation', meta(), forced_program='VA')
+    assert result['overall_status'] == 'PASS'
+    assert recorded == expected
+
+
+def test_prompt_omits_duplicate_word_payload_preserving_turn_text_and_provenance(monkeypatch):
+    import copy
+    context = meta()
+    source = context['timestamp_segments'][0]
+    source.update(recording_id='source-recording', ingestion_id=7, speaker_id='customer',
+                  speaker_role_reviewed=True,
+                  words=[dict(word='redundant-token-' * 100, start=1, end=2)] * 100)
+    before = copy.deepcopy(context)
+    # Only the redundant per-word payload exceeds this limit.
+    monkeypatch.setattr(calibration, 'QA_MAX_TRANSCRIPT_CHARS', 1000)
+    prompt = calibration._prompt(PROFILES['VA'], source['text'], context, 'COMPLETE_CALL')
+    serialized = prompt.split('\n<timestamped_segments>\n')[1].split('</timestamped_segments>')[0]
+    supplied = json.loads(serialized)[0]
+    assert supplied == {**{k: v for k, v in source.items() if k != 'words'}, 'segment_index': 0, 'turn_index': 0}
+    assert context == before
+    source['text'] *= 100
+    with pytest.raises(calibration.GradingInputTooLargeError):
+        calibration._prompt(PROFILES['VA'], source['text'], context, 'COMPLETE_CALL')
+
+
+@pytest.mark.parametrize('status', ['pass', 'partial', 'fail', 'not_applicable', 'review_required'])
+def test_branch_hold_preserves_first_supplied_status_and_evidence_across_replay(status):
+    import copy
+    raw = payload()
+    raw['branch_answers'] = {}
+    original = next(c for c in raw['criteria'] if c['criterion_id'] == 'DEBT_ENROLLED_PROVIDER')
+    original.update(status=status, evidence=[{'excerpt': 'A complete connected customer conversation', 'segment_index': 0}])
+    before = copy.deepcopy(raw)
+    result = calibration.score_program_decisions('', meta(), raw, program='DEBT')
+    held = next(c for c in result['criteria'] if c['criterion_id'] == original['criterion_id'])
+    assert result['overall_status'] == 'REVIEW_REQUIRED' and result['score'] is None
+    assert held['status'] == 'review_required' and held['evidence'] == []
+    assert held['pre_validation_status'] == status
+    assert held['original_evidence'] == held['unverified_evidence'] == original['evidence']
+    replay = calibration.score_program_decisions('', meta(), result, program='DEBT')
+    reheld = next(c for c in replay['criteria'] if c['criterion_id'] == original['criterion_id'])
+    assert {k: reheld[k] for k in ('pre_validation_status', 'original_evidence', 'unverified_evidence')} == {
+        k: held[k] for k in ('pre_validation_status', 'original_evidence', 'unverified_evidence')}
+    assert replay['overall_status'] == 'REVIEW_REQUIRED' and replay['score'] is None
+    assert raw == before
+
+
+def test_branch_hold_retains_earlier_validation_audit_and_never_guesses_invalid_status():
+    original = [{'excerpt': 'Earlier source evidence'}]
+    current = [{'excerpt': 'Current unverified evidence'}]
+    item = dict(status='review_required', evidence=[], pre_validation_status='fail',
+                original_evidence=original, unverified_evidence=current)
+    held = calibration._branch_hold_audit(item)
+    assert held['pre_validation_status'] == 'fail'
+    assert held['original_evidence'] == original and held['unverified_evidence'] == current
+    invalid = calibration._branch_hold_audit(dict(status='unsupported', evidence=current))
+    assert 'pre_validation_status' not in invalid and 'original_evidence' not in invalid
+    assert invalid['evidence'] == [] and invalid['unverified_evidence'] == current
