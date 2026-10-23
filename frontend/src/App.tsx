@@ -860,7 +860,7 @@ function Drawer({
               />
             </div>
             <div className="review-actions">
-              <button type="button" className="secondary" aria-controls={`evaluation-evidence-${id}`} onClick={inspectEvidence}>Inspect Evidence</button>
+              <button type="button" className="secondary" aria-controls={`evaluation-evidence-${id}`} onClick={inspectEvidence}>View criterion results</button>
             </div>
             <section className="panel metadata-panel">
               <p className="eyebrow">CALIBRATION ROUTING</p>
@@ -917,13 +917,13 @@ function Drawer({
               <a href={transcriptUrl(id)}>Download transcript</a>
             </section>
             <section className="panel" id={`evaluation-evidence-${id}`} ref={evidencePanel} tabIndex={-1} role="region" aria-labelledby={`evaluation-evidence-heading-${id}`}>
-              <h3 className="eyebrow" id={`evaluation-evidence-heading-${id}`}>CRITERIA & EVIDENCE</h3>
+              <h3 className="eyebrow" id={`evaluation-evidence-heading-${id}`}>CRITERION RESULTS</h3>
               {item.recordings?.length ? item.recordings.map((recording, index) => (
                 <div key={recording.ingestion_id}>
                   <p>Recording {index + 1}</p>
                   <audio
                     ref={(node) => { audioPlayers.current[recording.ingestion_id] = node; }}
-                    controls preload="metadata" aria-label={`Evidence recording ${index + 1}`}
+                    controls preload="metadata" aria-label={`Call recording ${index + 1}`}
                     src={audioUrl(recording.ingestion_id, recording.playback_token)}
                     onError={() => setAudioError("Audio could not be loaded or decoded. Reload audio to retry; if it still fails, the recording may be unavailable or unsupported.")}
                     onPlaying={() => setAudioError("")}
@@ -934,7 +934,7 @@ function Drawer({
                 setAudioError("");
                 Object.values(audioPlayers.current).forEach(player => player?.load());
               }}>Reload audio</button></div>}
-              <p className="evidence-readonly-note">Automated criteria and quoted evidence are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
+              <p className="evidence-readonly-note">Automated criterion results are read-only. To change the overall score, use the score evaluation below and select <b>Save revised score</b>.</p>
               <a href={`#score-evaluation-${id}`}>Go to score evaluation</a>
               <p className="criterion-points-note">Points earned / possible use this evaluation’s saved calibration weights. Pending review has no awarded points yet; not applicable criteria are excluded. Overall score overrides are recorded separately below.</p>
               {criteria.length ? (

@@ -51,7 +51,7 @@ const help: Record<string, string> = {
   "account balance · usd": "Enter a balance in US dollars to estimate processing capacity. This calculator does not charge or fund an account.",
   "find evaluation id": "Enter a saved evaluation ID to open its call evidence.",
   search: "Find records matching the fields in this search form. Populated fields narrow the results together.",
-  "inspect evidence": "Move to this evaluation's recording and transcript evidence for inspection.",
+  "view criterion results": "Move to this evaluation's criterion results, points, explanations, and call recording.",
   "open saved evaluation / review": "Open the stored evaluation to inspect evidence or make an authorized review decision.",
   "revised overall score (%)": "Enter the revised overall score from 0 to 100 and supply a reason before saving.",
   "discard date edits": "Discard invalid or unfinished date edits and return to the last applied date range.",
