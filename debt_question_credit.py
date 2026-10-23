@@ -91,9 +91,14 @@ def find_agent_question(criterion_id, segments, duration=None):
             words = _spoken(turn.get("text", ""))
             enquiry = (re.search(r"\b(?:do you|are you|what|which|can you|could you|would you)\b", words)
                        or re.search(r"\byou(?:'re| are) living\b.+\b(?:correct|right)\b", words))
+            if criterion_id == "DEBT_STATE_VERIFIED":
+                enquiry = enquiry or bool(re.search(
+                    r"\byou(?:'re| are) (?:still |currently )?(?:living|residing)\b.+\b(?:correct|right)$", words))
+                enquiry = enquiry or bool(turn.get("text", "").rstrip().endswith("?") and re.match(
+                    r"^(?:(?:okay|ok|and|so) )*you (?:still |currently )?(?:live|reside) in\b", words))
             matched = bool(enquiry
                            and re.search(r"\b(?:email|e mail)\b" if criterion_id.endswith("EMAIL")
-                                         else r"\b(?:live|living|reside|state|are you still in)\b", words)
+                                         else r"\b(?:live|living|reside|residing|state|are you still in)\b", words)
                            and not re.search(r"\b(?:should ask|i asked|would ask|never ask)\b", words))
         # "How much do you owe on those?" requires an actual, nearby agent
         # credit-card question on the same source and voice, not a customer amount.
