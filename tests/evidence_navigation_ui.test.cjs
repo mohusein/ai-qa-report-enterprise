@@ -53,14 +53,21 @@ function player(readyState=1){
 function audioHarness(players,evidence){return harness({players,recordings:Object.keys(players).map(id=>({ingestion_id:Number(id),playback_token:'test-token'})),evidence});}
 function timestamp(h,tree){return h.nodes(tree).find(n=>n.type==='button'&&n.props.className==='timestamp-link');}
 
-test('verified transcript evidence without a timestamp remains visible without a seek button',async()=>{
-  const h=audioHarness({11:player()},[{excerpt:'I have a steady income.',speaker:'Customer',ingestion_id:11}]);
-  const tree=await h.ready();
+for (const evidence of [
+  [{excerpt:'Private supporting quote.',speaker:'Customer',ingestion_id:11, timestamp:'00:08–00:12',seek_seconds:8}],
+  [{excerpt:'Private supporting quote.',speaker:'Customer',ingestion_id:11}],
+]) test('criterion display omits quotes and evidence timestamps while retaining saved evidence',async()=>{
+  const original=JSON.stringify(evidence), p=player();
+  const h=audioHarness({11:p},evidence),tree=await h.ready();
+  const visible=node=>node==null?'':typeof node==='string'?node:Array.isArray(node)?node.map(visible).join(' '):typeof node==='object'?visible(node.props?.children):'';
+  assert.doesNotMatch(visible(tree),/Private supporting quote|00:08|Customer.*—|timestamp unavailable/);
   assert.equal(timestamp(h,tree),undefined);
-  const rendered=JSON.stringify(tree);
-  assert.ok(rendered.includes('I have a steady income.'));
-  assert.ok(rendered.includes('Transcript verified; timestamp unavailable.'));
-  assert.equal(h.actions.length,0);
+  assert.equal(h.nodes(tree).filter(n=>n.props?.className==='evidence-row').length,0);
+  const points=h.nodes(tree).find(n=>typeof n.type==='function'&&n.props?.criterion);
+  assert.deepEqual(JSON.parse(JSON.stringify(points.props.criterion.evidence)),JSON.parse(original));
+  assert.equal(JSON.stringify(evidence),original);
+  assert.equal(p.plays,0);
+  assert.ok(h.requests.every(r=>!r.options.method));
 });
 test('evidence player is inside the inspected region and uses its authorized audio URL',async()=>{
   const h=audioHarness({11:player()},[]),tree=await h.ready();
@@ -68,39 +75,11 @@ test('evidence player is inside the inspected region and uses its authorized aud
   const audio=h.nodes(region).find(n=>n.type==='audio');
   assert.equal(audio.props.src,'/audio/11?token=test-token');assert.equal(audio.props.controls,true);assert.equal(audio.props.preload,'metadata');
 });
-for(const readyState of [0,1])test(`timestamp waits for metadata when necessary and uses the matching recording (${readyState})`,async()=>{
-  const first=player(),second=player(readyState),h=audioHarness({11:first,12:second},[{ingestion_id:12,seek_seconds:8,timestamp:'00:08',excerpt:'Example'}]);
-  const tree=await h.ready();timestamp(h,tree).props.onClick();
-  if(!readyState){assert.equal(second.currentTime,0);assert.equal(second.loads,1);second.events.get('loadedmetadata')();}
-  assert.equal(second.currentTime,8);assert.equal(second.plays,1);assert.equal(first.plays,0);assert.equal(first.pauses,1);
-  assert.ok(h.requests.every(r=>!r.options.method));
-});
-test('playback rejection is visible and native playback clears the error',async()=>{
-  const p=player();p.play=()=>Promise.reject(Error('Blocked'));
-  const h=audioHarness({11:p},[{seek_seconds:4,timestamp:'00:04'}]);timestamp(h,await h.ready()).props.onClick();await new Promise(setImmediate);
-  let tree=h.render();assert.match(JSON.stringify(h.nodes(tree).find(n=>n.props?.role==='alert')),/Playback could not start/);
-  h.nodes(tree).find(n=>n.type==='audio').props.onPlaying();assert.equal(h.nodes(h.render()).filter(n=>n.props?.role==='alert').length,0);
-});
 test('media load failures offer a reload control',async()=>{
   const p=player(),h=audioHarness({11:p},[]);let tree=await h.ready();h.nodes(tree).find(n=>n.type==='audio').props.onError();
   tree=h.render();assert.match(JSON.stringify(h.nodes(tree).find(n=>n.props?.role==='alert')),/could not be loaded or decoded/);
   h.nodes(tree).find(n=>n.type==='button'&&n.props.children==='Reload audio').props.onClick();assert.equal(p.loads,1);
 });
-test('ambiguous recording identity does not play the wrong call',async()=>{
-  const p=player(),q=player(),h=audioHarness({11:p,12:q},[{timestamp:'00:05',seek_seconds:5}]);timestamp(h,await h.ready()).props.onClick();
-  assert.match(JSON.stringify(h.render()),/recording for this evidence is unavailable/);assert.equal(p.plays+q.plays,0);
-});
-test('new timestamp and unmount cancel obsolete metadata listeners',async()=>{
-  const p=player(0),h=audioHarness({11:p},[{timestamp:'00:05',seek_seconds:5}]);const tree=await h.ready(),button=timestamp(h,tree);
-  button.props.onClick();const first=p.events.get('loadedmetadata');button.props.onClick();assert.notEqual(first,p.events.get('loadedmetadata'));
-  h.unmount();assert.equal(p.events.size,0);
-});
-test('invalid timestamps fail visibly without starting playback',async()=>{
-  const p=player(),h=audioHarness({11:p},[{timestamp:'Invalid',seek_seconds:-5}]);timestamp(h,await h.ready()).props.onClick();
-  assert.match(JSON.stringify(h.render()),/invalid audio timestamp/);assert.equal(p.plays,0);
-});
-
-
 test('pending alignment explains the hold without rendering rejected quotes as playable evidence',async()=>{
  const h=harness({criterion:{status:'review_required',points:5,evidence_validation_code:'excerpt_mismatch',unverified_evidence:[{timestamp:'99:99',excerpt:'unverified invented quote'}]}});
  const tree=await h.ready();
