@@ -27,6 +27,8 @@ def _answer_value(field, question, reply):
             return None
         return 'yes' if yes else 'no' if no else None
     if field == 'payment_status' and re.search(r'\b(?:payments?|paying|making)\b', question):
+        if re.fullmatch(r"i am current on my payments", reply):
+            return 'current'
         if re.fullmatch(r"(?:(?:i am|i'm) (?:making|paying) )?(?:more than (?:the )?)?minimum(?: payments)?", reply):
             return 'current'
         if re.fullmatch(r"(?:i am|i'm) behind(?: on (?:my )?payments)?", reply):
@@ -42,6 +44,10 @@ def reviewed_branch_answer(field, supplied, segments, duration):
     question, reply = entries
     qi, ri = _ordinary_index(question), _ordinary_index(reply)
     if qi is None or ri != qi + 1 or not 0 <= qi < ri < len(segments):
+        return None
+    if any(entry.get(key) is not None and entry[key] != source.get(key)
+           for entry, source in ((question, segments[qi]), (reply, segments[ri]))
+           for key in ('ingestion_id', 'recording_id')):
         return None
     if any(s.get('grading_authorized') is False
            or (s.get('contextual_role') or {}).get('grading_authorized') is False

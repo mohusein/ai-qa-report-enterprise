@@ -8,6 +8,8 @@ def question_credit(item):
     weight = item.get("points", item.get("points_available"))
     if status not in {"pass", "partial", "fail"}:
         return status, None
+    if item.get('scoring_conflict'):
+        return 'review_required', None
     if not credit_authorized(item):
         return "review_required", None
     if not isinstance(weight, (int, float)) or isinstance(weight, bool) or not math.isfinite(weight) or weight < 0:
@@ -28,8 +30,8 @@ def finalize_question_credit(item):
     status, earned = question_credit(item)
     if status == "review_required" and item.get("status") != status:
         if credit_authorized(item):
-            item["scoring_conflict"] = {"code": "invalid_earned_points", "weight": item.get("points", item.get("points_available")),
-                                        "rejected_points": item.get("points_earned"), "rejected_status": item.get("status")}
+            item.setdefault("scoring_conflict", {"code": "invalid_earned_points", "weight": item.get("points", item.get("points_available")),
+                                        "rejected_points": item.get("points_earned"), "rejected_status": item.get("status")})
             message = "Earned points conflict with the validated decision or calibration weight; review is required."
             hold(item, "credit_conflict", message)
             item["rationale"] = message

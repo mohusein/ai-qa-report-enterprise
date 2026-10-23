@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 import math
-from evidence_contract import apply_location_contract, hold
+from evidence_contract import apply_location_contract, evidence_nodes, hold
 
 
 
@@ -305,10 +305,13 @@ def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) 
     short_whole_turn = bool(usable
         and any(usable[0].get(k) not in (None, "") for k in ("ingestion_id", "recording_id"))
         and _spoken(entry.get("excerpt")) == _spoken(usable[0]["text"]))
-    located = locate_excerpt(entry.get("excerpt"), [source], duration,
-                             _allow_short_agent_turn=short_whole_turn)
+    located = locate_excerpt(entry.get("excerpt"), [source], duration)
+    relaxed_short = not located and short_whole_turn
+    if relaxed_short:
+        located = locate_excerpt(entry.get("excerpt"), [source], duration,
+                                 _allow_short_agent_turn=True)
     # A bare short customer turn has location, but no established answer context.
-    location_only = (len(_spoken(entry.get("excerpt")).split()) < 3
+    location_only = (relaxed_short and len(_spoken(entry.get("excerpt")).split()) < 3
                      and (not usable or usable[0]["speaker_role"] != "agent"))
     return [{**quote, "segment_index": index, "location_only": location_only} for quote in located]
 
@@ -759,10 +762,18 @@ def validate_criterion_evidence(
         else:
             located = locate_excerpt(entry["excerpt"], segments, duration)
         # Prefer source-bound question/reply authority over bare short-turn location.
-        if index > 0 and not amount_anchored and (ordinary_turn or segment_anchored):
+        ordinary_indexed = ordinary_turn or (segment_anchored and not anchored and not amount_anchored)
+        if ordinary_indexed:
+            source_index = entry.get('segment_index') if segment_anchored else entry.get('turn_index')
+            reviewed_amount = locate_reviewed_amount(
+                {**entry, 'amount_turn_index': source_index}, segments, duration)
+            if reviewed_amount:
+                located = reviewed_amount
+        if index > 0 and ordinary_indexed:
+            previous = excerpts[index - 1]
             contextual = locate_source_reply(
-                {**entry, "segment_index": entry.get("segment_index", entry.get("turn_index"))},
-                {**excerpts[index - 1], "segment_index": excerpts[index - 1].get("segment_index", excerpts[index - 1].get("turn_index"))},
+                {**entry, "segment_index": source_index},
+                {**previous, "segment_index": previous.get("segment_index") if previous.get("segment_index") is not None else previous.get("turn_index")},
                 segments, duration)
             if contextual:
                 located = contextual
@@ -795,8 +806,7 @@ def validate_criterion_evidence(
             rejected["unverified_evidence"] = excerpts[index:]
             apply_location_contract(rejected, complete=False)
             return rejected, code
-        authority_quotes = list(located) + [q['question_context'] for q in located if isinstance(q.get('question_context'), dict)]
-        for quote in authority_quotes:
+        for quote in evidence_nodes(located):
             matching_source = [s for s in usable
                 if (s['ingestion_id'], s['recording_id']) == (quote.get('ingestion_id'), quote.get('recording_id'))
                 and s['start'] >= quote['start_seconds'] and s['end'] <= quote['end_seconds']]

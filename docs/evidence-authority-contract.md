@@ -17,6 +17,13 @@ model uncertainty independently. A review decision never becomes a pass from
 revalidation. Source roles/identities and bounds are rebuilt from stored turns;
 caller-supplied authority flags are discarded.
 
+Authority includes the nested question and amount contexts used to validate a
+reply. An explicit denial on any such source context keeps credit unresolved.
+Indexed monetary quotes retain the existing monetary exception; plain numeric
+amounts may use the existing independently reviewed amount-context gate. The
+short-turn relaxation does not replace those established paths. Context repair
+must retain explicit indexes and supplied recording/ingestion constraints.
+
 Consumer audit (prerequisite for indexed short-turn location):
 
 - `program_calibration`: validates locations, then DEBT branches and rules, then
@@ -36,6 +43,8 @@ Consumer audit (prerequisite for indexed short-turn location):
   checks and reject unresolved version-2 role/decision contracts. Legacy saved
   records without a contract retain their stored status; historical conflicts
   are not reconstructed. Original model credit is captured before finalization.
+  A retained scoring conflict also blocks credit after a semantic rule changes
+  the decision; that rule does not erase the original conflict or its values.
 - `rubric.score_model_criteria`: uses the validator's held status, retains located
   quotes and contract metadata, and awards null points for unresolved criteria.
   Legacy transcript-only checks remain a separate compatibility path.
