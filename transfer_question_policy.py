@@ -80,17 +80,20 @@ def resolve(item, segments, duration=None, *, metadata=None):
             result = apply_agent_question_credit(item, proof)
             result["question_credit_policy"] = POLICY
             return result
+        quoted_enquiry = bool(item.get("evidence_verified") and item.get("evidence") and all(
+            quote.get("speaker_role") == "agent" for quote in item["evidence"]))
         complete = bool(metadata and (
             metadata.get("transcript_complete") is True
             or metadata.get("transcript_status") == "completed" and metadata.get("audio_validation_status") == "valid"
-        ) and metadata.get("recording_incomplete") is not True and attribution_complete(segments))
+        ) and metadata.get("recording_incomplete") is not True and attribution_complete(segments)
+            and not quoted_enquiry)
         return dict(criterion_id=cid, status="fail" if complete else "review_required",
                     result="FAIL" if complete else "REVIEW_REQUIRED",
                     points_earned=0 if complete else None, evidence=[],
                     evidence_type="ABSENCE" if complete else "NONE", evidence_verified=False,
                     question_credit_policy=POLICY, question_credit_previous_decision=item,
                     rationale=("The required question was not asked in the complete attributed agent transcript."
-                               if complete else "The source is insufficient to establish whether the required agent question was asked."))
+                               if complete else "The source is insufficient to establish whether the required agent question was asked; a located but unsupported enquiry is not treated as an omission."))
     # Conduct statements retain semantic grading, but customer quotes cannot
     # stand in for an agent disclosure or introduction.
     if key in CONDUCT and item.get("status") == "not_applicable":

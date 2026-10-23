@@ -1177,10 +1177,11 @@ def score_program_decisions(
     na: list[dict] = []
     reviews: list[dict] = []
 
+    checklist_active = transfer_question_policy.enabled(program, metadata)
     debt_exclusions: dict[str, bool] = {}
     debt_unknown_branches: set[str] = set()
 
-    if program == "DEBT":
+    if program == "DEBT" and not checklist_active:
         enrollment: str = branch_answers["current_enrollment"]["value"]
         comparison: str = branch_answers["comparison_interest"]["value"]
         payment: str = branch_answers["payment_status"]["value"]
@@ -1254,7 +1255,9 @@ def score_program_decisions(
 
         question_proof = (find_agent_question(
             criterion_id, metadata.get("timestamp_segments") or [], timeline_duration,
-        ) if program == "DEBT" else None)
+        ) if program == "DEBT" and not checklist_active
+            and criterion_id not in {"DEBT_STATE_VERIFIED", "DEBT_EMAIL"}
+            else None)
 
         if program == "DEBT" and debt_exclusions.get(criterion_id) is True:
             # Applicability follows the already validated branch, not a model's
@@ -1288,7 +1291,7 @@ def score_program_decisions(
                 ),
             }
 
-        elif program == "DEBT" and status == "not_applicable":
+        elif program == "DEBT" and not checklist_active and status == "not_applicable":
             if criterion_id not in permitted_exclusions:
                 status = "review_required"
                 item = {
@@ -1331,7 +1334,7 @@ def score_program_decisions(
         validated_item: dict = validated[0]
 
         before_rule = validated_item
-        if program == "DEBT" and not (
+        if program == "DEBT" and not checklist_active and not (
             question_proof is not None and validated_item.get("status") == "pass"
         ):
             validated_item = validate_debt_decision(

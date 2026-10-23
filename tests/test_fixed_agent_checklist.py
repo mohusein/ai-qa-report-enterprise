@@ -135,3 +135,65 @@ def test_customer_cannot_supply_the_agent_disclosure():
 def test_non_transfer_rubric_is_unchanged():
     assert profile_for(PROFILES["DEBT"], {}) is PROFILES["DEBT"]
     assert profile_for(PROFILES["VA"], {"transfer_status": "XFER"}) is PROFILES["VA"]
+
+
+@pytest.mark.parametrize("program", ["DEBT", "IDRDEBT"])
+@pytest.mark.parametrize("question", ["Are you in debt?", "Are you in a debt relief program?", "Are you still in the program?"])
+def test_enrollment_is_not_a_state_question(program, question):
+    from debt_question_credit import find_agent_question
+    cid = program + "_STATE_VERIFIED"
+    assert find_agent_question(cid, [turn(question)]) is None
+    assert resolve({"criterion_id": cid}, [turn(question)], metadata={"transcript_complete": True})["status"] == "fail"
+
+
+@pytest.mark.parametrize("cid,question", [("DEBT_ENROLLED_PROVIDER", "Which company are you enrolled with?"),
+                                        ("DEBT_INCOME", "Do you have any monthly income?")])
+@pytest.mark.parametrize("program", ["DEBT", "IDRDEBT"])
+def test_direct_provider_income_paraphrases_receive_points_in_final_score(cid, question, program):
+    md, raw = fixture(program)
+    original = TEXT[cid]
+    for source in md["timestamp_segments"]:
+        if source["text"] == original:
+            source["text"] = question
+    result = score_program_decisions("Synthetic transfer", md, raw, program=program)
+    item = next(c for c in result["criteria"] if c["criterion_id"] == cid.replace("DEBT_", program + "_", 1))
+    assert item["status"] == "pass"
+    assert item["points_earned"] == item["points"]
+    assert result["score"] == 100
+
+
+def test_verified_question_outside_matcher_vocabulary_is_reviewed_not_deducted():
+    item = dict(criterion_id="DEBT_INCOME", status="pass", evidence_verified=True,
+                evidence=[{"speaker_role": "agent", "excerpt": "What earnings support you?"}])
+    result = resolve(item, [turn("What earnings support you?")], metadata={"transcript_complete": True})
+    assert result["status"] == "review_required"
+    assert result["points_earned"] is None
+
+
+@pytest.mark.parametrize("program", ["DEBT", "IDRDEBT"])
+def test_unsupported_verified_enquiry_stays_pending_in_final_score(program):
+    md, raw = fixture(program)
+    index = next(i for i, source in enumerate(md["timestamp_segments"])
+                 if source["text"] == TEXT["DEBT_INCOME"])
+    question = "What earnings support you?"
+    md["timestamp_segments"][index]["text"] = question
+    cid = program + "_INCOME"
+    item = next(item for item in raw["criteria"] if item["criterion_id"] == cid)
+    item.update(status="pass", evidence=[{"segment_index": index, "excerpt": question}])
+    result = score_program_decisions("Synthetic transfer", md, raw, program=program)
+    item = next(item for item in result["criteria"] if item["criterion_id"] == cid)
+    assert item["status"] == "review_required"
+    assert item["points_earned"] is None
+
+
+@pytest.mark.parametrize("program", ["DEBT", "IDRDEBT"])
+def test_or_conjunction_cannot_supply_state_credit(program):
+    md, raw = fixture(program)
+    for source in md["timestamp_segments"]:
+        if source["text"] == TEXT["DEBT_STATE_VERIFIED"]:
+            source["text"] = "Are you in or out of a debt relief program?"
+    result = score_program_decisions("Synthetic transfer", md, raw, program=program)
+    item = next(item for item in result["criteria"]
+                if item["criterion_id"] == program + "_STATE_VERIFIED")
+    assert item["status"] == "fail"
+    assert item["points_earned"] == 0

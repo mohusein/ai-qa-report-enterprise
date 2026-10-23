@@ -18,6 +18,11 @@ QUESTION_IDS = frozenset({
     "DEBT_INCOME",
 })
 
+STATES = (
+    "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington|west virginia|wisconsin|wyoming|district of columbia|puerto rico|"
+    "al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy|dc|pr"
+)
+
 
 def _matches(criterion_id, text):
     # Interrogative predicates must govern this criterion's subject. A generic
@@ -35,6 +40,7 @@ def _matches(criterion_id, text):
             r"\b(?:which|what) debt (?:relief|settlement|management) (?:company|provider) "
             r"(?:are you|do you) (?:currently )?(?:working with|using|enrolled with)",
             r"\bwhat(?:'s| is) (?:the name of )?your debt (?:relief|settlement|management) (?:company|provider)",
+            r"\b(?:which|what) company are you (?:currently )?enrolled with",
         ),
         "DEBT_COMPARE_INTEREST": (
             r"\b(?:would you|are you|do you) (?:(?:be|like to|interested in|want to) )*"
@@ -68,10 +74,10 @@ def _matches(criterion_id, text):
         ),
         "DEBT_MONTHS_BEHIND": (r"\bhow many months (?:behind are you|are you behind)",),
         "DEBT_STATE_VERIFIED": (
-            r"\bdo you (?:still |currently )?(?:live|reside) in [a-z]+",
-            r"\bare you (?:still |currently )?(?:living in |in )[a-z]+",
+            r"\bdo you (?:still |currently )?(?:live|reside) in (?:" + STATES + r")(?: right| correct| sir)?$",
+            r"\bare you (?:still |currently )?(?:living in |in )(?:" + STATES + r")(?: right| correct| sir)?$",
             r"\bwhat state do you (?:currently )?(?:live|reside) in",
-            r"\b(?:you're|you are) (?:still )?living in [a-z ]+ (?:correct|right)$",
+            r"\b(?:you're|you are) (?:still )?living in (?:" + STATES + r") (?:correct|right)$",
         ),
         "DEBT_EMAIL": (
             r"\bwould you (?:also )?(?:like|be willing) to (?:provide|share|give) (?:an? |your |good )?(?:email|e mail)(?: address)?",
@@ -80,7 +86,7 @@ def _matches(criterion_id, text):
             r"\bwould you like to put one there$",
         ),
         "DEBT_INCOME": (
-            r"\bdo you (?:currently )?have (?:an? |any |a source of )?income" + income_tail,
+            r"\bdo you (?:currently )?have (?:an? |any |a source of )?(?:(?:monthly|annual|regular|steady) )?income" + income_tail,
             r"\byou (?:do )?have (?:an? |any |a source of )?income (?:right|correct)$",
             r"\bare you (?:currently )?receiving (?:an? |any )?income" + income_tail,
             r"\bsafe to (?:say|assume)(?: that)? you have (?:an? |any |a source of |some sort of )?income" + income_tail,
