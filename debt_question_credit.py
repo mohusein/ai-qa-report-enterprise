@@ -26,6 +26,13 @@ def _matches(criterion_id, text):
     if re.search(r"\b(?:i (?:did not|didn't|never) ask|you should ask|"
                  r"i (?:asked|would ask|will ask|can ask)|if i ask|don't ask|do not ask)\b", words):
         return False
+    # Confirming an explicit credit-card amount is an amount enquiry, not
+    # proof that the amount is true. Other financial metrics cannot use it.
+    amount_confirmation = bool(criterion_id == "DEBT_CREDIT_CARD_AMOUNT"
+        and text.rstrip().endswith("?")
+        and re.search(r"^(?:(?:alrighty|alright|okay|ok|and|so|ma'am|sir) )*you said [0-9]+(?:[,.][0-9]+)*(?:k| thousand)?\b", words)
+        and re.search(r"\b(?:correct|right)\b", words)
+        and not re.search(r"\b(?:limits?|rewards?|salary|income|credit score)\b", words))
     enquiry = bool(re.search(
         r"\b(?:are you|do you|have you|did you|would you|can you|could you|"
         r"how (?:much|many)|which|what(?:'s| is| company| provider)|"
@@ -42,6 +49,7 @@ def _matches(criterion_id, text):
             enquiry = enquiry or bool(re.search(prefix + r"you (?:got|have) any (?:personal|payday|signature|unsecured) loans?\b", words))
         elif criterion_id == "DEBT_PAYMENT_STATUS":
             enquiry = enquiry or bool(re.search(prefix + r"you (?:currently |still )?(?:making|paying)\b", words))
+    enquiry = enquiry or amount_confirmation
     if not enquiry:
         return False
     if criterion_id == "DEBT_CURRENT_ENROLLMENT":
@@ -57,7 +65,7 @@ def _matches(criterion_id, text):
         return bool(re.search(r"\bhow much\b", words)
                     and re.search(r"\b(?:unsettled|remains? to be settled|not (?:been )?settled)\b", words))
     if criterion_id == "DEBT_CREDIT_CARD_AMOUNT":
-        return bool(re.search(r"\bhow much\b|\bwhat(?:'s| is)\b.*\b(?:balance|amount|total)\b", words)
+        return bool((re.search(r"\bhow much\b|\bwhat(?:'s| is)\b.*\b(?:balance|amount|total)\b", words) or amount_confirmation)
                     and re.search(r"\bcredit cards?\b", words))
     if criterion_id == "DEBT_UNSECURED_LOAN_AMOUNT":
         return bool(re.search(r"\b(?:unsecured|personal|payday|signature) loans?\b", words))

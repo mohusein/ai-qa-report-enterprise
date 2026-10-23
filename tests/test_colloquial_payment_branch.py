@@ -60,3 +60,20 @@ def test_colloquial_agent_enquiry_keeps_question_credit_separate_from_customer_f
     assert source==original and proof['evidence'][0]['speaker_role']=='agent'
     assert find_agent_question(criterion,[{**source[0],'text':text[:-1]+'.'}],10) is None
     assert find_agent_question(criterion,[{**source[0],'speaker_role':'customer'}],10) is None
+
+
+@pytest.mark.parametrize('text,accepted',[
+    ("Alrighty ma'am, you said $12,500 just to verify correct in the credit card?",True),
+    ('You said $12,500 in credit card debt, correct?',True),
+    ('You said $12,500 in credit card limits, correct?',False),
+    ('You said $12,500 in credit card rewards, correct?',False),
+    ('You said $12,500 in credit card debt.',False),
+    ('You should ask you said $12,500 in credit card debt correct?',False),
+])
+def test_balance_confirmation_is_only_agent_enquiry_credit(text,accepted):
+    from debt_question_credit import find_agent_question
+    source=dict(text=text,start=1,end=4,speaker_role='agent',speaker_id='a',recording_id='r',ingestion_id=1)
+    proof=find_agent_question('DEBT_CREDIT_CARD_AMOUNT',[source],10)
+    assert bool(proof) is accepted
+    if proof:assert proof['evidence'][0]['excerpt']==text
+    assert find_agent_question('DEBT_CREDIT_CARD_AMOUNT',[{**source,'speaker_role':'customer'}],10) is None
