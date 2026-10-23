@@ -137,4 +137,9 @@ def test_full_pipeline_accepts_plain_transcript_without_segment_timing(monkeypat
     context = metadata(program)
     transcript = context.pop("timestamp_segments")[0]["text"]
     result = calibration.grade_program_call(transcript, context)
-    assert result["score"] == 100 and result["overall_status"] == "PASS"
+    if program == "DEBT":
+        # Plain unlabelled speech cannot prove which participant answered branches.
+        assert result["score"] is None and result["overall_status"] == "REVIEW_REQUIRED"
+        assert result["branch_answers"]["current_enrollment"]["value"] == "unknown"
+    else:
+        assert result["score"] == 100 and result["overall_status"] == "PASS"

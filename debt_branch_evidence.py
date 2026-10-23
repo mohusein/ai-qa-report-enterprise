@@ -61,5 +61,9 @@ def source_reply_supports_branch(field, value, evidence):
     """A located short reply still has to mean the declared branch answer."""
     replies = [quote for quote in evidence
                if quote.get('evidence_match_method') == 'source_question_reply']
+    # Location alone is not evidence that the customer supplied a branch answer.
+    # Unknown, agent and specialist voices cannot authorize conditional exclusions.
+    if not any(quote.get('speaker_role') in {'customer', 'homeowner'} for quote in evidence):
+        return False
     return all(_answer_value(field, (quote.get('question_context') or {}).get('excerpt'),
                              quote.get('excerpt')) == value for quote in replies)

@@ -79,3 +79,23 @@ def test_rejected_criterion_quote_is_kept_only_as_unverified_audit_data():
     assert error=='excerpt_mismatch' and result['status']=='review_required'
     assert result['evidence']==[] and result['evidence_verified'] is False
     assert result['unverified_evidence']==raw['evidence']
+
+
+@pytest.mark.parametrize('role', ['agent', 'specialist', 'unknown', None])
+def test_long_located_agent_or_unknown_quotes_cannot_authorize_branch_exclusions(role):
+    source = [dict(text='I am not currently enrolled in a debt relief program',
+                   start=1, end=5, speaker_role=role, speaker_id='voice',
+                   recording_id='recording', ingestion_id=1)]
+    supplied = dict(value='no', evidence=[dict(excerpt=source[0]['text'], segment_index=0)])
+    result = validate_debt_branch_answers({'current_enrollment': supplied}, source, 10)['current_enrollment']
+    assert result['value'] == 'unknown' and result['evidence'] == []
+    assert result['validation_code'] == 'branch_reply_interpretation_unresolved'
+    assert result['unverified_evidence'] == supplied['evidence']
+
+
+def test_located_long_customer_branch_statement_remains_usable():
+    source = [dict(text='I am not currently enrolled in a debt relief program',
+                   start=1, end=5, speaker_role='customer', speaker_id='customer',
+                   recording_id='recording', ingestion_id=1)]
+    supplied = dict(value='no', evidence=[dict(excerpt=source[0]['text'], segment_index=0)])
+    assert validate_debt_branch_answers({'current_enrollment': supplied}, source, 10)['current_enrollment']['value'] == 'no'
