@@ -25,8 +25,8 @@ function harness({reduced=false,failed=false,recordings=[],evidence=[],players={
   const render=()=>{cursor=0;const tree=scope.exports.Drawer({id,canReview:false,onReviewed(){},close(){}});for(const node of nodes(tree)){if(node.type==='audio')node.props.ref(players[Number(node.props.src.split('/')[2].split('?')[0])]||null);if(node.props?.ref&&node.props.role==='region')node.props.ref.current={focus:opts=>actions.push({action:'focus',opts,id:node.props.id}),scrollIntoView:opts=>actions.push({action:'scroll',opts,id:node.props.id})};}while(effects.length)effects.shift()();return tree;};
   render();return{render,nodes,actions,requests,unmount(){cells.forEach(cell=>cell?.cleanup?.());},setId(value){id=value;render();},async ready(){await new Promise(setImmediate);return render();}};
 }
-for(const reduced of [false,true])test(`Inspect Evidence scrolls and focuses the loaded panel (reduced motion=${reduced})`,async()=>{
-  const h=harness({reduced});const tree=await h.ready();const button=h.nodes(tree).find(n=>n.type==='button'&&n.props.children==='Inspect Evidence');
+for(const reduced of [false,true])test(`View criterion results scrolls and focuses the loaded panel (reduced motion=${reduced})`,async()=>{
+  const h=harness({reduced});const tree=await h.ready();const button=h.nodes(tree).find(n=>n.type==='button'&&n.props.children==='View criterion results');
   assert.ok(button);assert.equal(button.props.type,'button');assert.equal(button.props['aria-controls'],'evaluation-evidence-7');
   assert.equal(h.actions.length,0,'Loading alone must not move the viewport');button.props.onClick();
   assert.equal(h.actions[0].action,'focus');assert.equal(h.actions[0].opts.preventScroll,true);
@@ -38,12 +38,12 @@ for(const reduced of [false,true])test(`Inspect Evidence scrolls and focuses the
 });
 test('evidence target follows the selected evaluation',async()=>{
   const h=harness();await h.ready();h.setId(8);const tree=await h.ready();
-  const button=h.nodes(tree).find(n=>n.type==='button'&&n.props.children==='Inspect Evidence');button.props.onClick();
+  const button=h.nodes(tree).find(n=>n.type==='button'&&n.props.children==='View criterion results');button.props.onClick();
   assert.equal(button.props['aria-controls'],'evaluation-evidence-8');assert.equal(h.actions[1].id,'evaluation-evidence-8');
 });
 test('failed loads do not expose an evidence button with no panel',async()=>{
   const h=harness({failed:true});const tree=await h.ready();
-  assert.equal(h.nodes(tree).filter(n=>n.type==='button'&&n.props.children==='Inspect Evidence').length,0);
+  assert.equal(h.nodes(tree).filter(n=>n.type==='button'&&n.props.children==='View criterion results').length,0);
 });
 function player(readyState=1){
   const events=new Map();return{readyState,duration:60,currentTime:0,plays:0,pauses:0,loads:0,events,

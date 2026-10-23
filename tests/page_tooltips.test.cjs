@@ -67,7 +67,7 @@ function harness() {
 }
 
 test('navigation and controls on each page have useful help, including paid actions', () => {
-  for (const label of ['Overview', 'Call evaluations', 'Failed Calls', 'Performance & Insights', 'Reports', 'Transfer QA', 'Dialer intake', 'Settings', 'Timestamp regrading', 'Inspect Evidence', 'Refresh results', 'Date from', 'Revised overall score (%)', 'Ask QA Assistant']) {
+  for (const label of ['Overview', 'Call evaluations', 'Failed Calls', 'Performance & Insights', 'Reports', 'Transfer QA', 'Dialer intake', 'Settings', 'Timestamp regrading', 'View criterion results', 'Refresh results', 'Date from', 'Revised overall score (%)', 'Ask QA Assistant']) {
     assert.ok(help.helpForLabel(label).length > 30, label);
   }
   assert.match(help.helpForLabel('Regrade call'), /API credits/);
