@@ -31,6 +31,10 @@ def resolve(item, segments, duration=None):
         result = apply_agent_question_credit(item, proof)
         result["question_credit_policy"] = POLICY
         return result
+    if key in OUTCOMES:
+        # Keep the existing evidence/branch validator's decision and points.
+        # A transfer disposition alone never makes calibration criteria optional.
+        return item
     path = CONDITIONAL.get(key)
     # A path is established by agent questions, never by a customer response.
     path_questions = {

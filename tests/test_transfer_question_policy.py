@@ -35,8 +35,9 @@ def test_asked_questions_full_credit_independent_of_customer(program, reply):
         assert item["status"] == "pass"
         assert item["points_earned"] == item["points"]
         assert item["question_credit_previous_decision"]
-    assert not result["review_flags"]
-    assert result["overall_status"] == "PASS"
+    assert result["overall_status"] == "REVIEW_REQUIRED"
+    assert all(items[cid.replace("DEBT_", program + "_", 1)]["status"] == "review_required"
+               for cid in ("DEBT_BRANCH_ACCURACY", "DEBT_DATA_ACCURACY", "DEBT_DISQUALIFICATION_ACCURACY"))
     assert raw == original
 
 
@@ -73,3 +74,13 @@ def test_state_statement_does_not_count_as_a_question():
     from debt_question_credit import find_agent_question
     assert find_agent_question("DEBT_STATE_VERIFIED", [turn("You're living in Texas.")]) is None
     assert find_agent_question("DEBT_STATE_VERIFIED", [turn("You're living in Texas, correct?")])
+
+
+@pytest.mark.parametrize("cid", ["DEBT_BRANCH_ACCURACY", "DEBT_DATA_ACCURACY", "DEBT_DISQUALIFICATION_ACCURACY"])
+@pytest.mark.parametrize("status,points", [("pass", 2), ("fail", 0), ("review_required", None)])
+def test_transfer_preserves_validated_accuracy_decision(cid, status, points):
+    item = dict(criterion_id=cid, status=status, points_earned=points,
+                evidence_verified=status != "review_required", rationale="Existing validator decision")
+    original = copy.deepcopy(item)
+    assert resolve(item, [turn("Hello.")]) == original
+    assert item == original
