@@ -269,6 +269,7 @@ def score_criteria(
         verified: bool = False
         located: list[dict] = []
         warning: str | None = None
+        contract: dict = {}
         if criterion.key in duplicates:
             warning = "Duplicate results were supplied for this criterion."
         elif not item:
@@ -285,6 +286,8 @@ def score_criteria(
             located = validated.get("evidence") or []
             verified = bool(validated.get("evidence_verified"))
             warning = validated.get("evidence_validation_reason")
+            contract = {k: validated[k] for k in ('evidence_contract_version', 'evidence_location_status',
+                'role_authority_status', 'decision_support_status', 'hold_reasons', 'unverified_evidence') if k in validated}
         else:
             # Compatibility for old transcript-only rescore callers.
             # This confirms text occurrence, not timestamp or speaker provenance.
@@ -301,7 +304,7 @@ def score_criteria(
         if warning:
             status = "review_required"
             verified = False
-            located = []
+            # Keep already located quotes for display even when another quote failed.
             errors.append(f"{criterion.key}:{warning}")
         points: float = float(criterion.points)
         earned: float = 0.0
@@ -312,9 +315,10 @@ def score_criteria(
         if criterion.critical and status == "fail":
             critical_failure = True
         entry: dict = {
+            **contract,
             "key": criterion.key, "name": criterion.name,
             "section": criterion.section, "status": status,
-            "points_earned": earned, "points_available": points,
+            "points_earned": None if status == "review_required" else earned, "points_available": points,
             "evidence": quote.strip() if verified and quote else (
                 located[0]["excerpt"] if located else ""
             ),

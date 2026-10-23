@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 import math
+from evidence_contract import apply_location_contract, hold
 
 
 
@@ -290,11 +291,7 @@ def locate_excerpt(
     }]
 
 def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) -> list[dict]:
-    """Locate a quote within an explicit source segment; do not assign a role.
-
-    The caller's index selects stored provenance only. Brief customer replies
-    require question context; a complete short staff turn may use its index.
-    """
+    """Locate complete indexed short turns independently of role authority."""
     index = entry.get("segment_index")
     if type(index) is not int or not 0 <= index < len(segments):
         return []
@@ -302,13 +299,18 @@ def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) 
     if not isinstance(source, dict):
         return []
     usable = normalize_segments([source], duration)
-    short_agent_turn = bool(usable and usable[0]["speaker_role"] == "agent"
-        and usable[0]["speaker_id"]
+    if any(entry.get(k) is not None and entry[k] != source.get(k)
+           for k in ("ingestion_id", "recording_id")):
+        return []
+    short_whole_turn = bool(usable
         and any(usable[0].get(k) not in (None, "") for k in ("ingestion_id", "recording_id"))
         and _spoken(entry.get("excerpt")) == _spoken(usable[0]["text"]))
     located = locate_excerpt(entry.get("excerpt"), [source], duration,
-                             _allow_short_agent_turn=short_agent_turn)
-    return [{**quote, "segment_index": index} for quote in located]
+                             _allow_short_agent_turn=short_whole_turn)
+    # A bare short customer turn has location, but no established answer context.
+    location_only = (len(_spoken(entry.get("excerpt")).split()) < 3
+                     and (not usable or usable[0]["speaker_role"] != "agent"))
+    return [{**quote, "segment_index": index, "location_only": location_only} for quote in located]
 
 
 def _amount_tokens(value: object) -> tuple[str, ...]:
@@ -461,13 +463,14 @@ def _review_result(
     error_code: str,
     evidence_type: str = "INVALID",
 ) -> tuple[dict, str]:
-    """Return a consistent unresolved decision without verified evidence."""
+    """Return an unresolved decision; retain partial locations separately."""
     result: dict = {
         **item,
         "original_evidence": item.get("original_evidence", item.get("evidence")),
         "pre_validation_status": item.get("pre_validation_status", item.get("status", item.get("result"))),
         "status": "review_required",
         "result": "REVIEW_REQUIRED",
+        "points_earned": None,
         "unverified_evidence": item.get("evidence"),
         "evidence": [],
         "evidence_type": evidence_type,
@@ -475,6 +478,8 @@ def _review_result(
         "evidence_validation_reason": message,
         "evidence_validation_code": error_code,
     }
+    hold(result, "omission_coverage" if error_code == "unverified_omission" else "quote_location_mismatch", message)
+    apply_location_contract(result, complete=False)
     return result, error_code
 
 
@@ -649,6 +654,8 @@ def validate_criterion_evidence(
     duration: object = None,
 ) -> tuple[dict, str | None]:
     """Verify quoted text, not the semantic correctness of a grading decision."""
+    item = {**item, "model_credit": item.get("model_credit", {
+        k: item.get(k) for k in ("status", "rationale", "points_earned")})}
     status: str = str(
         item.get("status") or item.get("result") or "review_required"
     ).strip().lower().replace(" ", "_")
@@ -751,6 +758,14 @@ def validate_criterion_evidence(
                        or locate_indexed_reviewed_amount(entry, segments, duration))
         else:
             located = locate_excerpt(entry["excerpt"], segments, duration)
+        # Prefer source-bound question/reply authority over bare short-turn location.
+        if index > 0 and not amount_anchored and (ordinary_turn or segment_anchored):
+            contextual = locate_source_reply(
+                {**entry, "segment_index": entry.get("segment_index", entry.get("turn_index"))},
+                {**excerpts[index - 1], "segment_index": excerpts[index - 1].get("segment_index", excerpts[index - 1].get("turn_index"))},
+                segments, duration)
+            if contextual:
+                located = contextual
         if not located and not anchored and not amount_anchored and not segment_anchored and index > 0:
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
         if not located and not anchored and not amount_anchored and index > 0:
@@ -762,6 +777,9 @@ def validate_criterion_evidence(
             located = locate_reviewed_amount_leadin(
                 entry, excerpts[index + 1], excerpts[index + 2], segments, duration,
             )
+        if located and any(entry.get(k) is not None and any(q.get(k) != entry[k] for q in located)
+                           for k in ('ingestion_id', 'recording_id')):
+            located = []
         if not located:
             rejected, code = _review_result(
                 item,
@@ -773,7 +791,21 @@ def validate_criterion_evidence(
                 "failed_excerpt_index": index, "failed_excerpt": entry,
                 "validated_excerpts": evidence,
             }
+            rejected["evidence"] = evidence
+            rejected["unverified_evidence"] = excerpts[index:]
+            apply_location_contract(rejected, complete=False)
             return rejected, code
+        authority_quotes = list(located) + [q['question_context'] for q in located if isinstance(q.get('question_context'), dict)]
+        for quote in authority_quotes:
+            matching_source = [s for s in usable
+                if (s['ingestion_id'], s['recording_id']) == (quote.get('ingestion_id'), quote.get('recording_id'))
+                and s['start'] >= quote['start_seconds'] and s['end'] <= quote['end_seconds']]
+            quote['role_authorized'] = bool(matching_source) and all(
+                s['speaker_role'] in {'agent', 'customer', 'homeowner', 'banker'}
+                and s['speaker_id'] and str(s['speaker_id']).strip().lower() not in {'unknown', 'none', 'null', 'unresolved'}
+                and segments[s['_source_index']].get('grading_authorized') is not False
+                and (segments[s['_source_index']].get('contextual_role') or {}).get('grading_authorized') is not False
+                for s in matching_source)
         evidence.extend(located)
 
     if status in {"pass", "partial"} and not evidence:
@@ -810,6 +842,11 @@ def validate_criterion_evidence(
     result.pop("evidence_validation_reason", None)
     result.pop("evidence_validation_code", None)
     result.pop("evidence_validation_details", None)
+    result.pop("unverified_evidence", None)
+    # Rebuild validation-derived holds; do not reuse caller authority metadata.
+    result["hold_reasons"] = [r for r in item.get("hold_reasons", [])
+                              if r.get("code") not in {"quote_location_mismatch", "role_uncertainty", "model_uncertainty"}]
+    apply_location_contract(result)
     return result, None
 
 

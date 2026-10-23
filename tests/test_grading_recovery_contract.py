@@ -47,7 +47,8 @@ def payload(program='DEBT'):
 
 def meta():
     return {'audio_duration_seconds':30,'duration':30,'transcript_complete':True,'transcript_status':'completed',
-            'timestamp_segments':[dict(text='A complete connected customer conversation. I am not currently enrolled in a debt relief program. I am current on my payments.', start=1,end=20)]}
+            'timestamp_segments':[dict(text='A complete connected customer conversation. I am not currently enrolled in a debt relief program. I am current on my payments.', start=1,end=20,
+                speaker_role='homeowner',speaker_id='test-customer',ingestion_id=7,recording_id='test-recording')]}
 
 
 def test_verified_branch_excludes_unresolved_inapplicable_criteria_without_inventing_evidence(monkeypatch):

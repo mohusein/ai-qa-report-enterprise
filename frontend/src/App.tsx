@@ -950,12 +950,17 @@ function Drawer({
                       <CriterionPoints criterion={criterion} />
                     </summary>
                     <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
+                    {(criterion.status === 'review_required' || criterion.hold_reasons?.length) && <p className="evidence-status">{evidenceStatusText(criterion)}</p>}
                     {Array.isArray(criterion.evidence) && criterion.evidence.length ? criterion.evidence.map((evidence: any, evidenceIndex: number) => (
                       <div className="evidence-row" key={`${evidence.timestamp}-${evidenceIndex}`}>
                         <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
                         <span><b>{evidence.speaker || "Unknown Speaker"}</b> — “{evidence.excerpt}”</span>
                       </div>
-                    )) : <p className="evidence-status">{evidenceStatusText(criterion)}</p>}
+                    )) : criterion.status !== 'review_required' && <p className="evidence-status">{evidenceStatusText(criterion)}</p>}
+                    {Array.isArray(criterion.unverified_evidence) && criterion.unverified_evidence.length > 0 && <div className="evidence-status">
+                      <b>Unverified or rejected citations</b>
+                      {criterion.unverified_evidence.map((quote: { excerpt?: string }, quoteIndex: number) => <p key={quoteIndex}>“{quote.excerpt || 'Citation unavailable'}”</p>)}
+                    </div>}
                   </details>
                 ))
               ) : (

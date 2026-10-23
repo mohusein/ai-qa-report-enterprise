@@ -24,6 +24,7 @@ def setup(monkeypatch, transcript, *, fail=None, fail_evidence="", disposition="
     return {"database_program": "MAGNOLIA", "source_dialer": "vicidial_green",
             "campaign_id": "MOR", "transfer_status": disposition, "duration": 300,
             "timestamp_segments": [{"start": 0, "end": 300, "speaker": "UNKNOWN",
+                                    "speaker_role": "agent", "speaker_id": "test-agent", "ingestion_id": 7,
                                     "text": transcript}]}
 
 

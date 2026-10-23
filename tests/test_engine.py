@@ -153,7 +153,7 @@ def test_verified_transfer_and_program_evidence_produce_numeric_grade(monkeypatc
     monkeypatch.setattr(engine, "ai_client", DummyAI())
     result = QAEngine().evaluate_call(
         "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line.",
-        {"duration": 120, "timestamp_segments": [{"start": 0, "end": 15, "speaker": "Agent", "text": "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line."}]},
+        {"duration": 120, "timestamp_segments": [{"start": 0, "end": 15, "speaker": "Agent", "speaker_role": "agent", "speaker_id": "test-agent", "ingestion_id": 7, "text": "Hello, I'm Jordan with Consumer Relief Group. The specialist is on the line."}]},
     )
     assert result["score"] == 100, result
     assert all(c["evidence_verified"] for c in result["criteria"])

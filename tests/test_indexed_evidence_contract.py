@@ -32,7 +32,8 @@ def test_invalid_or_mixed_references_do_not_fall_back(changes):
 
 def test_standalone_index_cannot_promote_short_unreviewed_reply():
     result,error=validate_criterion_evidence({'status':'pass','evidence':[{'excerpt':'No.','turn_index':1}]},segments(),10)
-    assert error and result['status']=='review_required'
+    assert error is None and result['status']=='review_required'
+    assert result['evidence_location_status']=='located'
 
 
 def test_disjoint_provider_shapes_prevent_mixed_anchors():

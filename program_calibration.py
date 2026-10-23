@@ -17,7 +17,7 @@ from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
-from criterion_credit import finalize_question_credit
+from criterion_credit import finalize_question_credit, retain_model_credit
 from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
 
@@ -173,6 +173,7 @@ def _prompt(
     criteria: str = "\n".join(
         (
             f"- {c.criterion_id} [{c.severity}]\n"
+            f"  Points: {c.points}\n"
             f"  Description: {c.description}\n"
             f"  Rule: {c.rule}"
             + (
@@ -965,6 +966,8 @@ def grade_program_call(
             })
 
         else:
+            for model_item in candidate['criteria']:
+                model_item.setdefault('model_credit', {k: model_item.get(k) for k in ('status', 'rationale', 'points_earned')})
             if program in {"DEBT", "IDRDEBT"}:
                 candidate_items: dict[str, dict] = {
                     item["criterion_id"]: item
@@ -1097,11 +1100,15 @@ def grade_program_call(
             "DEBT_UNSECURED_LOAN_AMOUNT": enrollment == "yes",
             "DEBT_PAYMENT_STATUS": enrollment == "yes",
             "DEBT_INCOME": enrollment == "yes",
-            "DEBT_MONTHS_BEHIND": payment == "current",
+            "DEBT_MONTHS_BEHIND": enrollment == "yes" or enrollment == "no" and payment == "current",
         }
 
         if enrollment == "unknown":
             debt_unknown_branches.update({
+                "DEBT_BRANCH_ACCURACY",
+                "DEBT_EMAIL",
+                "DEBT_DISQUALIFICATION_ACCURACY",
+                "DEBT_MONTHS_BEHIND",
                 "DEBT_ENROLLED_PROVIDER",
                 "DEBT_COMPARE_INTEREST",
                 "DEBT_ENROLLED_UNSETTLED_AMOUNT",
@@ -1112,14 +1119,14 @@ def grade_program_call(
             })
 
         if enrollment == "yes" and comparison == "unknown":
-            debt_unknown_branches.add(
-                "DEBT_ENROLLED_UNSETTLED_AMOUNT"
-            )
+            debt_unknown_branches.update({"DEBT_ENROLLED_UNSETTLED_AMOUNT", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL", "DEBT_DISQUALIFICATION_ACCURACY"})
 
         if enrollment == "no" and payment == "unknown":
-            debt_unknown_branches.add(
-                "DEBT_MONTHS_BEHIND"
-            )
+            debt_unknown_branches.update({"DEBT_MONTHS_BEHIND", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL"})
+
+        # A payment answer cannot resolve an exclusion on an unknown enrollment path.
+        if enrollment == "unknown":
+            debt_exclusions["DEBT_MONTHS_BEHIND"] = False
 
     permitted_exclusions: set[str] = {
         "DEBT_SAVINGS_TIMELINE",
@@ -1136,6 +1143,9 @@ def grade_program_call(
     for criterion in profile.criteria:
         criterion_id: str = criterion.criterion_id
         item: dict = supplied.get(criterion_id, {})
+        item = {**item, "model_credit": item.get("model_credit", {
+            k: item.get(k) for k in ("status", "rationale", "points_earned")})}
+        retain_model_credit(item, criterion.points)
 
         status: str = (
             str(item.get("status") or "review_required")
@@ -1167,14 +1177,13 @@ def grade_program_call(
         ):
             status = "review_required"
             blocked_fields = (["current_enrollment"] if enrollment == "unknown" else
-                              ["comparison_interest"] if criterion_id == "DEBT_ENROLLED_UNSETTLED_AMOUNT" and comparison == "unknown" else
+                              ["comparison_interest"] if enrollment == "yes" and comparison == "unknown" else
                               ["payment_status"])
             blockers = {field: branch_answers[field] for field in blocked_fields}
             item = {
                 **item,
-                "unverified_evidence": item.get("evidence"),
-                "evidence": [],
                 "branch_blockers": blockers,
+                "hold_reasons": item.get('hold_reasons', []) + [{"code": "unresolved_branch", "message": "Conditional applicability requires a supported branch answer."}],
                 "rationale": "The required branch answer could not be verified. Conditional applicability is pending: " + "; ".join(
                     field.replace("_", " ") + ": " + proof["rationale"]
                     for field, proof in blockers.items()
@@ -1228,8 +1237,9 @@ def grade_program_call(
                 validated_item, criteria, branch_answers, metadata, timeline_duration,
             )
 
-        if validated_item is not before_rule:
-            validated_item.pop("points_earned", None)
+        if validated_item is not before_rule and validated_item.get('status') == 'pass':
+            validated_item['decision_support_status'] = 'rule_verified'
+            validated_item['hold_reasons'] = [r for r in validated_item.get('hold_reasons', []) if r.get('code') != 'model_uncertainty']
 
         optional_timeline: bool = (
             program in {"DEBT", "IDRDEBT"}
@@ -1283,6 +1293,8 @@ def grade_program_call(
                 or ""
             ).strip(),
             "program_rule": criterion.rule,
+            "weight_provenance": {"points": criterion.points, "rubric_version": profile.version,
+                                  "calibration_version": profile.version, "source": profile.source_name},
             "evidence_timestamp": (
                 validated_item["evidence"][0].get("start_seconds")
                 if validated_item.get("evidence")

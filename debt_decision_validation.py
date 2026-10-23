@@ -5,6 +5,7 @@ import re
 
 from evidence_timestamps import locate_excerpt, normalize_segments, locate_reviewed_reply, _spoken
 from debt_eligibility_policy import reviewed_minimum_proof
+from evidence_contract import credit_authorized
 
 
 EMAIL_REQUEST = re.compile(
@@ -111,6 +112,13 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
                            metadata: dict, duration: object) -> dict:
     """Do not change weights, source roles, evidence gates or eligibility policy."""
     segments = metadata.get("timestamp_segments") or []
+    if any(s.get('grading_authorized') is False
+           or (s.get('contextual_role') or {}).get('grading_authorized') is False for s in segments):
+        return item
+    if item.get('evidence_contract_version') == 2 and (
+            item.get('role_authority_status') != 'established'
+            or any(q.get('location_only') for q in item.get('evidence') or [])):
+        return item
     usable = normalize_segments(segments, duration)
     if (metadata.get("transcript_complete") is not True
             or metadata.get("transcript_status") != "completed"

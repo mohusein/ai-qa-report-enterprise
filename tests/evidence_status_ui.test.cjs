@@ -22,5 +22,9 @@ test('unverified absence is not described as a confirmed omission',()=>{
 });
 test('exclusions do not imply missing required evidence; unknown holds stay pending',()=>{
  assert.match(describe({status:'not_applicable'}),/Excluded from score/);
- assert.match(describe({status:'review_required'}),/Points remain pending/);
+ assert.match(describe({status:'review_required'}),/points remain pending/);
+});
+test('located quotes and structured scoring holds remain distinct',()=>{
+ assert.match(describe({status:'review_required',evidence_verified:true}),/quotes are located/);
+ assert.match(describe({status:'review_required',hold_reasons:[{code:'credit_conflict',message:'Earned points conflict with weight.'}]}),/Earned points conflict/);
 });

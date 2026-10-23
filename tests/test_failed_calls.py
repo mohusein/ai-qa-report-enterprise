@@ -96,6 +96,34 @@ def test_worker_processes_targeted_queue_with_audit_history(store,monkeypatch):
     conn.close()
 
 
+def test_regrade_preserves_calibration_contract_and_previous_grade_history(store, monkeypatch):
+    import json
+    import timestamp_regrade
+    from test_evidence_authority_contract import pipeline
+    from calibration_profiles.debt import PROFILE
+    analysis = pipeline(monkeypatch, missing_answer=True)
+    old = {'calibration_version': PROFILE.version, 'criteria': [{'status': 'review_required', 'rationale': 'Historical hold'}]}
+    conn = db.get_connection()
+    conn.execute('UPDATE CallEvaluations SET grading_json=?,rubric_version=? WHERE evaluation_id=1', (json.dumps(old), PROFILE.version))
+    conn.commit(); conn.close()
+    monkeypatch.setattr(timestamp_regrade, 'combined_group_transcript', lambda *args: ('Synthetic transcript', [], {'call_group_id': 'g1', 'timestamp_segments': [{'start': 0, 'text': 'Synthetic'}]}))
+    monkeypatch.setattr(timestamp_regrade, 'QAEngine', lambda: object())
+    monkeypatch.setattr(timestamp_regrade, 'evaluate_routed_call', lambda *args: analysis)
+    job = failed.queue_failed_call(1)
+    assert timestamp_regrade.process_regrade_batch(1, job_id=job['job_id'])['review_required'] == 1
+    conn = db.get_connection()
+    try:
+        row = conn.execute('SELECT grading_json,rubric_version FROM CallEvaluations WHERE evaluation_id=1').fetchone()
+        saved = json.loads(row['grading_json'])
+        assert saved['calibration_version'] == saved['rubric_version'] == row['rubric_version'] == PROFILE.version
+        assert saved['criteria'] == analysis['criteria']
+        historical = json.loads(conn.execute('SELECT snapshot_json FROM EvaluationGradeHistory WHERE evaluation_id=1').fetchone()[0])
+        assert json.loads(historical['grading_json']) == old
+        assert conn.execute('SELECT calibration_version FROM RegradeItems WHERE job_id=?', (job['job_id'],)).fetchone()[0] == PROFILE.version
+    finally:
+        conn.close()
+
+
 def test_concurrent_requests_queue_only_one_attempt(store):
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=2) as pool:

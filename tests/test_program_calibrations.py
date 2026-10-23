@@ -48,6 +48,9 @@ def metadata(program):
         "timestamp_source": "stored_whisper_segments",
         "timestamp_segments": [{
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
+            # Synthetic scoring decisions use an explicitly attributed source.
+            # Unknown-role safety is exercised separately by authority regressions.
+            "speaker_role": "homeowner", "speaker_id": "test-customer", "ingestion_id": 7, "recording_id": "test-recording",
             "text": (
                 "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
                 "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
