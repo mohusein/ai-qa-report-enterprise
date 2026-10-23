@@ -665,7 +665,7 @@ def _has_unresolved_uncertainty(
 
     return False
 
-def validate_criterion_ids(items: list, profile) -> None:
+def validate_criterion_ids(items: list, profile, *, allow_missing: bool = False) -> set[str]:
     expected = {
         criterion.criterion_id
         for criterion in profile.criteria
@@ -690,10 +690,11 @@ def validate_criterion_ids(items: list, profile) -> None:
         seen.add(criterion_id)
 
     missing = expected - seen
-    if missing:
+    if missing and not allow_missing:
         raise ValueError(
             "Missing criteria: " + ", ".join(sorted(missing))
         )
+    return missing
 
 def validate_debt_branch_answers(
     raw_answers: object,
@@ -929,13 +930,24 @@ def grade_program_call(
                 # Accept a complete retry for compatible providers, but retain
                 # already validated findings. A retry can change only targets.
                 from types import SimpleNamespace
-                subset = [x for x in candidate['criteria'] if isinstance(x, dict) and x.get('criterion_id') in repair_ids]
-                validate_criterion_ids(subset, SimpleNamespace(criteria=[
-                    c for c in profile.criteria if c.criterion_id in repair_ids]))
-                if any(not isinstance(x, dict) or x.get('criterion_id') not in {c.criterion_id for c in profile.criteria}
-                       for x in candidate['criteria']):
-                    raise ValueError('Unknown criterion in targeted reassessment')
+                # Providers may still return a full response. Validate all IDs,
+                # including non-target entries, but never overwrite those findings.
+                validate_criterion_ids(candidate['criteria'], profile, allow_missing=True)
+                subset = [x for x in candidate['criteria'] if x['criterion_id'] in repair_ids]
+                missing = validate_criterion_ids(subset, SimpleNamespace(criteria=[
+                    c for c in profile.criteria if c.criterion_id in repair_ids]), allow_missing=True)
                 replacements = {x['criterion_id']: x for x in subset}
+                for previous in raw['criteria']:
+                    if previous['criterion_id'] in missing:
+                        replacements[previous['criterion_id']] = {
+                            'criterion_id': previous['criterion_id'],
+                            'status': 'review_required', 'points_earned': None, 'evidence': [],
+                            'unverified_evidence': previous.get('evidence'),
+                            'rationale': 'The bounded grading retry omitted this requested criterion. '
+                                         'No decision or points can be awarded without a validated response.',
+                            'response_repair': {'code': 'missing_requested_criterion',
+                                                'previous_model_decision': previous},
+                        }
                 next_branches = candidate.get('branch_answers', raw.get('branch_answers', {}))
                 if program == 'DEBT':
                     previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
@@ -1031,6 +1043,12 @@ def grade_program_call(
             )
 
             if not grading_complete:
+                if QA_PROVIDER != 'ollama':
+                    from types import SimpleNamespace
+                    options['response_format'] = response_format(SimpleNamespace(
+                        program=profile.program,
+                        criteria=[c for c in profile.criteria if c.criterion_id in repair_ids],
+                    ))
                 repair_context = evidence_repair_context(
                     evidence_results, metadata.get("timestamp_segments") or [], repair_ids,
                 )
