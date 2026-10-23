@@ -53,3 +53,41 @@ def test_quote_mismatch_feedback_does_not_normalize_or_relocate_the_answer():
     assert result['cited_source_and_adjacent_turns'][1]['text']=='Yeah.'
     assert 'Never borrow an earlier answer' in result['repair_instruction']
     assert (source,bad)==before
+
+
+def test_transfer_diagnostics_do_not_require_customer_outcome_proof():
+    state=dict(status='review_required',rationale='Agent question attribution unknown',evidence=[])
+    record=proof_repair_context(state,{}, {}, [],require_customer_facts=False)[0]
+    assert 'not a customer answer' in record['repair_instruction']
+    assert 'A question or staff assertion is not a customer answer' not in record['repair_instruction']
+
+
+import pytest
+@pytest.mark.parametrize('bad_disclosure',[False,True])
+def test_transfer_retry_respects_question_policy_and_keeps_disclosure_guards(monkeypatch,bad_disclosure):
+    import program_calibration as grading
+    from calibration_profiles.debt import PROFILE
+    from test_agent_question_credit import QUESTIONS,turn
+    from types import SimpleNamespace
+    source=[turn(text) for text in QUESTIONS.values()]+[turn('Do you still live in Texas?'),turn('What is your email address?')]
+    raw={'criteria':[dict(criterion_id=c.criterion_id,status='review_required',evidence=[],rationale='Missing customer facts') for c in PROFILE.criteria]}
+    for item,text in zip(raw['criteria'][:3],['Hello Pat, I am Alex calling from Consumer Relief Group.','This call is on a recorded line.','This debt relief program is for Texas residents.']):
+        item.update(status='pass',evidence=[dict(excerpt=text,segment_index=len(source))])
+        source.append(turn(text))
+    if bad_disclosure:raw['criteria'][1]['evidence']=[dict(excerpt='Invented recorded-line words',segment_index=0)]
+    requests=[]
+    def create(**options):
+        requests.append(copy.deepcopy(options));assert len(requests)<=2
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(raw)))])
+    monkeypatch.setattr(grading,'get_openai_client',lambda:SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    monkeypatch.setattr(grading,'detect_call_end',lambda *_:{})
+    metadata=dict(timestamp_segments=source,transfer_status='XFER',transcript_complete=True,duration=300)
+    original=copy.deepcopy(metadata)
+    result=grading.grade_program_call('Synthetic complete transfer conversation',metadata,forced_program='DEBT')
+    assert len(requests)==(2 if bad_disclosure else 1) and metadata==original
+    assert all(b['value']=='unknown' for b in result['branch_answers'].values())
+    assert result['overall_status']==('REVIEW_REQUIRED' if bad_disclosure else 'PASS')
+    if bad_disclosure:assert result['score'] is None
+    else:
+        assert result['score']==100
+        assert all(c['status']=='not_applicable' for c in result['criteria'] if c['criterion_id'] in {'DEBT_BRANCH_ACCURACY','DEBT_DATA_ACCURACY','DEBT_DISQUALIFICATION_ACCURACY'})
