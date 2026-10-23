@@ -194,6 +194,20 @@ def reviewed_branch_answer(field, supplied, segments, duration):
             'validation_code': 'reviewed_branch_exchange', 'validation_status': 'verified'}
 
 
+def _payment_statement_value(excerpt):
+    """Only explicit first-person declarations can stand without question context."""
+    if '?' in str(excerpt):
+        return None
+    text = _spoken(excerpt)
+    if re.fullmatch(r"(?:i am|i'm) (?:current|up to date) on my payments", text):
+        return 'current'
+    if re.fullmatch(r"(?:i am|i'm) (?:making|paying) (?:more than (?:the )?)?minimum(?: payments)?", text):
+        return 'current'
+    if re.fullmatch(r"(?:i am|i'm) behind on my payments", text):
+        return 'behind'
+    return None
+
+
 def source_reply_supports_branch(field, value, evidence):
     """Check every evidence shape; script progression never supplies an answer."""
     supported = []
@@ -225,12 +239,7 @@ def source_reply_supports_branch(field, value, evidence):
             if field == 'current_enrollment':
                 interpreted = _enrollment_statement(text)
             elif field == 'payment_status':
-                if re.fullmatch(r"i am behind on my payments", text):
-                    interpreted = 'behind'
-                elif re.fullmatch(r"i am current on my payments", text):
-                    interpreted = 'current'
-                elif re.fullmatch(r"i am (?:making|paying) (?:more than )?(?:the )?minimum payments", text):
-                    interpreted = 'current'
+                interpreted = _payment_statement_value(quote.get('excerpt'))
             if not any(quote.get(k) not in (None, '') for k in ('ingestion_id', 'recording_id')):
                 interpreted = None
         supported.append(interpreted == value)

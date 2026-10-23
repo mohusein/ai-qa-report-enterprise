@@ -1228,7 +1228,7 @@ def score_program_decisions(
             debt_unknown_branches.update({"DEBT_ENROLLED_UNSETTLED_AMOUNT", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL", "DEBT_DISQUALIFICATION_ACCURACY"})
 
         if enrollment == "no" and payment == "unknown":
-            debt_unknown_branches.update({"DEBT_MONTHS_BEHIND", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL"})
+            debt_unknown_branches.update({"DEBT_PAYMENT_STATUS", "DEBT_MONTHS_BEHIND", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL"})
 
         # A payment answer cannot resolve an exclusion on an unknown enrollment path.
         if enrollment == "unknown":
