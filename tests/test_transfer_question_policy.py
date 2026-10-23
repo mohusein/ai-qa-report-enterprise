@@ -98,3 +98,18 @@ def test_required_unenrolled_questions_cannot_all_disappear_from_denominator():
 def test_missing_months_question_with_unknown_payment_is_not_excluded():
     result = resolve(dict(criterion_id="DEBT_MONTHS_BEHIND", status="not_applicable"), [turn("Hello.")])
     assert result["status"] == "review_required"
+
+def test_scoring_uses_source_validated_enrollment_for_required_omissions():
+    import json
+    from test_program_calibrations import response_for, metadata
+    context = metadata("DEBT")
+    context["transfer_status"] = "XFER"
+    raw = json.loads(response_for(PROFILES["DEBT"]).choices[0].message.content)
+    result = score_program_decisions("Synthetic complete call", context, raw, program="DEBT")
+    assert result["branch_answers"]["current_enrollment"]["validation_status"] == "verified"
+    items = {c["criterion_id"]: c for c in result["criteria"]}
+    for cid in ("DEBT_CREDIT_CARD_AMOUNT", "DEBT_UNSECURED_LOAN_AMOUNT", "DEBT_PAYMENT_STATUS", "DEBT_INCOME"):
+        # Missing/unknown source attribution cannot turn an omission into an exclusion.
+        assert items[cid]["status"] in {"fail", "review_required"}
+        assert items[cid]["points_earned"] in {0, None}
+    assert items["DEBT_ENROLLED_PROVIDER"]["status"] == "not_applicable"
