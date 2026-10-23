@@ -67,9 +67,8 @@ def test_failed_branch_keeps_the_real_location_error_for_dependent_questions(mon
     branch=result['branch_answers']['current_enrollment']
     assert branch['value']=='unknown' and branch['validation_code']=='excerpt_mismatch'
     dependent=next(c for c in result['criteria'] if c['criterion_id']=='DEBT_ENROLLED_PROVIDER')
-    assert dependent['status']=='not_applicable'
-    previous = dependent['question_credit_previous_decision']
-    assert previous['branch_blockers']['current_enrollment']['validation_code']=='excerpt_mismatch'
+    assert dependent['status']=='review_required'
+    assert dependent['branch_blockers']['current_enrollment']['validation_code']=='excerpt_mismatch'
     assert result['score'] is None
 
 

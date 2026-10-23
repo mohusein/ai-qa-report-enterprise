@@ -50,8 +50,7 @@ def metadata(program):
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
             "text": (
                 "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
-                "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
-                "My next step is to bring the specialist on to go over your options."
+                "The agent gave an incorrect answer."
             ),
         }, {
             "start": 20, "end": 24, "speaker": "Customer", "speaker_role": "customer",
