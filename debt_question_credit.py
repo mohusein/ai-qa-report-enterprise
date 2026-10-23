@@ -34,6 +34,14 @@ def _matches(criterion_id, text):
     enquiry = enquiry or bool(re.match(
         r"^(?:(?:okay|ok|and|so|then) )*any (?:unsecured|personal|payday|signature) loans?\b", words,
     ))
+    if text.rstrip().endswith("?"):
+        prefix = r"^(?:(?:okay|ok|and|so|then) )*"
+        if criterion_id == "DEBT_CURRENT_ENROLLMENT":
+            enquiry = enquiry or bool(re.search(prefix + r"(?:you're|you are) (?:currently )?(?:working with|using|enrolled in)\b", words))
+        elif criterion_id == "DEBT_UNSECURED_LOAN_AMOUNT":
+            enquiry = enquiry or bool(re.search(prefix + r"you (?:got|have) any (?:personal|payday|signature|unsecured) loans?\b", words))
+        elif criterion_id == "DEBT_PAYMENT_STATUS":
+            enquiry = enquiry or bool(re.search(prefix + r"you (?:currently |still )?(?:making|paying)\b", words))
     if not enquiry:
         return False
     if criterion_id == "DEBT_CURRENT_ENROLLMENT":

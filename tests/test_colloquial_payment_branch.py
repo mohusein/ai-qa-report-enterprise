@@ -44,3 +44,19 @@ def test_alternatives_negations_qualifiers_and_negative_answers_stay_unknown(que
     {'speaker_id':'a'},{'recording_id':'other'},{'ingestion_id':2}])
 def test_payment_interpretation_never_waives_source_or_identity(change):
     assert check('You making your current minimum payments?',change=change)['value']=='unknown'
+
+
+@pytest.mark.parametrize('criterion,text',[
+    ('DEBT_CURRENT_ENROLLMENT',"You're working with any debt relief program at this time?"),
+    ('DEBT_UNSECURED_LOAN_AMOUNT','You got any personal loans, payday loans, signature loans out there?'),
+    ('DEBT_PAYMENT_STATUS','Okay, you making your current minimum payments on the $12,500 in the credit cards?'),
+])
+def test_colloquial_agent_enquiry_keeps_question_credit_separate_from_customer_facts(criterion,text):
+    from debt_question_credit import find_agent_question
+    source=[dict(text=text,start=1,end=4,speaker_role='agent',speaker_id='a',recording_id='r',ingestion_id=1)]
+    original=copy.deepcopy(source)
+    proof=find_agent_question(criterion,source,10)
+    assert proof and proof['evidence_verified'] is True
+    assert source==original and proof['evidence'][0]['speaker_role']=='agent'
+    assert find_agent_question(criterion,[{**source[0],'text':text[:-1]+'.'}],10) is None
+    assert find_agent_question(criterion,[{**source[0],'speaker_role':'customer'}],10) is None
