@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 
-def replay(evaluation, find_question, apply_credit):
+def replay(evaluation, find_question, apply_credit, *, validate_branches, question_exclusions):
     grading = evaluation["grading"]
     segments = []
     recordings = evaluation["recordings"]
@@ -23,25 +23,42 @@ def replay(evaluation, find_question, apply_credit):
     metadata = json.loads(recording.get("metadata_json") or "{}")
     duration = metadata.get("audio_duration_seconds")
     for source in json.loads(recording.get("transcription_segments_json") or "[]"):
-        segments.append({**source, "ingestion_id": recording["ingestion_id"],
-                         "recording_id": recording["record_id"]})
+        turn = dict(source)
+        for key, enclosing_key in (("ingestion_id", "ingestion_id"), ("recording_id", "record_id")):
+            declared = turn.get(key)
+            enclosing = recording[enclosing_key]
+            if declared not in (None, "") and str(declared) != str(enclosing):
+                raise ValueError(f"Segment {key} conflicts with enclosing recording provenance")
+            if declared in (None, ""):
+                turn[key] = enclosing
+        segments.append(turn)
+
+    answers = validate_branches(grading.get("branch_answers"), segments, duration)
+    exclusions = question_exclusions(answers)
 
     before = grading["criteria"]
     after = copy.deepcopy(before)
-    changes = []
     for item in after:
-        if item["status"] == "not_applicable":
+        if exclusions.get(item["criterion_id"]):
+            item.update(status="not_applicable", points_earned=None)
             continue
         proof = find_question(item["criterion_id"], segments, duration)
         if proof:
             updated = apply_credit(item, proof)
             updated["points_earned"] = item["points"]
-            if item["status"] != "pass" or item.get("points_earned") != item["points"]:
-                changes.append({"criterion_id": item["criterion_id"], "before": item["status"],
-                                "after": "pass", "points_before": item.get("points_earned"),
-                                "points_after": item["points"]})
             item.clear()
             item.update(updated)
+        elif item["status"] == "not_applicable" and item["criterion_id"] in exclusions:
+            # A saved label is not proof of an exclusion under today's policy.
+            item.update(status="review_required", points_earned=None)
+
+    changes = [
+        {"criterion_id": old["criterion_id"], "before": old["status"],
+         "after": new["status"], "points_before": old.get("points_earned"),
+         "points_after": new.get("points_earned")}
+        for old, new in zip(before, after)
+        if old["status"] != new["status"] or old.get("points_earned") != new.get("points_earned")
+    ]
 
     def summary(criteria):
         applicable = [item for item in criteria if item["status"] != "not_applicable"]
@@ -57,7 +74,7 @@ def replay(evaluation, find_question, apply_credit):
             "replay_type": "Saved grading plus deterministic question credit; no fresh model grading",
             "production_unchanged": True,
             "before": summary(before), "after": summary(after), "changes": changes,
-            "branch_answers_unchanged": {key: answer["value"] for key, answer in grading.get("branch_answers", {}).items()}}
+            "verified_branch_answers": {key: answer["value"] for key, answer in answers.items()}}
 
 
 if __name__ == "__main__":
@@ -67,7 +84,10 @@ if __name__ == "__main__":
     parser.add_argument("--evaluation-id", type=int, default=7609)
     args = parser.parse_args()
     sys.path.insert(0, str(args.policy_root.resolve()))
-    from debt_question_credit import find_agent_question, apply_agent_question_credit
+    from debt_question_credit import find_agent_question, apply_agent_question_credit, question_exclusions
+    from program_calibration import validate_debt_branch_answers
     rows = json.loads(args.snapshot.read_text(encoding="utf-8-sig"))
     evaluation = next(row for row in rows if row["evaluation_id"] == args.evaluation_id)
-    print(json.dumps(replay(evaluation, find_agent_question, apply_agent_question_credit), indent=2))
+    print(json.dumps(replay(evaluation, find_agent_question, apply_agent_question_credit,
+                           validate_branches=validate_debt_branch_answers,
+                           question_exclusions=question_exclusions), indent=2))
