@@ -1253,7 +1253,8 @@ def score_program_decisions(
 
         question_proof = (find_agent_question(
             criterion_id, metadata.get("timestamp_segments") or [], timeline_duration,
-        ) if program == "DEBT" else None)
+        ) if program == "DEBT" and (criterion_id != "DEBT_STATE_VERIFIED"
+            or transfer_question_policy.enabled(program, metadata)) else None)
 
         if program == "DEBT" and debt_exclusions.get(criterion_id) is True:
             # Applicability follows the already validated branch, not a model's
