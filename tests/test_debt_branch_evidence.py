@@ -99,3 +99,62 @@ def test_located_long_customer_branch_statement_remains_usable():
                    recording_id='recording', ingestion_id=1)]
     supplied = dict(value='no', evidence=[dict(excerpt=source[0]['text'], segment_index=0)])
     assert validate_debt_branch_answers({'current_enrollment': supplied}, source, 10)['current_enrollment']['value'] == 'no'
+
+
+@pytest.mark.parametrize('text,value,expected', [
+    ("You're currently making the minimum payments", 'current', 'unknown'),
+    ('Are you current on your payments?', 'current', 'unknown'),
+    ('I think I am current on my payments', 'current', 'unknown'),
+    ('I am not current on my payments', 'current', 'unknown'),
+    ('I am behind on my payments', 'current', 'unknown'),
+    ('I am current on my payments', 'current', 'current'),
+    ('I am making minimum payments', 'current', 'current'),
+    ('I am behind on my payments', 'behind', 'behind'),
+])
+def test_payment_branch_needs_positive_customer_answer(text, value, expected):
+    source = turns(reply=text)[1:]
+    original = copy.deepcopy(source)
+    supplied = dict(value=value, evidence=[dict(excerpt=text, segment_index=0)])
+    result = validate_debt_branch_answers({'payment_status': supplied}, source, 30)['payment_status']
+    assert result['value'] == expected
+    assert source == original
+
+
+def test_customer_question_and_staff_answer_do_not_prove_payment_branch():
+    source = turns("You're currently making the minimum payments", 'About minimum or a little more.')
+    source[0]['speaker_role'] = 'homeowner'
+    source[1]['speaker_role'] = 'agent'
+    supplied = answer(source, 'current')
+    result = validate_debt_branch_answers({'payment_status': supplied}, source, 30)['payment_status']
+    assert result['value'] == 'unknown'
+    assert result['validation_code'] == 'branch_reply_interpretation_unresolved'
+    assert result['unverified_evidence'] == supplied['evidence']
+
+
+def test_conflicting_customer_payment_statements_cannot_authorize_exclusion():
+    source = turns('I am current on my payments', 'I am behind on my payments')
+    source[0]['speaker_role'] = 'homeowner'
+    result = validate_debt_branch_answers({'payment_status': answer(source, 'current')}, source, 30)['payment_status']
+    assert result['value'] == 'unknown'
+
+
+def test_unproven_payment_branch_withholds_points_and_months_exclusion():
+    from calibration_profiles.debt import PROFILE
+    from test_program_calibrations import response_for, metadata
+    from program_calibration import score_program_decisions
+    raw = json.loads(response_for(PROFILE).choices[0].message.content)
+    meta = metadata('DEBT')
+    meta['timestamp_segments'].append(dict(text="You're currently making the minimum payments",
+        start=20, end=25, speaker_role='customer', speaker_id='customer', recording_id='fixture', ingestion_id=1))
+    index = len(meta['timestamp_segments']) - 1
+    raw['branch_answers']['payment_status'] = dict(value='current', evidence=[
+        dict(excerpt="You're currently making the minimum payments", segment_index=index)])
+    original = copy.deepcopy((raw, meta))
+    result = score_program_decisions(meta['timestamp_segments'][0]['text'], meta, raw, program='DEBT')
+    assert original == (raw, meta)
+    assert result['branch_answers']['payment_status']['value'] == 'unknown'
+    assert result['score'] is None
+    for key in ('DEBT_PAYMENT_STATUS', 'DEBT_MONTHS_BEHIND'):
+        item = next(c for c in result['criteria'] if c['criterion_id'] == key)
+        assert item['status'] == 'review_required'
+        assert item['points_earned'] is None

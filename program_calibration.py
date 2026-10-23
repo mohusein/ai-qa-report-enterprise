@@ -1176,9 +1176,9 @@ def score_program_decisions(
             )
 
         if enrollment == "no" and payment == "unknown":
-            debt_unknown_branches.add(
-                "DEBT_MONTHS_BEHIND"
-            )
+            debt_unknown_branches.update({
+                "DEBT_PAYMENT_STATUS", "DEBT_MONTHS_BEHIND"
+            })
 
     permitted_exclusions: set[str] = {
         "DEBT_SAVINGS_TIMELINE",
