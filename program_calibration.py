@@ -21,6 +21,7 @@ from evidence_timestamps import validate_criteria
 from criterion_credit import finalize_question_credit, question_credit
 from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
+from debt_question_credit import find_agent_question, apply_agent_question_credit
 
 STATUSES = {"PASS", "PARTIAL_PASS", "FAIL", "NOT_APPLICABLE", "REVIEW_REQUIRED"}
 PASS_RATE_CREDIT = {"PASS": True, "PARTIAL_PASS": True, "FAIL": False,
@@ -213,6 +214,13 @@ def _prompt(
     )
 
     debt_decision_rules = (
+        "DEBT agent-question credit: Full enquiry points are earned when the source agent asks the "
+        "current-enrollment, provider, comparison, unsettled-debt, credit-card amount, unsecured-loan, "
+        "payment-status, months-behind, or income question. A customer reply is not required for "
+        "these question criteria, including when branch applicability is unresolved. An established "
+        "branch exclusion remains not applicable. Do not invent answers, debt amounts, eligibility, "
+        "or exclusions from an unanswered question. Data accuracy, branch accuracy and correct "
+        "disqualification remain separate decisions. "
         "DEBT decision boundaries: The email criterion requires a request after the applicable branch, "
         "not successful collection; customer refusal alone does not justify partial or fail. "
         "Apply the flexible script policy: grade meaning, not verbatim wording. A clear no-other-loans "
@@ -1230,6 +1238,10 @@ def score_program_decisions(
         }:
             status = "review_required"
 
+        question_proof = (find_agent_question(
+            criterion_id, metadata.get("timestamp_segments") or [], timeline_duration,
+        ) if program == "DEBT" else None)
+
         if program == "DEBT" and debt_exclusions.get(criterion_id) is True:
             # Applicability follows the already validated branch, not a model's
             # ability to repeat that exclusion on every dependent criterion.
@@ -1237,6 +1249,10 @@ def score_program_decisions(
             item = {**item, "status": status, "evidence": [],
                     "rationale": "Not applicable under the verified DEBT branch answers.",
                     "applicability_proof": branch_answers}
+
+        elif question_proof is not None:
+            item = apply_agent_question_credit(item, question_proof)
+            status = "pass"
 
         elif (
             program == "DEBT"
@@ -1301,7 +1317,9 @@ def score_program_decisions(
         validated_item: dict = validated[0]
 
         before_rule = validated_item
-        if program == "DEBT":
+        if program == "DEBT" and not (
+            question_proof is not None and validated_item.get("status") == "pass"
+        ):
             validated_item = validate_debt_decision(
                 validated_item, criteria, branch_answers, metadata, timeline_duration,
             )
