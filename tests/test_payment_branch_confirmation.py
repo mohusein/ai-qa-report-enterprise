@@ -46,3 +46,22 @@ def test_working_with_a_debt_program_is_an_enrollment_question():
 
 def test_working_with_a_debt_collector_is_not_program_enrollment():
     assert check('current_enrollment', 'Are you working with a debt collector?', 'Yes.', 'yes')['value'] == 'unknown'
+
+
+@pytest.mark.parametrize('reply', [
+    'All my payments are up to date.',
+    "I'm I'm taking my payments, all my payments are up to date.",
+    'My payments are current.',
+])
+def test_explicit_first_person_payment_declaration_remains_customer_proof(reply):
+    assert check('payment_status', 'Are you making minimum payments or are you behind?', reply, 'current')['value'] == 'current'
+
+
+@pytest.mark.parametrize('reply', [
+    'All your payments are up to date.',
+    'All my payments are up to date?',
+    'I think all my payments are up to date.',
+    'All my payments are up to date but I am behind on another account.',
+])
+def test_payment_echo_question_uncertainty_and_qualification_remain_unproven(reply):
+    assert check('payment_status', 'Are you making minimum payments or are you behind?', reply, 'current')['value'] == 'unknown'

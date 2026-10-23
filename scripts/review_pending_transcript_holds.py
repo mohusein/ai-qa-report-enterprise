@@ -41,7 +41,10 @@ Other not_applicable outcomes require an explicit source-supported conditional b
 If not enrolled, provider/comparison/enrolled-amount criteria are not applicable.
 If enrolled, credit-card/unsecured-loan/payment/income questions on the non-enrolled branch are not applicable.
 Months-behind is not applicable when current on payments, or on the enrolled branch.
-Do not invent an eligibility threshold for IDRDEBT/Sterling. Consumer Relief DEBT uses the approved inclusive $10,000 minimum with no upper limit.
+Both Consumer Relief DEBT and Sterling IDRDEBT use the owner-approved inclusive $10,000 minimum qualifying debt.
+Consumer Relief DEBT has no upper limit. For Sterling, retain its existing unsecured-debt exclusions and enrollment/comparison rules;
+do not invent extra eligibility conditions or an upper limit from its $10,000-to-$20,000 data-accuracy tolerance.
+Meeting the debt minimum alone does not prove the complete qualification outcome.
 Do not use an agent eligibility assertion alone as proof. Do not assert an update was made to a dialer based solely on spoken text.
 Pass requires the rule to be satisfied; positive partial credit may be retained when justified by the application points contract.
 Fail requires a supported violation. Omission cannot be proved by a random nearby quote; retain review if source completeness/applicability is unclear.
