@@ -133,6 +133,7 @@ def locate_excerpt(
     duration: object = None,
     *,
     _allow_short_agent_turn: bool = False,
+    _anchor_source_index: int | None = None,
 ) -> list[dict]:
     """Locate one unambiguous quote using stored segment bounds."""
     words: list[str] = _spoken(excerpt).split()
@@ -212,6 +213,10 @@ def locate_excerpt(
                             first_token,
                             last_token,
                         )
+
+                        if (_anchor_source_index is not None
+                                and usable[first_token[0]]["_source_index"] != _anchor_source_index):
+                            continue
 
                         # Larger windows can rediscover the same occurrence.
                         if key not in matches:
@@ -313,7 +318,43 @@ def locate_segment_excerpt(entry: dict, segments: list[dict], duration: object) 
     # A bare short customer turn has location, but no established answer context.
     location_only = (relaxed_short and len(_spoken(entry.get("excerpt")).split()) < 3
                      and (not usable or usable[0]["speaker_role"] != "agent"))
-    return [{**quote, "segment_index": index, "location_only": location_only} for quote in located]
+    if located:
+        return [{**quote, "segment_index": index, "location_only": location_only} for quote in located]
+    # An explicit index anchors the beginning of a literal quote, not a search
+    # for a similar quote elsewhere. Permit bounded consecutive segments of the
+    # same stored voice and recording when a sentence straddles a boundary.
+    if not usable or not usable[0]["speaker_id"]:
+        return []
+    first = usable[0]
+    source_key = (first["ingestion_id"], first["recording_id"])
+    if not any(value not in (None, "") for value in source_key):
+        return []
+    window = [source]
+    previous = first
+    for raw in segments[index + 1:index + 8]:
+        following = normalize_segments([raw], duration)
+        if not following:
+            break
+        turn = following[0]
+        if ((turn["ingestion_id"], turn["recording_id"]) != source_key
+                or (turn["speaker"], turn["speaker_id"], turn["speaker_role"]) !=
+                   (first["speaker"], first["speaker_id"], first["speaker_role"])
+                or not 0 <= turn["start"] - previous["end"] <= 15):
+            break
+        window.append(raw)
+        previous = turn
+    if len(window) == 1:
+        return []
+    located = locate_excerpt(entry.get("excerpt"), window, duration,
+                             _anchor_source_index=0)
+    if not located:
+        return []
+    quote = located[0]
+    endings = [offset for offset, turn in enumerate(normalize_segments(window, duration))
+               if turn["end"] == quote["end_seconds"]]
+    if len(endings) != 1:
+        return []
+    return [{**quote, "segment_index": index, "end_segment_index": index + endings[0]}]
 
 
 def _amount_tokens(value: object) -> tuple[str, ...]:
@@ -614,8 +655,13 @@ def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
         return []
     quote = located[0]
     usable = {s["_source_index"]: s for s in normalize_segments(segments, duration)}
+    # The question may span a validated same-voice segment range. Use its
+    # final source turn for adjacency; retain the full located question context.
+    end_index = quote.get("end_segment_index", quote.get("segment_index"))
     questions = [s for s in usable.values()
-                 if s["start"] == quote["start_seconds"] and s["end"] == quote["end_seconds"]
+                 if s["end"] == quote["end_seconds"]
+                 and (s["_source_index"] == end_index if end_index is not None
+                      else s["start"] == quote["start_seconds"])
                  and s["recording_id"] == quote["recording_id"]
                  and s["ingestion_id"] == quote["ingestion_id"]]
     if len(questions) != 1:

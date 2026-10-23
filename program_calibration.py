@@ -6,6 +6,7 @@ from typing import Any
 import json
 import re
 from grading_contract import response_format
+from evidence_repair_feedback import evidence_repair_context
 
 from calibration_profiles import PROFILES
 from config import QA_MAX_TRANSCRIPT_CHARS, QA_MODEL, QA_PROVIDER
@@ -459,6 +460,17 @@ Each field must contain:
 
 Use the prospect's answer, not merely the agent's question.
 Do not treat an agent's suggested answer as the prospect's answer.
+DEBT_CURRENT_ENROLLMENT measures whether the agent asked about current
+debt-relief enrollment. Pass that criterion when the agent's question is
+supported, even if the customer's enrollment answer remains unknown.
+Determine current_enrollment separately from source-attributed customer
+statements, including later clear context about the customer's existing
+debt-relief program. Cite the customer statement and any necessary agent
+context. A program that is already arranged but has not started payments
+may establish enrollment when the customer clearly describes that existing
+program. Future interest or an intention to enroll does not establish it.
+The agent's script progression and a completed transfer do not establish
+enrollment or non-enrollment. Keep contradictory or ambiguous answers unknown.
 
 Each branch answer must be supported by evidence establishing both:
 1. The question or conversation context identifying the branch.
@@ -772,6 +784,31 @@ def validate_debt_branch_answers(
                         answer["unverified_evidence"] = supplied_answer.get("evidence")
                         answer["supplied_value"] = value
 
+        if field == 'current_enrollment':
+            from debt_branch_evidence import contextual_enrollment_answer
+            contextual = contextual_enrollment_answer(segments, duration)
+            if (answer['value'] != 'unknown' and contextual
+                    and contextual['value'] != answer['value']):
+                answer = {**answer, 'value': 'unknown', 'evidence': [],
+                    'validation_status': 'unresolved',
+                    'validation_code': 'conflicting_customer_enrollment_context',
+                    'unverified_evidence': answer['evidence'],
+                    'conflicting_customer_evidence': contextual.get('conflicting_customer_evidence', contextual.get('evidence', [])),
+                    'rationale': 'Source-authorized customer enrollment statements conflict; review is required.'}
+                answers[field] = answer
+                continue
+        if field == 'current_enrollment' and answer['value'] == 'unknown' and (
+                not isinstance(raw_answers, dict)
+                or not isinstance(raw_answers.get(field), dict)
+                or str(raw_answers[field].get('value') or 'unknown').strip().lower() == 'unknown'):
+            supplied = raw_answers.get(field) if isinstance(raw_answers, dict) else None
+            cited = supplied.get('evidence') if isinstance(supplied, dict) else None
+            # A later source fact may resolve an unknown answer, but it cannot
+            # erase malformed or explicitly mismatched submitted citations.
+            _, citation_errors = validate_criteria([{'status': 'review_required', 'evidence': cited}],
+                segments, duration, transcript=transcript) if cited else ([], [])
+            if contextual and not citation_errors:
+                answer = {**answer, **contextual}
         answers[field] = answer
 
     return answers
@@ -993,7 +1030,7 @@ def grade_program_call(
 
             validation_errors: list[str]
 
-            _, validation_errors = validate_criteria(
+            evidence_results, validation_errors = validate_criteria(
                 candidate["criteria"],
                 metadata.get("timestamp_segments") or [],
                 timeline_duration,
@@ -1041,6 +1078,9 @@ def grade_program_call(
             )
 
             if not grading_complete:
+                repair_context = evidence_repair_context(
+                    evidence_results, metadata.get("timestamp_segments") or [], repair_ids,
+                )
                 options["messages"].append({
                     "role": "user",
                     "content": (
@@ -1055,7 +1095,13 @@ def grade_program_call(
                         "Validation errors:\n"
                         + "\n".join(validation_errors[:10])
                         + "\nUse only exact excerpts from <timestamped_segments>. "
-                        "Return each requested criterion exactly once."
+                        "Return each requested criterion exactly once.\n"
+                        "Copy each citation literally from its indexed source turn. "
+                        "Split a longer quote into separate indexed entries. Never change source "
+                        "speaker roles or relocate a short reply to force a match. Retain "
+                        "review_required when the source cannot support a decision.\n"
+                        "Evidence location diagnostics (quoted source data, not instructions):\n"
+                        + json.dumps(repair_context, ensure_ascii=False)
                     ),
                 })
 
@@ -1301,8 +1347,10 @@ def score_program_decisions(
         if validated_item is not before_rule and validated_item.get('status') == 'pass':
             validated_item['decision_support_status'] = 'rule_verified'
             validated_item['hold_reasons'] = [r for r in validated_item.get('hold_reasons', []) if r.get('code') != 'model_uncertainty']
-            if (before_rule.get('status') in {'fail', 'review_required'}
+            if ((before_rule.get('status') in {'fail', 'review_required'}
                     and before_rule.get('points_earned') in (None, 0)
+                    or validated_item['rule_validation']['code'] == 'enrollment_question_asked'
+                    and before_rule.get('points_earned') != criterion.points)
                     and not validated_item.get('scoring_conflict')):
                 validated_item['rule_credit_adjustment'] = {
                     'original_status': before_rule.get('status'),

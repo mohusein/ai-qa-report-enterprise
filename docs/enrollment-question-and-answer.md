@@ -1,0 +1,32 @@
+# Enrollment enquiry and customer enrollment are separate decisions
+
+`DEBT_CURRENT_ENROLLMENT` measures whether the agent asked about present
+debt-relief enrollment. A source-authorized agent question can receive full
+question credit even when the customer answer is missing or unresolved. The
+independent `enrollment_question_asked` rule retains the prior model decision
+and records any credit adjustment. Invalid original point conflicts remain
+under review. It never assigns customer roles or changes source transcripts.
+
+`branch_answers.current_enrollment` separately controls applicability. Exact
+customer statements about present enrollment can establish yes or no. A
+source-authorized customer describing an existing program that has not started
+payments can establish yes when responding to an adjacent question about the
+unsettled balance in their program. Both turns must have distinct agent/customer
+voices and matching source identities. Real clock gaps must remain bounded;
+missing clocks alone do not invalidate an adjacent source exchange. Bare short
+answers continue through the independently reviewed exchange gate.
+
+The contextual fallback resolves unknown or missing enrollment answers using
+stored customer facts. It cannot replace an explicitly declared answer whose
+citations fail validation, erase malformed citations, or resolve conflicting
+customer statements. Accepted model answers are also checked against conflicting
+customer context. Future intent, historical enrollment, staff assumptions,
+script progression, and transfers do not establish current enrollment. Unknown
+or explicitly unauthorized roles remain unresolved.
+
+Conditional questions and path accuracy use the established customer answer,
+not the question credit. When enrollment remains unknown, those decisions stay
+pending even if the agent earned all five question points. Other unresolved
+criteria still suppress the overall numeric grade. This does not rewrite saved
+evaluations; historical adjudications require their separate source/history
+workflow. Calibration weights and version are unchanged.

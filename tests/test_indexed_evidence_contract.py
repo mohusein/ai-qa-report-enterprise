@@ -38,7 +38,7 @@ def test_standalone_index_cannot_promote_short_unreviewed_reply():
 
 def test_disjoint_provider_shapes_prevent_mixed_anchors():
     import jsonschema
-    schema=response_format(PROFILE)['json_schema']['schema']['properties']['criteria']['items']['properties']['evidence']['items']
+    schema=response_format(PROFILE)['json_schema']['schema']['properties']['criteria']['items']['anyOf'][0]['properties']['evidence']['items']
     jsonschema.validate({'excerpt':'Exact words','segment_index':0},schema)
     jsonschema.validate({'excerpt':'No.','turn_index':1,'question_turn_index':0,'question_excerpt':'Are you currently enrolled?'},schema)
     for invalid in [{'excerpt':'No.','turn_index':1}, {'excerpt':'No.','segment_index':1,'turn_index':1,'question_turn_index':0,'question_excerpt':'Are you enrolled?'}, {'excerpt':'No.','segment_index':None,'turn_index':1,'question_turn_index':0,'question_excerpt':'Are you enrolled?'}]:

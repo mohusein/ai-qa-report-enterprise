@@ -10,7 +10,100 @@ def _ordinary_index(entry):
     return indexes[0] if len(indexes) == 1 and type(indexes[0]) is int else None
 
 
+def enrollment_question(text):
+    """Recognize the act of asking about present debt-program enrollment."""
+    raw = str(text or '').strip()
+    text = _spoken(raw)
+    if re.search(r"\b(?:you're|you are)\b", text) and not raw.endswith('?'):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:okay|ok|and|so|now) )*(?:are you|you're|you are|have you) "
+        r"(?:currently |already |still )?(?:(?:enrolled in|using|in|taking advantage of) "
+        r"(?:a |any |an existing |another )?debt relief program(?: right now| currently)?|"
+        r"enrolled in (?:a |any )?debt relief program yet)", text))
+
+
+def _enrollment_statement(text):
+    text = _spoken(text)
+    if re.fullmatch(r"i(?: am|'m) not (?:currently |already )?(?:enrolled in|in|using) (?:a|any) debt relief program", text):
+        return 'no'
+    if re.fullmatch(r"i(?: am|'m) (?:currently |already |still )?(?:enrolled in|in|using) (?:a|an existing|another) debt relief program", text):
+        return 'yes'
+    return None
+
+
+def _contextual_enrollment(question, reply):
+    """A customer's current program/account context can answer enrollment."""
+    asked = enrollment_question(question)
+    question, reply = _spoken(question), _spoken(reply)
+    explicit = _enrollment_statement(reply)
+    if explicit:
+        return explicit
+    if asked:
+        if re.fullmatch(r"(?:yes|yeah|yep|yup|yes i am)", reply):
+            return 'yes'
+        if re.fullmatch(r"(?:no|nope|no i am not|no i'm not)", reply):
+            return 'no'
+    if (re.search(r"\bhow much\b.*\bunsettled\b.*\b(?:your program|enrolled in (?:your|the) program)\b", question)
+            and not re.search(r"\b(?:if|would|could|not|never)\b", question)
+            and re.fullmatch(r"(?:(?:okay|ok|well) )*it (?:hasn't|has not) (?:even )?started yet "
+                             r"i (?:haven't|have not) made (?:a|my first) payment (?:on it)?(?: or anything)?", reply)):
+        return 'yes'
+    return None
+
+
+def contextual_enrollment_answer(segments, duration):
+    """Find clear source-authorized customer facts, never staff progression."""
+    from evidence_timestamps import validate_criterion_evidence
+    from evidence_contract import credit_authorized
+    candidates = []
+    for index, turn in enumerate(segments):
+        if turn.get('speaker_role') not in {'customer', 'homeowner'}:
+            continue
+        if not any(turn.get(k) not in (None, '') for k in ('ingestion_id', 'recording_id')):
+            continue
+        value = _enrollment_statement(turn.get('text'))
+        entries = [{'segment_index': index, 'excerpt': turn.get('text')}]
+        if value is None and index:
+            question = segments[index - 1]
+            if question.get('speaker_role') != 'agent' or question.get('speaker_id') == turn.get('speaker_id'):
+                continue
+            source = (turn.get('ingestion_id'), turn.get('recording_id'))
+            if not any(v not in (None, '') for v in source) or source != (question.get('ingestion_id'), question.get('recording_id')):
+                continue
+            from evidence_timestamps import normalize_segments
+            timed = normalize_segments([question, turn], duration)
+            if len(timed) == 2 and not 0 <= timed[1]['start'] - timed[0]['end'] <= 15:
+                continue
+            value = _contextual_enrollment(question.get('text'), turn.get('text'))
+            # Bare replies retain the separate independently reviewed exchange
+            # gate; optional-clock fallback must not bypass that gate.
+            if len(_spoken(turn.get('text')).split()) < 3:
+                continue
+            entries.insert(0, {'segment_index': index - 1, 'excerpt': question.get('text')})
+        if value is None:
+            continue
+        proof, error = validate_criterion_evidence({'status': 'pass', 'evidence': entries}, segments, duration)
+        if error or not credit_authorized(proof):
+            continue
+        candidates.append((value, proof['evidence']))
+    if not candidates:
+        return None
+    if len({value for value, _ in candidates}) != 1:
+        return {'value': 'unknown', 'evidence': [], 'validation_status': 'unresolved',
+                'conflicting_customer_evidence': [q for _, quotes in candidates for q in quotes],
+                'validation_code': 'conflicting_customer_enrollment_context',
+                'rationale': 'Source-authorized customer enrollment statements conflict; review is required.'}
+    return {'value': candidates[0][0], 'evidence': [q for _, quotes in candidates for q in quotes],
+            'validation_status': 'verified', 'validation_code': 'customer_enrollment_context',
+            'rationale': 'Established from source-authorized customer enrollment statements or current-program context; question credit is evaluated separately.'}
+
+
 def _answer_value(field, question, reply):
+    if field == 'current_enrollment':
+        contextual = _contextual_enrollment(question, reply)
+        if contextual:
+            return contextual
     question, reply = _spoken(question), _spoken(reply)
     # Inverted questions and qualified replies are not safe yes/no shortcuts.
     if re.search(r"\b(?:not|never|don't|isn't|aren't|haven't)\b", question):
@@ -97,10 +190,7 @@ def source_reply_supports_branch(field, value, evidence):
             text = _spoken(quote.get('excerpt'))
             interpreted = None
             if field == 'current_enrollment':
-                if re.fullmatch(r"i am not (?:currently )?enrolled in (?:a|any) debt relief program", text):
-                    interpreted = 'no'
-                elif re.fullmatch(r"i am (?:currently )?enrolled in (?:a|any) debt relief program", text):
-                    interpreted = 'yes'
+                interpreted = _enrollment_statement(text)
             elif field == 'payment_status':
                 if re.fullmatch(r"i am behind on my payments", text):
                     interpreted = 'behind'
