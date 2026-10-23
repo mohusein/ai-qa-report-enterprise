@@ -555,8 +555,6 @@ def locate_reviewed_reply(entry: dict, segments: list[dict], duration: object) -
            or turn['speaker_id'] != question['speaker_id']
            or (turn['ingestion_id'], turn['recording_id']) != (question['ingestion_id'], question['recording_id'])
            or segments[turn['_source_index']].get('speaker_role_reviewed') is not True
-           or segments[turn['_source_index']].get('grading_authorized') is False
-           or (segments[turn['_source_index']].get('contextual_role') or {}).get('grading_authorized') is False
            for turn in question_turns):
         return []
     if any(not 0 <= right['start'] - left['end'] <= 15
