@@ -722,7 +722,6 @@ function Drawer({
     [savingReview, setSavingReview] = useState(false),
     [audioError, setAudioError] = useState("");
   const audioPlayers = useRef<Record<number, HTMLAudioElement | null>>({});
-  const pendingSeek = useRef<{ player: HTMLAudioElement; listener: () => void } | null>(null);
   const evidencePanel = useRef<HTMLElement | null>(null);
   function inspectEvidence() {
     const panel = evidencePanel.current;
@@ -732,29 +731,6 @@ function Drawer({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
       block: "start",
     });
-  }
-  function seekEvidence(evidence: any) {
-    const id = Number(evidence.ingestion_id || (item?.recordings?.length === 1 ? item.recordings[0].ingestion_id : 0));
-    const player = audioPlayers.current[id];
-    if (!player) { setAudioError("The recording for this evidence is unavailable. Select an available recording below."); return; }
-    const seconds = Number(evidence.seek_seconds ?? evidence.start_seconds ?? 0);
-    if (!Number.isFinite(seconds) || seconds < 0) { setAudioError("This evidence has an invalid audio timestamp."); return; }
-    setAudioError("");
-    if (pendingSeek.current) pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
-    Object.values(audioPlayers.current).forEach(other => { if (other && other !== player) other.pause(); });
-    const seek = () => {
-      pendingSeek.current = null;
-      try { player.currentTime = Number.isFinite(player.duration) ? Math.min(seconds, player.duration) : seconds; }
-      catch { setAudioError("Unable to seek this recording. Reload audio and try again."); }
-    };
-    if (player.readyState >= 1) seek();
-    else {
-      pendingSeek.current = { player, listener: seek };
-      player.addEventListener("loadedmetadata", seek, { once: true });
-      player.load();
-    }
-    void player.play().catch(() => setAudioError("Playback could not start. Press Play on the recording, or reload audio and try again."));
-    player.scrollIntoView({ block: "nearest" });
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -767,10 +743,6 @@ function Drawer({
       .catch(() => {});
     return () => {
       controller.abort();
-      if (pendingSeek.current) {
-        pendingSeek.current.player.removeEventListener("loadedmetadata", pendingSeek.current.listener);
-        pendingSeek.current = null;
-      }
     };
   }, [id]);
   const reviewInFlight = useRef(false);
@@ -950,14 +922,9 @@ function Drawer({
                       <CriterionPoints criterion={criterion} />
                     </summary>
                     <p>{criterion.rationale || criterion.reason || "No explanation recorded."}</p>
-                    {Array.isArray(criterion.evidence) && criterion.evidence.length ? criterion.evidence.map((evidence: any, evidenceIndex: number) => (
-                      <div className="evidence-row" key={`${evidence.timestamp}-${evidenceIndex}`}>
-                        {evidence.timestamp && (evidence.seek_seconds != null || evidence.start_seconds != null)
-                          ? <button className="timestamp-link" onClick={() => seekEvidence(evidence)}>{evidence.timestamp}</button>
-                          : <span className="evidence-status">Transcript verified; timestamp unavailable.</span>}
-                        <span><b>{evidence.speaker || "Unknown Speaker"}</b> — “{evidence.excerpt}”</span>
-                      </div>
-                    )) : <p className="evidence-status">{evidenceStatusText(criterion)}</p>}
+                    {(!Array.isArray(criterion.evidence) || !criterion.evidence.length) && (
+                      <p className="evidence-status">{evidenceStatusText(criterion)}</p>
+                    )}
                   </details>
                 ))
               ) : (
