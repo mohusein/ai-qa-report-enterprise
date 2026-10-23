@@ -47,6 +47,8 @@ def test_credit_conflicts_request_targeted_repair_without_clamping(monkeypatch, 
     assert "Points weight is 3" in requests[1]["messages"][-1]["content"]
     item = next(x for x in grade["criteria"] if x["criterion_id"] == "DEBT_PAYMENT_STATUS")
     assert item["points_earned"] == (3 if repair_points == 3 else None)
+    assert item['model_reassessment_history'][0]['points_earned'] == 5
+    assert item['model_credit']['points_earned'] == repair_points
 
 
 @pytest.mark.parametrize("program", list(PROFILES))
@@ -72,6 +74,8 @@ def test_offline_scorer_cannot_clear_fabricated_evidence_or_incomplete_sources()
 
 def source_fixture():
     context = metadata("DEBT")
+    for turn in context['timestamp_segments']:
+        turn.update(ingestion_id=1, recording_id='local-source')
     raw = json.loads(response_for(PROFILES["DEBT"]).choices[0].message.content)
     grade = calibration.score_program_decisions(context["timestamp_segments"][0]["text"], context, raw, program="DEBT")
     grade.update(audio_validation_status="valid")

@@ -27,8 +27,8 @@ def response_for(profile, *, fail=None, partial=None):
             "timestamp": "00:00:01", "rationale": "test",
         })
     content = json.dumps({"criteria": criteria, "summary": "test result", "branch_answers": {
-        "current_enrollment": {"value": "no", "evidence": [{"excerpt": "I am not currently enrolled in a debt relief program", "segment_index": 1}]},
-        "payment_status": {"value": "behind", "evidence": [{"excerpt": "I am behind on my payments", "segment_index": 1}]},
+        "current_enrollment": {"value": "no", "evidence": "I am not currently enrolled in a debt relief program"},
+        "payment_status": {"value": "behind", "evidence": "I am behind on my payments"},
     }})
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
@@ -48,15 +48,14 @@ def metadata(program):
         "timestamp_source": "stored_whisper_segments",
         "timestamp_segments": [{
             "start": 1.25, "end": 18.75, "speaker": "UNKNOWN",
+            # Synthetic scoring decisions use an explicitly attributed source.
+            # Unknown-role safety is exercised separately by authority regressions.
+            "speaker_role": "homeowner", "speaker_id": "test-customer", "ingestion_id": 7, "recording_id": "test-recording",
             "text": (
                 "yes this is a complete connected customer conversation. I am not currently enrolled in a debt relief program. I am behind on my payments. "
                 "The agent gave an incorrect answer. Hi specialist, I got Christine on the line here. "
                 "My next step is to bring the specialist on to go over your options."
             ),
-        }, {
-            "start": 20, "end": 24, "speaker": "Customer", "speaker_role": "customer",
-            "speaker_id": "customer", "recording_id": "fixture", "ingestion_id": 1,
-            "text": "I am not currently enrolled in a debt relief program. I am behind on my payments.",
         }],
     }
 

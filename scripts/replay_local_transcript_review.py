@@ -63,10 +63,23 @@ def reviewed_decisions(snapshot, review, profile):
             raise ValueError("Evidence requires ordered, unique stored source indexes.")
         if not str(decision.get("rationale") or "").strip():
             raise ValueError("Every adjudication needs its source-based reasoning.")
+        # This authorized, source-bound adjudication is a new decision. Preserve
+        # prior credit diagnostics, but do not make them the new submission.
+        prior_credit = {key: deepcopy(item[key]) for key in
+                        ('status', 'points_earned', 'rationale', 'model_credit', 'scoring_conflict', 'credit_validation')
+                        if key in item}
+        for key in ('model_credit', 'scoring_conflict', 'credit_validation', 'hold_reasons',
+                    'evidence_contract_version', 'evidence_location_status', 'role_authority_status',
+                    'decision_support_status', 'evidence_verified', 'evidence_validation_reason',
+                    'evidence_validation_code', 'evidence_validation_details', 'evidence_validation_warning',
+                    'unverified_evidence', 'original_evidence', 'pre_validation_status',
+                    'branch_blockers', 'semantic_validation', 'rule_validation', 'applicability_proof',
+                    'rule_credit_adjustment', 'income_credit_adjustment'):
+            item.pop(key, None)
         item.update(status=decision["status"], points_earned=decision["points_earned"],
                     evidence=[{"excerpt": segments[index]["text"], "segment_index": index}
                               for index in indexes],
-                    rationale=decision["rationale"],
+                    rationale=decision["rationale"], prior_credit=prior_credit,
                     local_adjudication={"reviewer": review["reviewer"],
                                         "source_segment_indexes": indexes})
     metadata = {

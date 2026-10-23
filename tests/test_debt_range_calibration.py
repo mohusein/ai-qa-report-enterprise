@@ -11,7 +11,8 @@ def metadata(transcript):
     return {
         "database_program": "DEBT", "duration": 300, "audio_usable": True,
         "timestamp_source": "stored_whisper_segments",
-        "timestamp_segments": [{"start": 1, "end": 30, "speaker": "Customer", "speaker_role": "customer", "text": transcript}],
+        "timestamp_segments": [{"start": 1, "end": 30, "speaker": "Customer", "text": transcript,
+                                "speaker_role": "homeowner", "speaker_id": "test-customer", "ingestion_id": 7, "recording_id": "test-recording"}],
     }
 
 

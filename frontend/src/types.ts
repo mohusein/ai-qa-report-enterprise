@@ -77,6 +77,9 @@ export type Recording = {
   playback_token?: string;
 };
 export type Criterion = {
+  evidence_verified?: boolean;
+  hold_reasons?: { code: string; message: string }[];
+  unverified_evidence?: { excerpt?: string }[];
   evidence_type?: string;
   evidence_validation_code?: string;
   evidence_validation_warning?: string;

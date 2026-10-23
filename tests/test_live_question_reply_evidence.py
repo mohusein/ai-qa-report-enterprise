@@ -71,10 +71,15 @@ def test_live_binding_rejects_unresolved_identity_wrong_source_time_and_qualifie
 def test_bare_reply_and_invalid_indexes_cannot_select_a_different_occurrence():
     source = turns()
     assert validate_criterion_evidence(dict(status="pass", evidence=[dict(excerpt="No.")]), source, 120)[1]
-    for index in (True, -1, 4):
+    for index in (True, -1):
         supplied = item(source, indexed=True)
         supplied["evidence"][1]["segment_index"] = index
         assert validate_criterion_evidence(supplied, source, 120)[1]
+    supplied = item(source, indexed=True)
+    supplied['evidence'][1]['segment_index'] = 4
+    result, error = validate_criterion_evidence(supplied, source, 120)
+    assert error is None and result['status'] == 'review_required'
+    assert result['evidence'][1]['start_seconds'] == 100
 
 
 def test_duplicate_unindexed_questions_and_invalid_intervening_turn_stay_unresolved():
@@ -122,7 +127,9 @@ def test_complete_short_agent_greeting_is_locatable_without_assigning_customer_c
     assert validate_criterion_evidence(supplied, source, 120)[1]
     supplied["evidence"][0]["excerpt"] = "Hello Alex"
     source[0]["speaker_role"] = "unknown"
-    assert validate_criterion_evidence(supplied, source, 120)[1]
+    value, error = validate_criterion_evidence(supplied, source, 120)
+    assert error is None and value['status'] == 'review_required'
+    assert value['evidence'][0]['speaker_role'] == 'unknown'
 
 
 @pytest.mark.parametrize("include_question", [True, False])
@@ -139,10 +146,10 @@ def test_grading_pipeline_does_not_withhold_score_for_locatable_live_answers(mon
     source = turns()
     for criterion in body["criteria"]:
         if criterion["criterion_id"] in {"DEBT_UNSECURED_LOAN_AMOUNT", "DEBT_DISQUALIFICATION_ACCURACY"}:
-            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 2)
+            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 1)
                                      for i in ([0, 1] if include_question else [1])]
         elif criterion["criterion_id"] == "DEBT_INCOME":
-            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 2)
+            criterion["evidence"] = [dict(excerpt=source[i]["text"], segment_index=i + 1)
                                      for i in ([2, 3] if include_question else [3])]
     response.choices[0].message.content = json.dumps(body)
     install_response(monkeypatch, response)

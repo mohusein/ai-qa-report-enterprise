@@ -33,5 +33,9 @@ def test_confirmation_tag_never_waives_role_or_source_checks(changes):
     'you are absolutely right', 'all right', 'The customer is in Florida',
     "you're still in Florida", 'your state information is correct'])
 def test_statement_and_generic_acknowledgment_are_not_confirmation_questions(question):
-    _, error = validate(question)
-    assert error is not None
+    item, error = validate(question)
+    # Indexed short turns remain displayable; location does not establish
+    # that an acknowledgement answers a confirmation question.
+    assert error is not None or item['status'] == 'review_required'
+    assert not any(q.get('evidence_match_method') == 'source_question_reply'
+                   for q in item['evidence'])

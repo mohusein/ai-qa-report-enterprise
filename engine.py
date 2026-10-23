@@ -230,10 +230,13 @@ def standard_transfer_scoring(
 ) -> dict:
     """Preserve the two-item track with partial credit and unresolved outcomes."""
     from evidence_timestamps import validate_criterion_evidence
+    from evidence_contract import credit_authorized
 
     source: dict[str, dict] = {item["key"]: item for item in rubric_scoring["criteria"]}
     quote_verified: bool = evidence_is_verifiable(transfer_evidence, transcript)
     timestamp_evidence: list[dict] = []
+    location_contract: dict = {}
+    quote_authorized = True
     if segments is not None:
         validated, error = validate_criterion_evidence(
             {"status": "pass", "evidence": transfer_evidence},
@@ -241,32 +244,38 @@ def standard_transfer_scoring(
         )
         timestamp_evidence = validated.get("evidence") or []
         quote_verified = error is None and validated.get("evidence_verified") is True
-    transfer_verified: bool = transfer_completed is True and quote_verified
+        quote_authorized = credit_authorized(validated)
+        location_contract = {key: validated[key] for key in (
+            'evidence_contract_version', 'evidence_location_status', 'role_authority_status',
+            'decision_support_status', 'hold_reasons', 'evidence_source', 'timestamp_verified',
+            'timestamp_warning', 'unverified_evidence') if key in validated}
+    transfer_verified: bool = transfer_completed is True and quote_verified and quote_authorized
     results: list[dict] = [{
+        **location_contract,
         "key": "transfer_completed", "name": "Successful transfer",
         "section": "Standard call grade",
         "status": "pass" if transfer_verified else "review_required",
-        "points_earned": 1.0 if transfer_verified else 0.0,
+        "points_earned": 1.0 if transfer_verified else None,
         "points_available": 1.0,
-        "evidence": transfer_evidence if transfer_verified else "",
-        "timestamp_evidence": timestamp_evidence if transfer_verified else [],
-        "evidence_verified": transfer_verified,
+        "evidence": transfer_evidence if quote_verified else "",
+        "timestamp_evidence": timestamp_evidence,
+        "evidence_verified": quote_verified,
         "rationale": "A completed transfer has supporting evidence." if transfer_verified else
         "Transfer completion or failure could not be verified.",
         "critical": False,
     }]
     explanation: dict = dict(source.get("program_overview") or {})
     status: str = str(explanation.get("status") or "review_required")
-    if status not in {"pass", "partial", "fail"} or not explanation.get("evidence_verified"):
+    if status not in {"pass", "partial", "fail"} or not explanation.get("evidence_verified") or not credit_authorized(explanation):
         status = "review_required"
     explanation.update({
         "key": "program_overview", "name": "Program explanation",
         "section": "Standard call grade", "status": status,
-        "points_earned": 1.0 if status == "pass" else 0.5 if status == "partial" else 0.0,
+        "points_earned": 1.0 if status == "pass" else 0.5 if status == "partial" else None if status == 'review_required' else 0.0,
         "points_available": 1.0, "critical": False,
     })
     results.append(explanation)
-    earned: float = sum(item["points_earned"] for item in results)
+    earned: float = sum(item["points_earned"] or 0 for item in results)
     reviews: list[dict] = [item for item in results if item["status"] == "review_required"]
     # Unknown keys/malformed entries are response-integrity problems.
     integrity_errors: list[str] = [error for error in rubric_scoring.get("validation_errors", [])

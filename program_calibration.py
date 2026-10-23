@@ -18,7 +18,7 @@ from program_classifier import classify_program
 from call_end_detection import detect_call_end
 from final_result import determine_final_result, pass_rate_credit, REVIEW_REQUIRED
 from evidence_timestamps import validate_criteria
-from criterion_credit import finalize_question_credit, question_credit
+from criterion_credit import finalize_question_credit, retain_model_credit, question_credit
 from debt_branch_evidence import reviewed_branch_answer
 from debt_decision_validation import validate_debt_decision
 
@@ -460,6 +460,17 @@ Each field must contain:
 
 Use the prospect's answer, not merely the agent's question.
 Do not treat an agent's suggested answer as the prospect's answer.
+DEBT_CURRENT_ENROLLMENT measures whether the agent asked about current
+debt-relief enrollment. Pass that criterion when the agent's question is
+supported, even if the customer's enrollment answer remains unknown.
+Determine current_enrollment separately from source-attributed customer
+statements, including later clear context about the customer's existing
+debt-relief program. Cite the customer statement and any necessary agent
+context. A program that is already arranged but has not started payments
+may establish enrollment when the customer clearly describes that existing
+program. Future interest or an intention to enroll does not establish it.
+The agent's script progression and a completed transfer do not establish
+enrollment or non-enrollment. Keep contradictory or ambiguous answers unknown.
 
 Each branch answer must be supported by evidence establishing both:
 1. The question or conversation context identifying the branch.
@@ -750,7 +761,7 @@ def validate_debt_branch_answers(
                                       rationale=failure.get("evidence_validation_reason") or "The branch evidence could not be validated.")
                     if not errors and validated:
                         from debt_branch_evidence import source_reply_supports_branch
-                        if not source_reply_supports_branch(field, value, validated[0]["evidence"]):
+                        if not source_reply_supports_branch(field, value, validated[0]["evidence"], segments):
                             errors = ["branch_reply_interpretation_unresolved"]
                             answer.update(validation_code=errors[0],
                                           rationale="The located customer reply does not establish the declared branch answer.")
@@ -774,6 +785,31 @@ def validate_debt_branch_answers(
                         answer["unverified_evidence"] = supplied_answer.get("evidence")
                         answer["supplied_value"] = value
 
+        if field == 'current_enrollment':
+            from debt_branch_evidence import contextual_enrollment_answer
+            contextual = contextual_enrollment_answer(segments, duration)
+            if (answer['value'] != 'unknown' and contextual
+                    and contextual['value'] != answer['value']):
+                answer = {**answer, 'value': 'unknown', 'evidence': [],
+                    'validation_status': 'unresolved',
+                    'validation_code': 'conflicting_customer_enrollment_context',
+                    'unverified_evidence': answer['evidence'],
+                    'conflicting_customer_evidence': contextual.get('conflicting_customer_evidence', contextual.get('evidence', [])),
+                    'rationale': 'Source-authorized customer enrollment statements conflict; review is required.'}
+                answers[field] = answer
+                continue
+        if field == 'current_enrollment' and answer['value'] == 'unknown' and (
+                not isinstance(raw_answers, dict)
+                or not isinstance(raw_answers.get(field), dict)
+                or str(raw_answers[field].get('value') or 'unknown').strip().lower() == 'unknown'):
+            supplied = raw_answers.get(field) if isinstance(raw_answers, dict) else None
+            cited = supplied.get('evidence') if isinstance(supplied, dict) else None
+            # A later source fact may resolve an unknown answer, but it cannot
+            # erase malformed or explicitly mismatched submitted citations.
+            _, citation_errors = validate_criteria([{'status': 'review_required', 'evidence': cited}],
+                segments, duration, transcript=transcript) if cited else ([], [])
+            if contextual and not citation_errors:
+                answer = {**answer, **contextual}
         answers[field] = answer
 
     return answers
@@ -948,6 +984,15 @@ def grade_program_call(
                             'response_repair': {'code': 'missing_requested_criterion',
                                                 'previous_model_decision': previous},
                         }
+                for previous_item in raw['criteria']:
+                    key = previous_item['criterion_id']
+                    if key in replacements:
+                        replacements[key]['model_reassessment_history'] = [
+                            *previous_item.get('model_reassessment_history', []),
+                            {**previous_item.get('model_credit', {field: previous_item.get(field)
+                                for field in ('status', 'rationale', 'points_earned')}),
+                             'evidence': previous_item.get('evidence')},
+                        ]
                 next_branches = candidate.get('branch_answers', raw.get('branch_answers', {}))
                 if program == 'DEBT':
                     previous_answers = validate_debt_branch_answers(raw.get('branch_answers'), metadata.get('timestamp_segments') or [], timeline_duration, transcript=transcript)
@@ -981,6 +1026,8 @@ def grade_program_call(
             })
 
         else:
+            for model_item in candidate['criteria']:
+                model_item.setdefault('model_credit', {k: model_item.get(k) for k in ('status', 'rationale', 'points_earned')})
             if program in {"DEBT", "IDRDEBT"}:
                 candidate_items: dict[str, dict] = {
                     item["criterion_id"]: item
@@ -1130,6 +1177,9 @@ def score_program_decisions(
         item["criterion_id"]: item
         for item in raw["criteria"]
     }
+    for supplied_item in supplied.values():
+        supplied_item.setdefault('model_credit', {key: supplied_item.get(key)
+            for key in ('status', 'rationale', 'points_earned')})
 
     if program in {"DEBT", "IDRDEBT"}:
         _apply_debt_overrides(
@@ -1174,11 +1224,15 @@ def score_program_decisions(
             "DEBT_UNSECURED_LOAN_AMOUNT": enrollment == "yes",
             "DEBT_PAYMENT_STATUS": enrollment == "yes",
             "DEBT_INCOME": enrollment == "yes",
-            "DEBT_MONTHS_BEHIND": payment == "current",
+            "DEBT_MONTHS_BEHIND": enrollment == "yes" or enrollment == "no" and payment == "current",
         }
 
         if enrollment == "unknown":
             debt_unknown_branches.update({
+                "DEBT_BRANCH_ACCURACY",
+                "DEBT_EMAIL",
+                "DEBT_DISQUALIFICATION_ACCURACY",
+                "DEBT_MONTHS_BEHIND",
                 "DEBT_ENROLLED_PROVIDER",
                 "DEBT_COMPARE_INTEREST",
                 "DEBT_ENROLLED_UNSETTLED_AMOUNT",
@@ -1189,14 +1243,14 @@ def score_program_decisions(
             })
 
         if enrollment == "yes" and comparison == "unknown":
-            debt_unknown_branches.add(
-                "DEBT_ENROLLED_UNSETTLED_AMOUNT"
-            )
+            debt_unknown_branches.update({"DEBT_ENROLLED_UNSETTLED_AMOUNT", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL", "DEBT_DISQUALIFICATION_ACCURACY"})
 
         if enrollment == "no" and payment == "unknown":
-            debt_unknown_branches.update({
-                "DEBT_PAYMENT_STATUS", "DEBT_MONTHS_BEHIND"
-            })
+            debt_unknown_branches.update({"DEBT_PAYMENT_STATUS", "DEBT_MONTHS_BEHIND", "DEBT_BRANCH_ACCURACY", "DEBT_EMAIL"})
+
+        # A payment answer cannot resolve an exclusion on an unknown enrollment path.
+        if enrollment == "unknown":
+            debt_exclusions["DEBT_MONTHS_BEHIND"] = False
 
     permitted_exclusions: set[str] = {
         "DEBT_SAVINGS_TIMELINE",
@@ -1213,6 +1267,9 @@ def score_program_decisions(
     for criterion in profile.criteria:
         criterion_id: str = criterion.criterion_id
         item: dict = supplied.get(criterion_id, {})
+        item = {**item, "model_credit": item.get("model_credit", {
+            k: item.get(k) for k in ("status", "rationale", "points_earned")})}
+        retain_model_credit(item, criterion.points)
 
         status: str = (
             str(item.get("status") or "review_required")
@@ -1244,14 +1301,13 @@ def score_program_decisions(
         ):
             status = "review_required"
             blocked_fields = (["current_enrollment"] if enrollment == "unknown" else
-                              ["comparison_interest"] if criterion_id == "DEBT_ENROLLED_UNSETTLED_AMOUNT" and comparison == "unknown" else
+                              ["comparison_interest"] if enrollment == "yes" and comparison == "unknown" else
                               ["payment_status"])
             blockers = {field: branch_answers[field] for field in blocked_fields}
             item = {
                 **item,
-                "unverified_evidence": item.get("evidence"),
-                "evidence": [],
                 "branch_blockers": blockers,
+                "hold_reasons": item.get('hold_reasons', []) + [{"code": "unresolved_branch", "message": "Conditional applicability requires a supported branch answer."}],
                 "rationale": "The required branch answer could not be verified. Conditional applicability is pending: " + "; ".join(
                     field.replace("_", " ") + ": " + proof["rationale"]
                     for field, proof in blockers.items()
@@ -1306,8 +1362,23 @@ def score_program_decisions(
                 validated_item, criteria, branch_answers, metadata, timeline_duration,
             )
 
-        if validated_item is not before_rule:
-            validated_item.pop("points_earned", None)
+        if validated_item is not before_rule and validated_item.get('status') == 'pass':
+            validated_item['decision_support_status'] = 'rule_verified'
+            validated_item['hold_reasons'] = [r for r in validated_item.get('hold_reasons', []) if r.get('code') != 'model_uncertainty']
+            if ((before_rule.get('status') in {'fail', 'review_required'}
+                    and before_rule.get('points_earned') in (None, 0)
+                    or validated_item['rule_validation']['code'] == 'enrollment_question_asked'
+                    and before_rule.get('points_earned') != criterion.points)
+                    and not validated_item.get('scoring_conflict')):
+                validated_item['rule_credit_adjustment'] = {
+                    'original_status': before_rule.get('status'),
+                    'original_points_earned': before_rule.get('points_earned'),
+                    'points_earned': criterion.points,
+                    'rule_code': validated_item['rule_validation']['code'],
+                    'calibration_version': profile.version,
+                    'reason': 'The independently supported deterministic rule establishes completion; this is a new rule decision, not a location-only award.',
+                }
+                validated_item['points_earned'] = criterion.points
 
         optional_timeline: bool = (
             program in {"DEBT", "IDRDEBT"}
@@ -1361,6 +1432,8 @@ def score_program_decisions(
                 or ""
             ).strip(),
             "program_rule": criterion.rule,
+            "weight_provenance": {"points": criterion.points, "rubric_version": profile.version,
+                                  "calibration_version": profile.version, "source": profile.source_name},
             "evidence_timestamp": (
                 validated_item["evidence"][0].get("start_seconds")
                 if validated_item.get("evidence")

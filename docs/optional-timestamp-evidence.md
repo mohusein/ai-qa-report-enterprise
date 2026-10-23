@@ -10,6 +10,11 @@ question/reply checks. Internal turn coordinates are never returned as audio
 timestamps. Valid audio locations retain their seek links; text-only evidence
 displays “Transcript verified; timestamp unavailable.”
 
+Version-2 evidence still separates text location from speaker and decision
+authority. An unattributed plain transcript can be displayed without gaining
+scoring authority. Missing clock metadata alone does not withhold credit from
+an otherwise supported, source-attributed decision.
+
 Missing or invented quotes, ambiguous unindexed text, unsupported short replies,
 unresolved branches and semantic uncertainty still require review. Neither a
 model rationale nor a missing timestamp alone establishes a pass.

@@ -5,6 +5,7 @@ import re
 
 from evidence_timestamps import locate_excerpt, normalize_segments, locate_reviewed_reply, _spoken
 from debt_eligibility_policy import reviewed_minimum_proof
+from evidence_contract import credit_authorized
 
 
 EMAIL_REQUEST = re.compile(
@@ -111,6 +112,41 @@ def validate_debt_decision(item: dict, previous: list[dict], branch_answers: dic
                            metadata: dict, duration: object) -> dict:
     """Do not change weights, source roles, evidence gates or eligibility policy."""
     segments = metadata.get("timestamp_segments") or []
+    if item.get('criterion_id') == 'DEBT_CURRENT_ENROLLMENT':
+        from debt_branch_evidence import enrollment_question_proof
+        # Question credit does not require a customer answer or authorize a branch.
+        proof = enrollment_question_proof(segments, duration)
+        if proof:
+            result = _semantic_pass(item, proof['evidence'], 'enrollment_question_asked',
+                'The agent asked about current debt-relief enrollment. The customer enrollment answer and conditional path are evaluated separately.')
+            if (item.get('rule_validation', {}).get('code') == 'enrollment_question_asked'
+                    and isinstance(item.get('model_decision'), dict)):
+                from copy import deepcopy
+                result['model_decision'] = deepcopy(item['model_decision'])
+            else:
+                result['model_decision']['evidence_validation'] = {key: item[key] for key in (
+                    'original_evidence', 'unverified_evidence', 'evidence_validation_code',
+                    'evidence_validation_reason', 'evidence_validation_details', 'hold_reasons') if key in item}
+            for key in ('evidence_contract_version', 'evidence_location_status', 'role_authority_status',
+                        'decision_support_status', 'evidence_source', 'timestamp_verified', 'timestamp_warning'):
+                if key in proof:
+                    result[key] = proof[key]
+                else:
+                    result.pop(key, None)
+            for key in ('evidence_validation_code', 'evidence_validation_reason', 'evidence_validation_details',
+                        'unverified_evidence', 'original_evidence'):
+                result.pop(key, None)
+            result['hold_reasons'] = [h for h in item.get('hold_reasons', [])
+                if h.get('code') not in {'role_uncertainty', 'model_uncertainty', 'quote_location_mismatch', 'omission_coverage'}]
+            return result
+        return item
+    if any(s.get('grading_authorized') is False
+           or (s.get('contextual_role') or {}).get('grading_authorized') is False for s in segments):
+        return item
+    if item.get('evidence_contract_version') == 2 and (
+            item.get('role_authority_status') != 'established'
+            or any(q.get('location_only') for q in item.get('evidence') or [])):
+        return item
     usable = normalize_segments(segments, duration)
     if (metadata.get("transcript_complete") is not True
             or metadata.get("transcript_status") != "completed"

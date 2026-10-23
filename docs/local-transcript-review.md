@@ -22,6 +22,10 @@ of unresolved semantic decisions or an independent model assessment. The output
 identifies `local-transcript-review` as its decision source. It preserves the
 original evaluation in local grade history, preserves speaker provenance and
 human review records, and refuses stale source or already resolved targets.
+For explicitly adjudicated targets, prior credit diagnostics are archived in
+`prior_credit`; stale validation fields are replaced by the new cited decision
+and all source, authority, applicability and credit gates run again. This does
+not turn revalidation of an old conflict into a new approved award.
 
 Private call snapshots, review decisions, results and SQLite files stay outside
 tracked source. Shared-environment updates and deployment remain separate

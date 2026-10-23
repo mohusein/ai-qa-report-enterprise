@@ -47,7 +47,8 @@ def payload(program='DEBT'):
 
 def meta():
     return {'audio_duration_seconds':30,'duration':30,'transcript_complete':True,'transcript_status':'completed',
-            'timestamp_segments':[dict(text='A complete connected customer conversation. I am not currently enrolled in a debt relief program. I am current on my payments.', start=1,end=20,speaker_role='customer')]}
+            'timestamp_segments':[dict(text='A complete connected customer conversation. I am not currently enrolled in a debt relief program. I am current on my payments.', start=1,end=20,
+                speaker_role='homeowner',speaker_id='test-customer',ingestion_id=7,recording_id='test-recording')]}
 
 
 def test_verified_branch_excludes_unresolved_inapplicable_criteria_without_inventing_evidence(monkeypatch):
@@ -68,7 +69,11 @@ def test_verified_branch_excludes_unresolved_inapplicable_criteria_without_inven
 def test_unknown_branch_does_not_gain_exclusions(monkeypatch):
     value=payload();value['branch_answers']={}
     install(monkeypatch,[value,value])
-    result=calibration.grade_program_call('a complete connected conversation',meta(),forced_program='DEBT')
+    context=meta()
+    context['timestamp_segments'][0]['text']=context['timestamp_segments'][0]['text'].replace(
+        'I am not currently enrolled in a debt relief program.',
+        'I have not decided whether to discuss my debt relief arrangements.')
+    result=calibration.grade_program_call('a complete connected conversation',context,forced_program='DEBT')
     assert result['score'] is None and result['overall_status']=='REVIEW_REQUIRED'
     assert next(c for c in result['criteria'] if c['criterion_id']=='DEBT_ENROLLED_PROVIDER')['status']=='review_required'
 

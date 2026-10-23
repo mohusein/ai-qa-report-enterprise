@@ -37,7 +37,10 @@ def test_missing_retry_target_remains_pending_and_other_findings_survive(monkeyp
     assert missing['status'] == 'review_required' and missing['points_earned'] is None
     assert missing['evidence'] == [] and missing['evidence_verified'] is False
     assert missing['response_repair']['code'] == 'missing_requested_criterion'
-    assert missing['response_repair']['previous_model_decision'] == first['criteria'][0]
+    previous = missing['response_repair']['previous_model_decision']
+    assert {key: previous[key] for key in first['criteria'][0]} == first['criteria'][0]
+    assert previous['model_credit'] == {key: first['criteria'][0].get(key)
+                                       for key in ('status', 'rationale', 'points_earned')}
     assert 'omitted' in missing['rationale']
     assert items[targets[1]]['status'] == 'pass'
     assert items[preserved['criterion_id']]['rationale'] == preserved['rationale']

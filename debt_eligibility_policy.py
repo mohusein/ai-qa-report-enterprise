@@ -3,6 +3,7 @@ from decimal import Decimal
 import re
 
 from evidence_timestamps import _amount_tokens, locate_reviewed_amount, normalize_segments
+from evidence_contract import credit_authorized
 
 MINIMUM_QUALIFYING_DEBT = Decimal("10000")
 POLICY_VERSION = "debt-minimum-owner-2026-10-22-v1"
@@ -34,9 +35,12 @@ def reviewed_minimum_proof(previous: list[dict], branch_answers: dict,
         return None
     by_id = {item["criterion_id"]: item for item in previous}
     if any(by_id.get(key, {}).get("status") != "pass"
-           or by_id[key].get("evidence_verified") is not True for key in required):
+           or by_id[key].get("evidence_verified") is not True or not credit_authorized(by_id[key]) for key in required):
         return None
     segments = metadata.get("timestamp_segments") or []
+    if any(s.get('grading_authorized') is False
+           or (s.get('contextual_role') or {}).get('grading_authorized') is False for s in segments):
+        return None
     usable = normalize_segments(segments, duration)
     if (not usable or len(usable) != len(segments)
             or metadata.get("transcript_complete") is not True

@@ -107,6 +107,18 @@ test('pending alignment explains the hold without rendering rejected quotes as p
  const visible=node=>node==null?'':typeof node==='string'?node:Array.isArray(node)?node.map(visible).join(' '):typeof node==='object'?visible(node.props?.children):'';
  const text=visible(tree);
  assert.match(text,/Evidence alignment needs review/);
- assert.doesNotMatch(text,/No validated timestamped evidence recorded|99:99|unverified invented quote/);
+ assert.doesNotMatch(text,/No validated timestamped evidence recorded|99:99/);
+ assert.match(text,/Unverified or rejected citations/);
+ assert.match(text,/unverified invented quote/);
  assert.match(text,/points remain pending/);
+});
+
+test('located evidence stays playable alongside role and scoring holds',async()=>{
+ const h=harness({evidence:[{timestamp:'00:04',start_seconds:4,ingestion_id:7,excerpt:'Yes.'}],
+  criterion:{status:'review_required',points:3,points_earned:null,hold_reasons:[{code:'role_uncertainty',message:'Speaker authority is unresolved; points remain pending.'}]}});
+ const tree=await h.ready();
+ const visible=node=>node==null?'':typeof node==='string'?node:Array.isArray(node)?node.map(visible).join(' '):typeof node==='object'?visible(node.props?.children):'';
+ assert.match(visible(tree),/Speaker authority is unresolved/);
+ assert.match(visible(tree),/Yes\./);
+ assert.ok(h.nodes(tree).some(n=>n.type==='button'&&n.props.children==='00:04'));
 });

@@ -39,7 +39,7 @@ def test_targeted_repair_requires_literal_source_proof_and_preserves_other_decis
     first=json.loads(response_for(PROFILES['VA']).choices[0].message.content)
     target=first['criteria'][0];preserved=first['criteria'][1]
     target['evidence']=[dict(excerpt=context['timestamp_segments'][-1]['text'],segment_index=0)]
-    second=dict(criteria=[{**target,'evidence':[dict(excerpt=target['evidence'][0]['excerpt'],segment_index=2 if corrected else 0)]},
+    second=dict(criteria=[{**target,'evidence':[dict(excerpt=target['evidence'][0]['excerpt'],segment_index=len(context['timestamp_segments'])-1 if corrected else 0)]},
                           {**preserved,'status':'fail','rationale':'Must not overwrite prior validated decision'}],branch_answers={})
     replies=iter([first,second]);requests=[]
     def create(**options):

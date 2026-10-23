@@ -13,7 +13,8 @@ from evidence_timestamps import validate_criterion_evidence
     {"start": math.nan, "end": math.inf}, {"start": "bad", "end": "bad"},
 ])
 def test_missing_or_invalid_times_do_not_block_verified_text(bounds):
-    source = [{"text": "I do have a steady income.", "speaker_role": "customer", **bounds}]
+    source = [{"text": "I do have a steady income.", "speaker_role": "customer",
+               "speaker_id": "synthetic-customer", "ingestion_id": 71, **bounds}]
     before = copy.deepcopy(source)
     result, error = validate_criterion_evidence(
         {"status": "pass", "evidence": "I do have a steady income."}, source, 20,
@@ -27,13 +28,14 @@ def test_missing_or_invalid_times_do_not_block_verified_text(bounds):
     assert source == before
 
 
-def test_plain_transcript_without_segments_can_support_credit():
+def test_plain_transcript_without_source_roles_is_located_but_cannot_authorize_credit():
     result, error = validate_criterion_evidence(
         {"status": "pass", "evidence": "I have a steady income"}, [],
         transcript="Customer: I have a steady income.",
     )
     assert error is None and result["evidence_verified"] is True
     assert result["evidence_source"] == "transcript_text"
+    assert result['status'] == 'review_required' and result['role_authority_status'] == 'unresolved'
 
 
 def test_standard_transfer_grade_continues_without_timestamps():
@@ -41,7 +43,7 @@ def test_standard_transfer_grade_continues_without_timestamps():
     quote = "Hi specialist I have the customer on the line"
     result = standard_transfer_scoring(
         {"criteria": [{"key": "program_overview", "status": "pass", "evidence_verified": True}]},
-        True, quote, quote, [{"text": quote}],
+        True, quote, quote, [{"text": quote, "speaker_role": "agent", "speaker_id": "a", "ingestion_id": 71}],
     )
     assert result["score"] == 100 and not result["review_required"]
     assert "timestamp" not in result["criteria"][0]["timestamp_evidence"][0]
@@ -129,7 +131,7 @@ def test_grading_continues_and_awards_full_points_without_times(monkeypatch, pro
 
 
 @pytest.mark.parametrize("program", ["DEBT", "VA"])
-def test_full_pipeline_accepts_plain_transcript_without_segment_timing(monkeypatch, program):
+def test_full_pipeline_keeps_plain_transcript_displayable_with_authority_hold(monkeypatch, program):
     import program_calibration as calibration
     from calibration_profiles import PROFILES
     from test_program_calibrations import response_for, metadata, install_response
@@ -137,9 +139,6 @@ def test_full_pipeline_accepts_plain_transcript_without_segment_timing(monkeypat
     context = metadata(program)
     transcript = context.pop("timestamp_segments")[0]["text"]
     result = calibration.grade_program_call(transcript, context)
-    if program == "DEBT":
-        # Plain unlabelled speech cannot prove which participant answered branches.
-        assert result["score"] is None and result["overall_status"] == "REVIEW_REQUIRED"
-        assert result["branch_answers"]["current_enrollment"]["value"] == "unknown"
-    else:
-        assert result["score"] == 100 and result["overall_status"] == "PASS"
+    assert result["score"] is None and result["overall_status"] == "REVIEW_REQUIRED"
+    assert any(c.get('evidence_verified') for c in result['criteria'])
+    assert any(c.get('role_authority_status') == 'unresolved' for c in result['criteria'])
