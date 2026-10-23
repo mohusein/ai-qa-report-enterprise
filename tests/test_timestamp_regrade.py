@@ -1,7 +1,45 @@
 import json
+import pytest
 
 import db
 import timestamp_regrade
+
+
+@pytest.mark.parametrize("transcript", ["Confirmed stored transcript evidence.", ""])
+def test_regrade_needs_transcript_text_but_not_timestamps(tmp_path, monkeypatch, transcript):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "optional-times.db")
+    db.init_db()
+    conn = db.get_connection()
+    now = db.utc_now()
+    conn.execute("""INSERT INTO CallGroups(call_group_id,source,grouping_method,grouping_reason,
+        latest_segment_received_at,group_status,ready_after,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?)""", ("optional", "test", "test", "test", now, "completed", now, now, now))
+    db.save_evaluation(conn, "optional", {"call_group_id": "optional"}, "original", {
+        "program": "DEBT", "score": None, "overall_status": "REVIEW_REQUIRED"})
+    evaluation_id = conn.execute("SELECT evaluation_id FROM CallEvaluations").fetchone()[0]
+    job_id = conn.execute("""INSERT INTO RegradeJobs(grading_version,status,batch_size,created_at,updated_at)
+        VALUES(?,?,?,?,?) RETURNING job_id""", ("optional-times-test", "running", 1, now, now)).fetchone()[0]
+    conn.execute("INSERT INTO RegradeItems(job_id,evaluation_id,status,updated_at) VALUES(?,?,?,?)",
+                 (job_id, evaluation_id, "queued", now))
+    conn.commit(); conn.close()
+    monkeypatch.setattr(timestamp_regrade, "combined_group_transcript", lambda *_:
+                        (transcript, [], {"call_group_id": "optional", "timestamp_segments": []}))
+    calls = []
+    def evaluate(*_):
+        calls.append(True)
+        return {"program": "DEBT", "score": 100, "overall_status": "PASS"}
+    monkeypatch.setattr(timestamp_regrade, "evaluate_routed_call", evaluate)
+    timestamp_regrade.process_regrade_batch(job_id=job_id)
+    conn = db.get_connection()
+    if transcript:
+        assert calls == [True]
+        assert conn.execute("SELECT overall_status FROM CallEvaluations").fetchone()[0] == "PASS"
+        history = json.loads(conn.execute("SELECT snapshot_json FROM EvaluationGradeHistory").fetchone()[0])
+        assert history["overall_status"] == "REVIEW_REQUIRED" and history["transcription_text"] == "original"
+    else:
+        assert not calls
+        assert conn.execute("SELECT count(*) FROM EvaluationGradeHistory").fetchone()[0] == 0
+    conn.close()
 
 
 def test_regrade_job_is_xfer_only_idr_disabled_and_has_no_duplicates(tmp_path, monkeypatch):

@@ -280,7 +280,7 @@ def score_criteria(
         elif segments is not None:
             validated: dict
             error: str | None
-            validated, error = validate_criterion_evidence(item, segments, duration)
+            validated, error = validate_criterion_evidence(item, segments, duration, transcript=transcript)
             status = validated["status"]
             located = validated.get("evidence") or []
             verified = bool(validated.get("evidence_verified"))
@@ -320,7 +320,9 @@ def score_criteria(
             ),
             "timestamp_evidence": located,
             "evidence_verified": verified,
-            "evidence_source": "stored_segments" if segments is not None else "transcript_text",
+            "evidence_source": validated.get("evidence_source", "stored_segments") if segments is not None else "transcript_text",
+            "timestamp_verified": validated.get("timestamp_verified", False) if segments is not None else False,
+            "timestamp_warning": validated.get("timestamp_warning") if segments is not None else "Transcript verified; timestamp unavailable." if verified else None,
             "evidence_validation_reason": warning,
             "rationale": rationale or warning or "",
             "critical": criterion.critical,

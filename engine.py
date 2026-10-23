@@ -229,14 +229,18 @@ def standard_transfer_scoring(
         duration: object = None,
 ) -> dict:
     """Preserve the two-item track with partial credit and unresolved outcomes."""
-    from evidence_timestamps import locate_excerpt
+    from evidence_timestamps import validate_criterion_evidence
 
     source: dict[str, dict] = {item["key"]: item for item in rubric_scoring["criteria"]}
     quote_verified: bool = evidence_is_verifiable(transfer_evidence, transcript)
     timestamp_evidence: list[dict] = []
     if segments is not None:
-        timestamp_evidence = locate_excerpt(transfer_evidence, segments, duration)
-        quote_verified = bool(timestamp_evidence)
+        validated, error = validate_criterion_evidence(
+            {"status": "pass", "evidence": transfer_evidence},
+            segments, duration, transcript=transcript,
+        )
+        timestamp_evidence = validated.get("evidence") or []
+        quote_verified = error is None and validated.get("evidence_verified") is True
     transfer_verified: bool = transfer_completed is True and quote_verified
     results: list[dict] = [{
         "key": "transfer_completed", "name": "Successful transfer",

@@ -74,7 +74,11 @@ def test_untrusted_roles_bad_timing_cross_recording_and_fragments_rejected(index
     segments = turns()
     segments[index].update(change)
     result, error = validate(segments=segments)
-    assert error == "excerpt_mismatch" and not result["evidence_verified"]
+    if set(change) <= {"start", "end"}:
+        assert error is None and result["evidence_verified"]
+        assert result["timestamp_verified"] is False
+    else:
+        assert error == "excerpt_mismatch" and not result["evidence_verified"]
 
 
 def test_model_cannot_supply_review_authority_or_select_unknown_turn():
@@ -175,4 +179,8 @@ def test_question_anchor_preserves_reviewed_exchange_safeguards(index, change):
     source = turns(); source[index].update(change)
     question = dict(excerpt=source[0]['text'], turn_index=0,
                     question_turn_index=0, question_excerpt=source[0]['text'])
-    assert validate_criterion_evidence(dict(status='pass', evidence=[question]), source, 60)[1]
+    result, error = validate_criterion_evidence(dict(status='pass', evidence=[question]), source, 60)
+    if set(change) <= {'start', 'end'}:
+        assert error is None and result['timestamp_verified'] is False
+    else:
+        assert error == 'excerpt_mismatch'

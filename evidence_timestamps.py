@@ -643,7 +643,7 @@ def locate_source_reply(entry: dict, previous: dict, segments: list[dict],
              "evidence_match_method": "source_question_reply"}]
 
 
-def validate_criterion_evidence(
+def _validate_timed_criterion_evidence(
     item: dict,
     segments: list[dict],
     duration: object = None,
@@ -779,7 +779,7 @@ def validate_criterion_evidence(
     if status in {"pass", "partial"} and not evidence:
         return _review_result(
             item,
-            "A positive criterion result requires validated timestamped evidence.",
+            "A positive criterion result requires verified transcript evidence.",
             "missing_positive_evidence",
         )
 
@@ -813,10 +813,68 @@ def validate_criterion_evidence(
     return result, None
 
 
+def _text_order_segments(segments: list[dict], transcript: str = "") -> list[dict]:
+    """Adapt stored turn order to the locators, without inferring audio timing.
+
+    Ordinals are private locator coordinates, never timestamps in saved evidence.
+    Keep empty/invalid turns in place so source indexes and adjacency stay intact.
+    """
+    source = segments or ([{"text": transcript}] if transcript.strip() else [])
+    return [
+        {**turn, "start": index * 2, "end": index * 2 + 1,
+         "start_seconds": index * 2, "end_seconds": index * 2 + 1,
+         "recording_start_seconds": None}
+        if isinstance(turn, dict) else {}
+        for index, turn in enumerate(source)
+    ]
+
+
+def _without_timing(value):
+    if isinstance(value, list):
+        return [_without_timing(entry) for entry in value]
+    if isinstance(value, dict):
+        return {key: _without_timing(entry) for key, entry in value.items()
+                if key not in {"start", "end", "start_seconds", "end_seconds",
+                               "timestamp", "seek_seconds", "recording_start_seconds"}}
+    return value
+
+
+def validate_criterion_evidence(
+    item: dict, segments: list[dict], duration: object = None, *, transcript: str = "",
+) -> tuple[dict, str | None]:
+    """Require source text and provenance; audio timing is optional metadata."""
+    timed, error = _validate_timed_criterion_evidence(item, segments, duration)
+    # Validate against ALL stored text, including turns with invalid clock bounds.
+    # This also prevents a valid timestamp from hiding a duplicate untimed quote.
+    textual, text_error = _validate_timed_criterion_evidence(
+        item, _text_order_segments(segments, transcript), None,
+    )
+    if text_error:
+        if error:
+            return timed, error
+        details = textual.get("evidence_validation_details")
+        if details:
+            details["validated_excerpts"] = _without_timing(details["validated_excerpts"])
+        return textual, text_error
+    if not error and timed.get("evidence") == textual.get("evidence") == []:
+        return timed, None
+    if not error:
+        timed.pop("timestamp_warning", None)
+        timed.update(evidence_source="stored_segments", timestamp_verified=True)
+        return timed, None
+    textual["evidence"] = _without_timing(textual["evidence"])
+    textual.update(
+        evidence_source="transcript_text", timestamp_verified=False,
+        timestamp_warning="Transcript verified; timestamp unavailable.",
+    )
+    return textual, None
+
+
 def validate_criteria(
     criteria: Iterable[dict],
     segments: list[dict],
     duration: object = None,
+    *, transcript: str = "",
 ) -> tuple[list[dict], list[str]]:
     """Validate each criterion and collect actionable error codes."""
     validated: list[dict] = []
@@ -828,7 +886,7 @@ def validate_criteria(
             error: str | None
 
             value, error = validate_criterion_evidence(
-                item, segments, duration
+                item, segments, duration, transcript=transcript
             )
             validated.append(value)
 
