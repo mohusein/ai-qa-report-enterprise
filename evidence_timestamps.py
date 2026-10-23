@@ -812,6 +812,19 @@ def _validate_timed_criterion_evidence(
             located = locate_reply_after_quote(entry, excerpts[index - 1], segments, duration)
         if not located and not anchored and not amount_anchored and index > 0:
             located = locate_source_reply(entry, excerpts[index - 1], segments, duration)
+        if not located and (ordinary_turn or (segment_anchored and not anchored and not amount_anchored)):
+            # An exact whole reply's explicit index fixes its source occurrence.
+            # Complete only the immediately preceding stored question context;
+            # retain all ordinary source-role, voice, timing and literal checks.
+            reply_index = entry.get("turn_index") if ordinary_turn else entry.get("segment_index")
+            if type(reply_index) is int and 0 < reply_index < len(segments):
+                question = segments[reply_index - 1]
+                if isinstance(question, dict):
+                    located = locate_source_reply(
+                        {"segment_index": reply_index, "excerpt": entry["excerpt"]},
+                        {"segment_index": reply_index - 1, "excerpt": question.get("text")},
+                        segments, duration,
+                    )
         if not located and not anchored and not amount_anchored and not segment_anchored:
             located = locate_reviewed_amount(entry, segments, duration)
         if (not located and not anchored and not amount_anchored and not segment_anchored
