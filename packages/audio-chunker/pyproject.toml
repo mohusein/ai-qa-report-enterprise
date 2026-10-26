@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qa-audio-chunker"
+version = "0.1.0"
+description = "Standalone FFmpeg audio chunking extracted from AI QA Report"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+audio-chunker = "audio_chunker.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
